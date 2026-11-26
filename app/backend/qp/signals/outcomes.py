@@ -11,7 +11,13 @@ legacy rows:
 * benchmark 510300 uses the same entry open / exit close convention;
 * commission is 0.03% (minimum 5 CNY), slippage 0.05%, stamp duty 0 for ETFs;
 * a missing entry/exit bar or an unexecutable limit-up gap is recorded as
-  ``unfilled`` with a reason - never as a zero return.
+  ``unfilled`` with a reason - never as a zero return;
+* a stored ``reference_close`` that does not quantize to the same 4-decimal
+  price as the valid same-symbol decision-day close is not a fill: the horizon
+  is ``uncertain`` with reason ``price_basis_conflict`` and a null net return.
+  An overnight open gap is not that check. If that decision-day bar is absent
+  or not valid OHLC, the close comparison is skipped — an earlier bar is not a
+  substitute.
 
 The session sequence comes from the ``qp`` trading calendar when the caller supplies
 one (``evaluate_pending`` loads it).  Benchmark bars only supply prices: a missing or
@@ -37,6 +43,7 @@ import datetime as dt
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import cast, func, literal, select, text, union_all
@@ -70,6 +77,38 @@ class OutcomeSettings:
     limit_up_unfilled_ratio: float = 0.095
     limit_down_unfilled_ratio: float = 0.095
     one_tick_range_ratio: float = 0.002
+
+
+# Stored ``target_decision.reference_close`` is Numeric(18, 4). On the fill path
+# it is compared with the valid same-symbol decision-day close from the series
+# passed to ``evaluate_decision``. Not the entry open, not a future bar, not an
+# earlier bar, and not the benchmark close. An ordinary overnight gap can still fill.
+#
+# ``qp.signals.eod.evaluate_target`` stores ``last.close`` and, for a normal
+# executable decision, requires ``last.date == decision_date``. The stored
+# reference is therefore that decision-day close. Outcome bars that omit the
+# decision day must not be compared with an earlier close: a normal cross-day
+# move would look like a basis conflict. No valid same-day bar means this
+# comparison is skipped. Other missing-bar and benchmark-gap handling is unchanged.
+#
+# Validity is ``bar_invalid_reason``, applied here so a direct ``evaluate_decision``
+# caller cannot supply an incoherent OHLC row as the reference close. The last
+# valid decision-day row wins if the series repeats that date.
+#
+# Rounding boundary: both prices are converted with ``Decimal(str(value))`` and
+# quantized half-up (away from zero) to 0.0001. They match only when those
+# stored units are equal. A remainder of 0.00004 rounds back to the lower unit
+# and matches; a remainder of exactly 0.00005 rounds away and conflicts with
+# the lower stored price. Example: reference 1.0800 matches close 1.08004 and
+# conflicts with close 1.08005.
+#
+# Explicit labels are compared only when both are passed into ``evaluate_decision``.
+# ``unknown``, ``uncertain`` and ``not_provided`` are not explicit and do not
+# contradict ``raw``. ``TargetDecision`` and ``KlineResult`` have no price_basis
+# field; none is inferred from a source name or an open gap.
+REFERENCE_CLOSE_QUANTUM = Decimal("0.0001")
+PRICE_BASIS_CONFLICT_REASON = "price_basis_conflict"
+_NON_EXPLICIT_PRICE_BASIS = frozenset({"unknown", "uncertain", "not_provided"})
 
 
 def _as_date(value: Any) -> dt.date:
@@ -361,6 +400,138 @@ def _record_benchmark_gaps(
     return bool(missing)
 
 
+def _explicit_price_basis(value: Any) -> str | None:
+    """Return a caller-supplied basis label, or None when the side did not give one.
+
+    ``unknown``, ``uncertain`` and ``not_provided`` mean the basis was not
+    established. They are not an explicit contradiction of ``raw`` or ``qfq``.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text or text.casefold() in _NON_EXPLICIT_PRICE_BASIS:
+        return None
+    return text
+
+
+def _quantize_reference_close(value: float) -> Decimal | None:
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    if not number.is_finite():
+        return None
+    return number.quantize(REFERENCE_CLOSE_QUANTUM, rounding=ROUND_HALF_UP)
+
+
+def _decision_day_close(code_bars: Sequence[DailyBar], decision_date: dt.date) -> DailyBar | None:
+    """Last valid same-symbol bar on the decision date, or None.
+
+    Invalid OHLC is ignored even when the caller did not pre-filter the series.
+    Bars before or after the decision date are not a substitute.
+    """
+    selected: DailyBar | None = None
+    for bar in code_bars:
+        if bar.date != decision_date or bar_invalid_reason(bar) is not None:
+            continue
+        selected = bar
+    return selected
+
+
+def _price_basis_conflict(
+    decision: Mapping[str, Any],
+    code_bars: Sequence[DailyBar],
+    decision_date: dt.date,
+    *,
+    code_price_basis: str | None,
+) -> dict[str, Any] | None:
+    """Evidence that this entry must not be recorded as a confirmed fill.
+
+    A close mismatch is ``reference_close_mismatch``. An explicit label mismatch
+    is ``explicit_price_basis_mismatch`` and is raised only when both the
+    decision payload and the entry series provide a non-empty ``price_basis``.
+    """
+    selected = _decision_day_close(code_bars, decision_date)
+    kinds: list[str] = []
+    evidence: dict[str, Any] = {
+        "price_basis": "conflict",
+        "price_basis_conflict": True,
+        "quantum": str(REFERENCE_CLOSE_QUANTUM),
+        "rounding": "ROUND_HALF_UP",
+        "tolerance_rule": (
+            "match iff both prices quantize half-up to the same Numeric(18, 4) unit; "
+            "a remainder of 0.00004 matches the lower unit, exactly 0.00005 conflicts"
+        ),
+    }
+    reference = decision.get("reference_close")
+    if reference is not None and selected is not None:
+        reference_value = float(reference)
+        compared = float(selected.close)
+        reference_q = _quantize_reference_close(reference_value)
+        compared_q = _quantize_reference_close(compared)
+        evidence.update(
+            {
+                "reference_close": reference_value,
+                "reference_close_q": None if reference_q is None else str(reference_q),
+                "compared_close": compared,
+                "compared_close_q": None if compared_q is None else str(compared_q),
+                "compared_bar_date": selected.date.isoformat(),
+                "compared_bar_rule": "decision_date_close",
+                "abs_diff": abs(reference_value - compared),
+            }
+        )
+        if reference_q is not None and compared_q is not None and reference_q != compared_q:
+            kinds.append("reference_close_mismatch")
+    decision_basis = _explicit_price_basis(decision.get("price_basis"))
+    series_basis = _explicit_price_basis(code_price_basis)
+    if decision_basis is not None and series_basis is not None and decision_basis.casefold() != series_basis.casefold():
+        kinds.append("explicit_price_basis_mismatch")
+        evidence["decision_price_basis"] = decision_basis
+        evidence["series_price_basis"] = series_basis
+    if not kinds:
+        return None
+    evidence["conflict_kind"] = kinds[0]
+    evidence["conflict_kinds"] = kinds
+    return evidence
+
+
+def _price_basis_conflict_row(
+    decision: dict[str, Any],
+    *,
+    horizon: int,
+    as_of: dt.date,
+    entry_bar: DailyBar,
+    exit_date: dt.date,
+    settings: OutcomeSettings,
+    evidence: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Non-confirmed horizon. Distinct from the one-tick queue reason."""
+    return {
+        "decision_id": decision["decision_id"],
+        "horizon_sessions": horizon,
+        "evaluation_as_of": as_of,
+        "entry_date": entry_bar.date,
+        "exit_date": exit_date,
+        "entry_price": None,
+        "exit_price": None,
+        "gross_return": None,
+        "net_return": None,
+        "benchmark_return": None,
+        "excess_return": None,
+        "fill_status": "uncertain",
+        "fill_reason": PRICE_BASIS_CONFLICT_REASON,
+        "details": {
+            "evaluation_as_of": as_of.isoformat(),
+            "benchmark_code": settings.benchmark_code,
+            "fill_reason": PRICE_BASIS_CONFLICT_REASON,
+            "observed_entry_open": float(entry_bar.open),
+            "queue_state": None,
+            "daily_bar_cannot_confirm_fill": True,
+            **evidence,
+        },
+    }
+
+
 def evaluate_decision(
     decision: dict[str, Any],
     *,
@@ -372,6 +543,7 @@ def evaluate_decision(
     code_rejections: Mapping[dt.date, str] | None = None,
     benchmark_rejections: Mapping[dt.date, str] | None = None,
     data_gaps: list[dict[str, Any]] | None = None,
+    code_price_basis: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return the matured, not-yet-recorded horizons for one decision.
 
@@ -380,6 +552,11 @@ def evaluate_decision(
     which preserves legacy row-level parity but shifts windows when a benchmark day
     is missing.  A missing or rejected benchmark bar at a horizon's entry/exit date
     appends a structured entry to ``data_gaps`` and leaves the horizon unrecorded.
+
+    ``code_price_basis`` is an explicit label supplied by the caller. It is not
+    read from ``KlineResult`` or ``TargetDecision``. Unknown labels are ignored.
+    The close comparison uses the stored reference and the valid decision-day
+    bar in ``code_bars``; if that bar is missing, the comparison is skipped.
     """
     settings = settings or OutcomeSettings()
     decision_date = _as_date(decision["decision_date"])
@@ -401,6 +578,18 @@ def evaluate_decision(
     else:
         prior_close = None
 
+    # Limit-up and the one-tick queue both divide by prior_close. When the stored
+    # reference is that prior_close and it conflicts with the decision-day close,
+    # those reasons are not trustworthy and must not hide the basis conflict.
+    # Missing entry/exit bars and benchmark gaps keep their existing reasons.
+    # Once entry, exit and benchmark are present, the conflict is recorded before
+    # a sealed limit-down can be treated as an open position.
+    conflict = _price_basis_conflict(
+        decision,
+        code_bars,
+        decision_date,
+        code_price_basis=code_price_basis,
+    )
     terminal_unfilled_reason = ""
     terminal_uncertain_reason = ""
     if entry_bar is None:
@@ -412,12 +601,12 @@ def evaluate_decision(
         )
     elif prior_close is None or prior_close <= 0:
         terminal_unfilled_reason = "decision_reference_close_missing"
-    elif (
+    elif conflict is None and (
         float(entry_bar.open) / prior_close - 1 >= settings.limit_up_unfilled_ratio
         and float(entry_bar.low) >= float(entry_bar.open) * 0.999
     ):
         terminal_unfilled_reason = "limit_up_no_executable_liquidity"
-    elif _one_tick_limit_move(entry_bar, prior_close, settings):
+    elif conflict is None and _one_tick_limit_move(entry_bar, prior_close, settings):
         terminal_uncertain_reason = "queue_uncertain"
 
     results: list[dict[str, Any]] = []
@@ -483,6 +672,24 @@ def evaluate_decision(
         previous_exit_close = next((float(bar.close) for bar in reversed(code_bars) if bar.date < exit_bar.date), None)
         benchmark_entry = benchmark_by_date[entry_date]
         benchmark_exit = benchmark_by_date[exit_date]
+        assert prior_close is not None and entry_bar is not None
+        # Entry and exit bars and the benchmark are present. A basis conflict
+        # means the entry was not confirmed, so it must be recorded before any
+        # path that assumes the position exists (_pending_exit or _filled).
+        # The sealed-limit-down rule itself is unchanged when there is no conflict.
+        if conflict is not None:
+            results.append(
+                _price_basis_conflict_row(
+                    decision,
+                    horizon=horizon,
+                    as_of=as_of,
+                    entry_bar=entry_bar,
+                    exit_date=exit_date,
+                    settings=settings,
+                    evidence=conflict,
+                )
+            )
+            continue
         if previous_exit_close is not None and _sealed_limit_down(exit_bar, previous_exit_close, settings):
             results.append(
                 _pending_exit(
@@ -498,7 +705,6 @@ def evaluate_decision(
                 )
             )
             continue
-        assert prior_close is not None and entry_bar is not None
         results.append(
             _filled(
                 decision,

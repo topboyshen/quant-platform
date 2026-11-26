@@ -44,7 +44,7 @@ from qp.models.signals import (
     TargetDecision,
 )
 from qp.signals import rotation_shadow as rot
-from qp.signals.outcomes import evaluate_decision, evaluate_pending
+from qp.signals.outcomes import PRICE_BASIS_CONFLICT_REASON, evaluate_decision, evaluate_pending
 from qp.signals.risk import is_growth_risk_target
 from qp.signals.universe import TARGETS
 
@@ -587,6 +587,418 @@ def test_adjusted_entry_conflict_is_not_a_confirmed_fill():
         {"confirmed_executable_fill": False, "price_basis": "uncertain"},
         actual,
     )
+
+
+def _shared_basis_quotes() -> tuple[list[DailyBar], list[DailyBar]]:
+    """Entry and exit OHLC shared by the conflict case and the overnight-gap control.
+
+    The only intended difference between those cases is the stored reference close.
+    Decision-day close is 1.08. The next open is 1.04: a normal gap versus 1.08, and
+    not a limit move versus a stored reference of 1.0 either. Ranges stay wide enough
+    to avoid the one-tick queue rule, and no bar is missing or sealed.
+    """
+    code = [
+        _bar(dt.date(2026, 11, 2), 1.05, 1.08, 1.10, 1.02),
+        _bar(dt.date(2026, 11, 3), 1.04, 1.07, 1.09, 1.03),
+        _bar(dt.date(2026, 11, 4), 1.06, 1.08, 1.11, 1.05),
+        _bar(dt.date(2026, 11, 5), 1.07, 1.09, 1.12, 1.06),
+    ]
+    bench = [_bar(row.date, 1.0, 1.0) for row in code]
+    return code, bench
+
+
+def _basis_rows(reference_close: float) -> dict[int, dict]:
+    code, bench = _shared_basis_quotes()
+    decision = {
+        "decision_id": 1,
+        "decision_date": "2026-11-02",
+        "reference_close": reference_close,
+        "completed_horizons": set(),
+    }
+    return {
+        row["horizon_sessions"]: row
+        for row in evaluate_decision(decision, code_bars=code, benchmark_bars=bench, as_of=dt.date(2026, 11, 5))
+    }
+
+
+def test_reference_close_mismatch_blocks_fill():
+    """A stored reference that disagrees with the decision-day close is not a fill.
+
+    Default ``price_basis='uncertain'`` on a filled row must not satisfy this test.
+    """
+    rows = _basis_rows(1.0)
+    assert 1 in rows and 3 in rows
+    for horizon in (1, 3):
+        row = rows[horizon]
+        details = row.get("details") or {}
+        assert row["fill_status"] != "filled"
+        assert row["fill_status"] == "uncertain"
+        assert row["net_return"] is None
+        assert row["gross_return"] is None
+        assert row["fill_reason"] == "price_basis_conflict"
+        assert row["fill_reason"] != "queue_uncertain"
+        assert "reference_close_mismatch" in (details.get("conflict_kinds") or [])
+        assert details.get("price_basis") == "conflict"
+        assert details.get("compared_bar_rule") == "decision_date_close"
+        assert details.get("compared_close") == 1.08
+        assert details.get("queue_state") != "uncertain"
+        assert not (row["fill_status"] == "filled" and row["net_return"] is not None)
+
+
+def test_overnight_gap_with_matching_reference_close_stays_filled():
+    """Same entry and exit bars as the conflict case; only the reference close matches."""
+    rows = _basis_rows(1.08)
+    assert 1 in rows and 3 in rows
+    for horizon in (1, 3):
+        row = rows[horizon]
+        details = row.get("details") or {}
+        assert row["fill_status"] == "filled"
+        assert row["fill_reason"] == "next_session_open"
+        assert row["net_return"] is not None
+        assert details.get("price_basis") != "conflict"
+        assert "reference_close_mismatch" not in (details.get("conflict_kinds") or [])
+    # Later closes differ from 1.08. A future bar or the entry open must not be the comparison object.
+    assert rows[1]["entry_price"] == 1.04
+    assert rows[1]["exit_price"] == 1.07
+
+
+def test_reference_close_rounding_boundary():
+    """Half-up to Numeric(18, 4): 0.00004 matches the lower unit, 0.00005 does not.
+
+    Same entry and exit bars as the conflict case. Only the stored reference changes.
+    """
+    inside = _basis_rows(1.08004)
+    outside = _basis_rows(1.08005)
+    assert inside[1]["fill_status"] == "filled" and inside[1]["net_return"] is not None
+    assert outside[1]["fill_status"] == "uncertain"
+    assert outside[1]["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
+    assert outside[1]["net_return"] is None
+    assert "reference_close_mismatch" in outside[1]["details"]["conflict_kinds"]
+    assert outside[1]["details"]["compared_close"] == 1.08
+    assert outside[1]["details"]["compared_bar_rule"] == "decision_date_close"
+
+
+def test_missing_decision_day_bar_does_not_compare_an_earlier_close():
+    """No same-day bar: skip the close check. An earlier move is not a conflict.
+
+    ``evaluate_target`` stores ``last.close`` only as the decision-day reference
+    when ``last.date == decision_date``. Comparing 2026-10-30 close 1.50 with
+    stored 1.08 would invent a conflict from a normal cross-day move.
+    """
+    prior = _bar(dt.date(2026, 10, 30), 1.40, 1.50, 1.55, 1.35)
+    entry = _bar(dt.date(2026, 11, 3), 1.04, 1.07, 1.09, 1.03)
+    later = _bar(dt.date(2026, 11, 4), 1.06, 1.08, 1.11, 1.05)
+    code = [prior, entry, later]
+    bench = [_bar(entry.date, 1.0, 1.0), _bar(later.date, 1.0, 1.0)]
+    decision = {
+        "decision_id": 1,
+        "decision_date": "2026-11-02",
+        "reference_close": 1.08,
+        "completed_horizons": set(),
+    }
+    row = {
+        item["horizon_sessions"]: item
+        for item in evaluate_decision(decision, code_bars=code, benchmark_bars=bench, as_of=dt.date(2026, 11, 4))
+    }[1]
+    assert row["fill_status"] == "filled"
+    assert row["fill_reason"] == "next_session_open"
+    assert row["net_return"] is not None
+    assert row["fill_reason"] != PRICE_BASIS_CONFLICT_REASON
+    assert (row.get("details") or {}).get("price_basis_conflict") is not True
+    assert (row.get("details") or {}).get("compared_close") != 1.50
+
+
+def test_invalid_decision_day_bar_is_not_the_comparison_close():
+    """Direct evaluate_decision input: incoherent OHLC does not count as the reference close."""
+    invalid = DailyBar(dt.date(2026, 11, 2), open=1.0, high=0.5, low=1.5, close=9.0, volume=1_000_000.0)
+    entry = _bar(dt.date(2026, 11, 3), 1.04, 1.07, 1.09, 1.03)
+    later = _bar(dt.date(2026, 11, 4), 1.06, 1.08, 1.11, 1.05)
+    code = [invalid, entry, later]
+    bench = [_bar(entry.date, 1.0, 1.0), _bar(later.date, 1.0, 1.0)]
+    decision = {
+        "decision_id": 1,
+        "decision_date": "2026-11-02",
+        "reference_close": 1.08,
+        "completed_horizons": set(),
+    }
+    row = {
+        item["horizon_sessions"]: item
+        for item in evaluate_decision(decision, code_bars=code, benchmark_bars=bench, as_of=dt.date(2026, 11, 4))
+    }[1]
+    assert row["fill_status"] == "filled"
+    assert row["net_return"] is not None
+    assert row["fill_reason"] != PRICE_BASIS_CONFLICT_REASON
+    assert (row.get("details") or {}).get("compared_close") != 9.0
+
+
+def test_reference_mismatch_is_not_hidden_by_prior_close_limit_or_queue():
+    """A bad reference must not be turned into a limit-up or queue reason."""
+    decision_day = _bar(dt.date(2026, 11, 2), 1.15, 1.20, 1.22, 1.12)
+    later = _bar(dt.date(2026, 11, 4), 1.10, 1.11, 1.12, 1.09)
+    bench_days = [dt.date(2026, 11, 2), dt.date(2026, 11, 3), dt.date(2026, 11, 4)]
+    bench = [_bar(day, 1.0, 1.0) for day in bench_days]
+    decision = {
+        "decision_id": 1,
+        "decision_date": "2026-11-02",
+        "reference_close": 1.0,
+        "completed_horizons": set(),
+    }
+    sealed = [
+        decision_day,
+        _bar(dt.date(2026, 11, 3), 1.10, 1.10, 1.10, 1.10),
+        later,
+    ]
+    sealed_row = {
+        item["horizon_sessions"]: item
+        for item in evaluate_decision(decision, code_bars=sealed, benchmark_bars=bench, as_of=dt.date(2026, 11, 4))
+    }[1]
+    assert sealed_row["fill_status"] == "uncertain"
+    assert sealed_row["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
+    assert sealed_row["fill_reason"] != "limit_up_no_executable_liquidity"
+    assert sealed_row["net_return"] is None
+    assert sealed_row["details"]["compared_close"] == 1.20
+
+    queue = [
+        decision_day,
+        _bar(dt.date(2026, 11, 3), 1.10, 1.10, 1.1002, 1.098),
+        later,
+    ]
+    queue_row = {
+        item["horizon_sessions"]: item
+        for item in evaluate_decision(decision, code_bars=queue, benchmark_bars=bench, as_of=dt.date(2026, 11, 4))
+    }[1]
+    assert queue_row["fill_status"] == "uncertain"
+    assert queue_row["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
+    assert queue_row["fill_reason"] != "queue_uncertain"
+    assert queue_row["details"].get("queue_state") != "uncertain"
+    assert queue_row["net_return"] is None
+
+
+def test_basis_conflict_preserves_missing_bars_and_benchmark_gaps():
+    decision = {
+        "decision_id": 1,
+        "decision_date": "2026-11-02",
+        "reference_close": 1.0,
+        "completed_horizons": set(),
+    }
+    code, bench = _shared_basis_quotes()
+    missing_entry = [bar for bar in code if bar.date != dt.date(2026, 11, 3)]
+    entry_rows = {
+        item["horizon_sessions"]: item
+        for item in evaluate_decision(
+            decision, code_bars=missing_entry, benchmark_bars=bench, as_of=dt.date(2026, 11, 5)
+        )
+    }
+    assert entry_rows[1]["fill_status"] == "unfilled"
+    assert entry_rows[1]["fill_reason"] == "suspended_or_no_next_session_bar"
+    assert entry_rows[1]["net_return"] is None
+
+    missing_exit = [bar for bar in code if bar.date != dt.date(2026, 11, 5)]
+    exit_rows = {
+        item["horizon_sessions"]: item
+        for item in evaluate_decision(
+            decision, code_bars=missing_exit, benchmark_bars=bench, as_of=dt.date(2026, 11, 5)
+        )
+    }
+    assert exit_rows[1]["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
+    assert exit_rows[3]["fill_status"] == "unfilled"
+    assert exit_rows[3]["fill_reason"] == "exit_bar_missing_or_suspended"
+    assert exit_rows[3]["net_return"] is None
+
+    gaps: list[dict] = []
+    sessions = [dt.date(2026, 11, 3), dt.date(2026, 11, 4), dt.date(2026, 11, 5)]
+    gapped = {
+        item["horizon_sessions"]: item
+        for item in evaluate_decision(
+            decision,
+            code_bars=code,
+            benchmark_bars=[bar for bar in bench if bar.date != dt.date(2026, 11, 3)],
+            as_of=dt.date(2026, 11, 5),
+            sessions=sessions,
+            data_gaps=gaps,
+        )
+    }
+    assert 1 not in gapped and 3 not in gapped
+    assert gaps and {item["reason"] for item in gaps} == {"benchmark_bar_missing"}
+
+
+def test_explicit_price_basis_contradiction_blocks_fill():
+    """Both sides must state a basis. A missing label does not invent a conflict."""
+    code, bench = _shared_basis_quotes()
+    decision = {
+        "decision_id": 1,
+        "decision_date": "2026-11-02",
+        "reference_close": 1.08,
+        "price_basis": "raw",
+        "completed_horizons": set(),
+    }
+    contradicted = {
+        row["horizon_sessions"]: row
+        for row in evaluate_decision(
+            decision,
+            code_bars=code,
+            benchmark_bars=bench,
+            as_of=dt.date(2026, 11, 5),
+            code_price_basis="qfq",
+        )
+    }[1]
+    assert contradicted["fill_status"] == "uncertain"
+    assert contradicted["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
+    assert contradicted["net_return"] is None
+    assert "explicit_price_basis_mismatch" in contradicted["details"]["conflict_kinds"]
+    assert "reference_close_mismatch" not in contradicted["details"]["conflict_kinds"]
+    assert contradicted["details"]["queue_state"] != "uncertain"
+
+    raw_only = {
+        row["horizon_sessions"]: row
+        for row in evaluate_decision(decision, code_bars=code, benchmark_bars=bench, as_of=dt.date(2026, 11, 5))
+    }[1]
+    assert raw_only["fill_status"] == "filled"
+    assert raw_only["net_return"] is not None
+    assert raw_only["details"]["price_basis"] == "raw"
+
+    series_only = {
+        "decision_id": 1,
+        "decision_date": "2026-11-02",
+        "reference_close": 1.08,
+        "completed_horizons": set(),
+    }
+    unlabeled = {
+        row["horizon_sessions"]: row
+        for row in evaluate_decision(
+            series_only,
+            code_bars=code,
+            benchmark_bars=bench,
+            as_of=dt.date(2026, 11, 5),
+            code_price_basis="qfq",
+        )
+    }[1]
+    assert unlabeled["fill_status"] == "filled"
+    assert unlabeled["details"]["price_basis"] == "uncertain"
+    assert unlabeled["details"].get("price_basis_conflict") is not True
+
+
+def test_unknown_price_basis_labels_are_not_an_explicit_contradiction():
+    code, bench = _shared_basis_quotes()
+    for label in ("unknown", "uncertain", "not_provided", " Unknown ", "NOT_PROVIDED"):
+        decision = {
+            "decision_id": 1,
+            "decision_date": "2026-11-02",
+            "reference_close": 1.08,
+            "price_basis": label,
+            "completed_horizons": set(),
+        }
+        row = {
+            item["horizon_sessions"]: item
+            for item in evaluate_decision(
+                decision,
+                code_bars=code,
+                benchmark_bars=bench,
+                as_of=dt.date(2026, 11, 3),
+                code_price_basis="raw",
+            )
+        }[1]
+        assert row["fill_status"] == "filled", label
+        assert row["net_return"] is not None
+        assert row["fill_reason"] != PRICE_BASIS_CONFLICT_REASON
+    series_unknown = {
+        "decision_id": 1,
+        "decision_date": "2026-11-02",
+        "reference_close": 1.08,
+        "price_basis": "raw",
+        "completed_horizons": set(),
+    }
+    row = {
+        item["horizon_sessions"]: item
+        for item in evaluate_decision(
+            series_unknown,
+            code_bars=code,
+            benchmark_bars=bench,
+            as_of=dt.date(2026, 11, 3),
+            code_price_basis="not_provided",
+        )
+    }[1]
+    assert row["fill_status"] == "filled"
+    assert row["details"]["price_basis"] == "raw"
+
+
+def test_reference_conflict_is_not_recorded_as_a_retained_limit_down_position():
+    """Entry basis conflict must win over a sealed limit-down exit on that horizon.
+
+    Same exit shape as the sealed-limit-down contract, but the decision-day close
+    disagrees with the stored reference. That contract remains the matching control.
+    """
+    decision = {"decision_id": 1, "decision_date": "2026-11-02", "reference_close": 1.0, "completed_horizons": set()}
+    code = [
+        _bar(dt.date(2026, 11, 2), 1.15, 1.20, 1.22, 1.12),
+        _bar(dt.date(2026, 11, 3), 1.0, 1.02),
+        _bar(dt.date(2026, 11, 4), 1.01, 1.01),
+        _bar(dt.date(2026, 11, 5), 0.90, 0.90, 0.90, 0.90),
+        _bar(dt.date(2026, 11, 6), 0.80, 0.80),
+    ]
+    bench = [_bar(row.date, 1.0, 1.0) for row in code]
+    row = {
+        item["horizon_sessions"]: item
+        for item in evaluate_decision(decision, code_bars=code, benchmark_bars=bench, as_of=dt.date(2026, 11, 6))
+    }[3]
+    details = row.get("details") or {}
+    assert row["fill_status"] == "uncertain"
+    assert row["fill_status"] != "filled"
+    assert row["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
+    assert row["fill_reason"] != "limit_down_no_executable_liquidity"
+    assert row["net_return"] is None
+    assert details.get("position_retained") is not True
+    assert details.get("unrealized_return") is None
+    assert "reference_close_mismatch" in (details.get("conflict_kinds") or [])
+    assert details.get("compared_close") == 1.20
+    assert details.get("compared_bar_rule") == "decision_date_close"
+
+
+BASIS_DAY = dt.date(2026, 11, 2)
+
+
+def test_evaluate_pending_uses_stored_reference_close_against_code_bars(engine):
+    """Production path: no price_basis column, but the stored close still blocks a fill."""
+    code, bench = _shared_basis_quotes()
+    fetcher = _Fetcher({"159915": code, "510300": bench})
+    with Session(engine) as session:
+        session.execute(delete(EodRun).where(EodRun.decision_date == BASIS_DAY))
+        decision_id = _seed_run(session, BASIS_DAY, "159915", "allowed", "ok", 1.0)
+        stored = session.get(TargetDecision, decision_id)
+        assert stored is not None
+        stored.risk_action = "allowed"
+        session.commit()
+        summary = evaluate_pending(session, as_of=dt.date(2026, 11, 5), fetcher=fetcher, decision_date=BASIS_DAY)
+        session.commit()
+        rows = list(
+            session.scalars(
+                select(DecisionOutcome)
+                .where(DecisionOutcome.decision_id == decision_id)
+                .order_by(DecisionOutcome.horizon_sessions)
+            )
+        )
+        persisted = [
+            {
+                "horizon": row.horizon_sessions,
+                "fill_status": row.fill_status,
+                "net_return": None if row.net_return is None else float(row.net_return),
+                "fill_reason": row.fill_reason,
+                "conflict_kinds": list((row.details or {}).get("conflict_kinds") or []),
+                "compared_bar_rule": (row.details or {}).get("compared_bar_rule"),
+            }
+            for row in rows
+        ]
+        session.execute(delete(EodRun).where(EodRun.decision_date == BASIS_DAY))
+        session.commit()
+    assert summary["failed"] == 0 and summary["inserted"] >= 1
+    assert persisted
+    assert {item["horizon"] for item in persisted} >= {1, 3}
+    assert all(item["fill_status"] == "uncertain" for item in persisted)
+    assert all(item["fill_status"] != "filled" for item in persisted)
+    assert all(item["net_return"] is None for item in persisted)
+    assert {item["fill_reason"] for item in persisted} == {PRICE_BASIS_CONFLICT_REASON}
+    assert all("reference_close_mismatch" in item["conflict_kinds"] for item in persisted)
+    assert all(item["compared_bar_rule"] == "decision_date_close" for item in persisted)
 
 
 def _cleanup_outcomes(session: Session) -> None:
