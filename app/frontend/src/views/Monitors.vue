@@ -62,7 +62,7 @@ const inv = ref<any>(null)
 const showRetired = ref(false)
 const allContainers = computed<any[]>(() => inv.value?.containers?.data || [])
 const retiredCount = computed(() => allContainers.value.filter((c: any) => c.retired).length)
-const activeCount = computed(() => allContainers.value.filter((c: any) => !c.retired).length)
+const activeCount = computed(() => allContainers.value.filter((c: any) => !c.retired && c.state === 'running').length)
 const containers = computed<any[]>(() => {
   const rows = showRetired.value ? allContainers.value : allContainers.value.filter((c: any) => !c.retired)
   return [...rows].sort((a: any, b: any) => (a.state === 'running' ? 0 : 1) - (b.state === 'running' ? 0 : 1))
