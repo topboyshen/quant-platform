@@ -23,12 +23,16 @@ const data = ref<any>(null), year = ref(new Date().getFullYear())
 const meta = (o: string) => { const m = data.value?.[o]?.meta; return m?.last ? `${m.first}~${m.last}（${m.open_days} 天，更新 ${fmt(m.updated_at)}）` : '无' }
 const diff = computed(() => {
   const qp = new Set<string>(data.value?.qp?.open || []), lg = new Set<string>(data.value?.legacy?.open || []), ql = new Set<string>(data.value?.qlib?.open || [])
+  const qpClosed = new Set<string>(data.value?.qp?.closed || [])
   const qpMax = [...qp].sort().pop() || '', lgMax = [...lg].sort().pop() || '', qlMax = [...ql].sort().pop() || ''
   const lim = (a: string, b: string) => (a < b ? a : b)
+  // 共同开市覆盖区间之后，只比较新平台明确记录为休市的当天。
+  const onlyInOld = (oldOpen: Set<string>, commonEnd: string) =>
+    [...oldOpen].filter(date => !qp.has(date) && (date <= commonEnd || qpClosed.has(date))).sort()
   return {
-    legacyOnly: [...lg].filter((x) => !qp.has(x) && x <= lim(qpMax, lgMax)).sort(),
+    legacyOnly: onlyInOld(lg, lim(qpMax, lgMax)),
     qpOnly: [...qp].filter((x) => !lg.has(x) && x <= lim(qpMax, lgMax)).sort(),
-    qlibOnly: [...ql].filter((x) => !qp.has(x) && x <= lim(qpMax, qlMax)).sort(),
+    qlibOnly: onlyInOld(ql, lim(qpMax, qlMax)),
   }
 })
 const calOpt = computed(() => {
