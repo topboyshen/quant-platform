@@ -37,14 +37,14 @@ import datetime as dt
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from qp.market.kline import DailyBar, KlineFetcher, KlineResult, bar_invalid_reason
-from qp.models.chain import ChainOutcome
 from qp.models.market import TradingDay
 from qp.models.signals import DecisionOutcome, TargetDecision
 from qp.signals import chain
@@ -819,41 +819,29 @@ def evaluate_pending(
     return summary
 
 
-def _same_number(left: Any, right: Any) -> bool:
-    if left is None or right is None:
-        return left is None and right is None
-    # Numeric(18, 8) rounds stored returns; allow half a unit in the last place.
-    return abs(float(left) - float(right)) <= 1e-7
+def _published_number(value: Any, scale: Decimal) -> str | None:
+    if value is None:
+        return None
+    rounded = Decimal(str(value)).quantize(scale, rounding=ROUND_HALF_UP)
+    # PostgreSQL NUMERIC has no signed zero.
+    return format(abs(rounded) if rounded.is_zero() else rounded, "f")
 
 
-def _recorded_row_matches(stored: DecisionOutcome, row: Mapping[str, Any]) -> bool:
-    return (
-        str(stored.fill_status) == str(row["fill_status"])
-        and stored.entry_date == row.get("entry_date")
-        and stored.exit_date == row.get("exit_date")
-        and _same_number(stored.net_return, row.get("net_return"))
-        and _same_number(stored.benchmark_return, row.get("benchmark_return"))
-        and _same_number(stored.excess_return, row.get("excess_return"))
-    )
-
-
-def _latest_chain_outcome(session: Session, *, decision_uid: str, horizon: int) -> ChainOutcome | None:
-    return session.scalar(
-        select(ChainOutcome)
-        .where(ChainOutcome.decision_uid == decision_uid, ChainOutcome.horizon_sessions == horizon)
-        .order_by(ChainOutcome.revision.desc())
-        .limit(1)
-    )
-
-
-def _chain_row_matches(latest: ChainOutcome, row: Mapping[str, Any]) -> bool:
-    expected_state = "filled" if row["fill_status"] == "filled" else "unfilled"
-    return (
-        latest.execution_state == expected_state
-        and latest.entry_date == row.get("entry_date")
-        and latest.exit_date == row.get("exit_date")
-        and _same_number(latest.net_return, row.get("net_return"))
-    )
+def _published_metrics(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Project an effective chain row or a new result to the fields the writer publishes."""
+    state = row.get("execution_state") or ("filled" if row["fill_status"] == "filled" else "unfilled")
+    metrics = {
+        "fill_status": state,
+        "result_state": row.get("result_state", "matured" if state == "filled" else "invalid"),
+        "fill_reason": row["fill_reason"],
+        "entry_date": row["entry_date"].isoformat() if row["entry_date"] else None,
+        "exit_date": row["exit_date"].isoformat() if row["exit_date"] else None,
+    }
+    # PostgreSQL NUMERIC stores prices to 4 places and returns to 8, including migrated rows.
+    for field in ("entry_price", "exit_price", "gross_return", "net_return", "benchmark_return", "excess_return"):
+        scale = Decimal("0.0001") if field in ("entry_price", "exit_price") else Decimal("0.00000001")
+        metrics[field] = _published_number(row[field], scale)
+    return metrics
 
 
 def reconcile_recorded(
@@ -868,8 +856,8 @@ def reconcile_recorded(
 ) -> dict[str, Any]:
     """Compare recorded outcomes with the calendar window and append chain revisions.
 
-    ``decision_outcome`` is never updated.  A horizon whose stored dates or returns
-    differ from the calendar-based recomputation gets an append-only
+    ``decision_outcome`` is never updated. A horizon whose current published
+    result differs from the calendar-based recomputation gets an append-only
     ``chain_outcome`` revision, so ``data_gaps`` that later fill in stay traceable
     and repeated runs do not append the same correction twice.  ``dry_run`` only
     lists the affected rows (impact assessment before a release).
@@ -942,9 +930,13 @@ def reconcile_recorded(
             if decision.code not in frames:
                 frames[decision.code] = frame_for(fetcher, decision.code, as_of=as_of, invalid=invalid_bars)
             code_bars, code_rejections = frames[decision.code]
-            stored_rows = list(
-                session.scalars(select(DecisionOutcome).where(DecisionOutcome.decision_id == decision.id)).all()
+            recorded = (
+                select(DecisionOutcome)
+                .where(DecisionOutcome.decision_id == decision.id)
+                .order_by(DecisionOutcome.horizon_sessions)
             )
+            # Serialize competing reconciliations before reading the effective revisions.
+            stored_rows = session.scalars(recorded if dry_run else recorded.with_for_update()).all()
             stored = {int(row.horizon_sessions): row for row in stored_rows}
             decision_gaps: list[dict[str, Any]] = []
             recomputed = {
@@ -969,11 +961,30 @@ def reconcile_recorded(
                 )
             }
             gaps.extend(decision_gaps)
+            uid = chain.decision_uid_for(session, decision.decision_date, decision.code)
+            current = {
+                r["horizon_sessions"]: r
+                for r in session.execute(
+                    text("""
+                        SELECT horizon_sessions, revision, expected_maturity_date, execution_state, result_state,
+                               entry_date, exit_date, fill_reason, entry_fill AS entry_price, exit_fill AS exit_price,
+                               gross_return, net_return, benchmark_return, excess_return
+                        FROM signals.chain_decision_current_outcome WHERE decision_uid = :uid
+                    """),
+                    {"uid": uid},
+                ).mappings()
+            }
             for horizon, row in sorted(recomputed.items()):
                 stored_row = stored.get(horizon)
                 if stored_row is None:
                     continue
-                if _recorded_row_matches(stored_row, row):
+                latest = current.get(horizon)
+                if latest is None:
+                    summary["unavailable"] += 1
+                    continue
+                before = _published_metrics(latest)
+                after = _published_metrics(row)
+                if before == after:
                     summary["unchanged"] += 1
                     continue
                 summary["affected"] += 1
@@ -986,21 +997,11 @@ def reconcile_recorded(
                         "exit_date": stored_row.exit_date.isoformat() if stored_row.exit_date else None,
                         "fill_status": stored_row.fill_status,
                     },
-                    "recomputed": {
-                        "entry_date": row["entry_date"].isoformat() if row.get("entry_date") else None,
-                        "exit_date": row["exit_date"].isoformat() if row.get("exit_date") else None,
-                        "fill_status": row["fill_status"],
-                    },
+                    "latest_revision": latest["revision"],
+                    "published": before,
+                    "recomputed": {**after, "fill_status": row["fill_status"]},
                 }
                 affected_rows.append(detail)
-                uid = chain.decision_uid_for(session, decision.decision_date, decision.code)
-                if not uid:
-                    summary["unavailable"] += 1
-                    continue
-                latest = _latest_chain_outcome(session, decision_uid=uid, horizon=horizon)
-                if latest is not None and _chain_row_matches(latest, row):
-                    summary["unchanged"] += 1
-                    continue
                 if dry_run:
                     summary["would_revise"] += 1
                     continue
@@ -1009,7 +1010,7 @@ def reconcile_recorded(
                     decision_uid=uid,
                     horizon=horizon,
                     row=row,
-                    expected=chain.expected_maturity(session, uid, horizon),
+                    expected=latest["expected_maturity_date"],
                     as_of=as_of,
                 ):
                     summary["revised"] += 1
