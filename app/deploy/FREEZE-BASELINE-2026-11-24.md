@@ -7,9 +7,9 @@ Phase 2 review.
 
 ## 1. Freeze window
 
-- Current production release: `0.3.123-index-close-union-5f698f20`
-- Current production deploy commit: `f0c51f12de9368a6cd6f93041af07752c8faa081`
-- Release record: [`RELEASE-NOTES-2026-11-28-0.3.123-zh-CN.md`](RELEASE-NOTES-2026-11-28-0.3.123-zh-CN.md)
+- Current production release: `0.3.128-research-compare-report-5b69089f`
+- Current production deploy commit: `b4675542136199162d837538638d53dabed8f479`
+- Release record: [`RELEASE-NOTES-2026-11-30-0.3.128-zh-CN.md`](RELEASE-NOTES-2026-11-30-0.3.128-zh-CN.md)
 - Freeze start: **2026-11-25 11:03 CST** (unchanged since the `.115` re-baseline;
   the freeze-start production release was `0.3.116-health-inventory-8375f5c8`,
   deploy commit `0a48377e5e5b677480484fa39f6289abec06da18`)
@@ -25,7 +25,13 @@ documents in the release bundle), `0.3.119-acceptance-after-daily-report-6e5e111
 (2026-11-26 19:17 CST; PR #86), `0.3.121-backtest-latest-7dfcb452`
 (2026-11-28 14:22 CST; PR #93), `0.3.122-backtest-search-recovery-ad12fb37`
 (2026-11-28 16:30 CST; PR #94) and `0.3.123-index-close-union-5f698f20`
-(2026-11-28 18:31 CST; PR #100) are in-freeze correctness fixes. They do not
+(2026-11-28 18:31 CST; PR #100) are in-freeze correctness fixes.
+`0.3.124-signals-run-detail-ac7dcc6f` (2026-11-29 11:19 CST; PR #103),
+`0.3.125-monitor-running-count-f9176acc` (2026-11-29 12:03 CST; PR #104),
+`0.3.126-calendar-explicit-closed-90bc6832` (2026-11-29 16:31 CST; PR #105),
+`0.3.127-outcome-backup-joint-4d8ba9e8` (2026-11-30 11:00 CST; PR #107/#108) and
+`0.3.128-research-compare-report-5b69089f` (2026-11-30 11:52 CST; PR #109)
+are also in-freeze correctness fixes. They do not
 change the freeze start or the earliest review date.
 
 The 2026-11-24 business day is a **mixed-version day**: `.105` 09:02, `.106`
@@ -35,7 +41,10 @@ before/after the open: `.112`–`.116` incident/report-correctness fixes, `.117`
 correctness batch 1, `.118` outcome-window/OHLC fix. 2026-11-26 added `.119`
 acceptance-after-daily-report and `.120` market-generation compare; 2026-11-28
 added `.121` backtest latest-trades selection, `.122` backtest search recovery
-and `.123` index-close origin union. None of
+and `.123` index-close origin union. 2026-11-29 added `.124` signals run-detail
+guard, `.125` monitor running count and `.126` calendar explicit-closed conflict;
+2026-11-30 added `.127` outcome/backup joint fix and `.128` research-compare
+report preservation. None of
 these days is a clean single-release baseline. `.107/.108` were the user-authorized C4
 exception. No cosmetic or feature release is allowed before the 2026-12-09
 review. The 10-trading-day observation window (2026-11-18 → 2026-12-01)
