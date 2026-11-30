@@ -37,14 +37,14 @@ import datetime as dt
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import cast, func, literal, select, text, union_all
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from qp.market.kline import DailyBar, KlineFetcher, KlineResult, bar_invalid_reason
+from qp.models.chain import ChainOutcome
 from qp.models.market import TradingDay
 from qp.models.signals import DecisionOutcome, TargetDecision
 from qp.signals import chain
@@ -819,12 +819,29 @@ def evaluate_pending(
     return summary
 
 
-def _published_number(value: Any, scale: Decimal) -> str | None:
-    if value is None:
-        return None
-    rounded = Decimal(str(value)).quantize(scale, rounding=ROUND_HALF_UP)
-    # PostgreSQL NUMERIC has no signed zero.
-    return format(abs(rounded) if rounded.is_zero() else rounded, "f")
+_PUBLISHED_NUMBERS = {
+    "entry_price": ChainOutcome.entry_fill.type,
+    "exit_price": ChainOutcome.exit_fill.type,
+    "gross_return": ChainOutcome.gross_return.type,
+    "net_return": ChainOutcome.net_return.type,
+    "benchmark_return": ChainOutcome.benchmark_return.type,
+    "excess_return": ChainOutcome.excess_return.type,
+}
+
+
+def _apply_storage_precision(session: Session, rows: dict[int, dict[str, Any]]) -> None:
+    """Use the writer's PostgreSQL casts, once per decision, for both comparison and append."""
+    if not rows:
+        return
+    projections = [
+        select(
+            literal(horizon).label("horizon"),
+            *(cast(row[name], sql_type).label(name) for name, sql_type in _PUBLISHED_NUMBERS.items()),
+        )
+        for horizon, row in rows.items()
+    ]
+    for stored in session.execute(union_all(*projections)).mappings():
+        rows[stored["horizon"]].update({name: stored[name] for name in _PUBLISHED_NUMBERS})
 
 
 def _published_metrics(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -837,10 +854,8 @@ def _published_metrics(row: Mapping[str, Any]) -> dict[str, Any]:
         "entry_date": row["entry_date"].isoformat() if row["entry_date"] else None,
         "exit_date": row["exit_date"].isoformat() if row["exit_date"] else None,
     }
-    # PostgreSQL NUMERIC stores prices to 4 places and returns to 8, including migrated rows.
-    for field in ("entry_price", "exit_price", "gross_return", "net_return", "benchmark_return", "excess_return"):
-        scale = Decimal("0.0001") if field in ("entry_price", "exit_price") else Decimal("0.00000001")
-        metrics[field] = _published_number(row[field], scale)
+    for field in _PUBLISHED_NUMBERS:
+        metrics[field] = None if row[field] is None else format(row[field], "f")
     return metrics
 
 
@@ -960,6 +975,7 @@ def reconcile_recorded(
                     data_gaps=decision_gaps,
                 )
             }
+            _apply_storage_precision(session, recomputed)
             gaps.extend(decision_gaps)
             uid = chain.decision_uid_for(session, decision.decision_date, decision.code)
             current = {

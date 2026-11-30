@@ -364,8 +364,19 @@ def test_reconcile_recorded_appends_a_calendar_correction(engine, chain_on):
         _cleanup(engine)
 
 
-@pytest.mark.parametrize("migrated", [False, True], ids=["native", "migrated_v1"])
-def test_benchmark_corrections_follow_the_published_revision(engine, chain_on, migrated):
+@pytest.mark.parametrize(
+    ("migrated", "benchmark_open", "initial_close", "stored_return", "stored_excess"),
+    [
+        pytest.param(False, 1.0, 1.01, "0.01000000", "0.01000000", id="native"),
+        pytest.param(True, 1.0, 1.01000001, "0.01000001", "0.00999999", id="migrated_v1"),
+        # The writer stores each return independently, including excess before rounding.
+        pytest.param(False, 1.024, 1.130, "0.10351563", "-0.08351562", id="native-float-boundary"),
+        pytest.param(True, 1.024, 1.130, "0.10351563", "-0.08351562", id="migrated-float-boundary"),
+    ],
+)
+def test_benchmark_corrections_follow_the_published_revision(
+    engine, chain_on, migrated, benchmark_open, initial_close, stored_return, stored_excess
+):
     _cleanup(engine)
     _calendar(engine, DAY, 2)
     run_id = _run(engine)
@@ -374,17 +385,18 @@ def test_benchmark_corrections_follow_the_published_revision(engine, chain_on, m
     settings = OutcomeSettings(benchmark_code="benchmark", commission_rate=0, min_commission=0, slippage_rate=0)
 
     class Prices:
-        benchmark_close = 1.01
+        benchmark_close = initial_close
 
         def get(self, code):
             close = self.benchmark_close if code == settings.benchmark_code else 1.02
-            bar = DailyBar(maturity, open=1.0, high=1.1, low=0.99, close=close, volume=1.0)
+            open_price = benchmark_open if code == settings.benchmark_code else 1.0
+            bar = DailyBar(maturity, open=open_price, high=1.2, low=0.99, close=close, volume=1.0)
             return KlineResult(bars=[bar], source="test")
 
     prices = Prices()
-    initial_benchmark = Decimal("0.01000001") if migrated else Decimal("0.01000000")
-    initial_close = float(1 + initial_benchmark)
-    prices.benchmark_close = initial_close
+    initial_benchmark = Decimal(stored_return)
+    initial_excess = Decimal(stored_excess)
+    corrected_close = benchmark_open * 1.015
     inputs = dict(as_of=maturity, decision_date=DAY, fetcher=prices, settings=settings)
     with Session(engine) as session:
         if not migrated:
@@ -411,7 +423,15 @@ def test_benchmark_corrections_follow_the_published_revision(engine, chain_on, m
             )
         )
         initial_record = session.execute(legacy).one()
-        for close, expected in ((1.015, 1), (1.015, 0), (initial_close, 1)):
+        assert original.benchmark_return == initial_record.benchmark_return == initial_benchmark
+        assert original.excess_return == initial_record.excess_return == initial_excess
+        for close, expected in (
+            (initial_close, 0),
+            (corrected_close, 1),
+            (corrected_close, 0),
+            (initial_close, 1),
+            (initial_close, 0),
+        ):
             prices.benchmark_close = close
             preview = reconcile_recorded(session, **inputs, dry_run=True)
             assert (preview["failed"], preview["would_revise"], preview["revised"]) == (0, expected, 0)
@@ -424,19 +444,22 @@ def test_benchmark_corrections_follow_the_published_revision(engine, chain_on, m
                 ),
                 {"uid": uid},
             ).one()
-            benchmark = Decimal("0.01500000") if close == 1.015 else initial_benchmark
-            assert published == (benchmark, Decimal("0.02") - benchmark)
+            expected_values = (
+                (Decimal("0.01500000"), Decimal("0.00500000"))
+                if close == corrected_close
+                else (initial_benchmark, initial_excess)
+            )
+            assert published == expected_values
 
         records = [r for r in session.scalars(history) if r.execution_state == "filled"]
         assert [r.revision for r in records] == list(range(original.revision, original.revision + 3))
         assert [r.net_return for r in records] == [Decimal("0.02000000")] * 3
         assert [r.benchmark_return for r in records] == [initial_benchmark, Decimal("0.01500000"), initial_benchmark]
-        original_excess = Decimal("0.02") - initial_benchmark
-        assert [r.excess_return for r in records] == [original_excess, Decimal("0.00500000"), original_excess]
+        assert [r.excess_return for r in records] == [initial_excess, Decimal("0.00500000"), initial_excess]
         assert session.execute(legacy).one() == initial_record
 
         # One unit of the stored return is visible, while a sub-unit round trip is idempotent.
-        prices.benchmark_close = float(1 + initial_benchmark + Decimal("0.000000012"))
+        prices.benchmark_close = benchmark_open * float(1 + initial_benchmark + Decimal("0.000000012"))
         assert reconcile_recorded(session, **inputs)["revised"] == 1
         assert session.scalars(history).all()[-1].benchmark_return == initial_benchmark + Decimal("0.00000001")
         assert reconcile_recorded(session, **inputs)["revised"] == 0
