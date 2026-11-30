@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import func, select, text
@@ -23,8 +24,8 @@ from qp.models.chain import (
 )
 from qp.models.market import TradingDay
 from qp.models.signals import DecisionOutcome, EodRun, TargetDecision, TrendSignal
-from qp.signals import chain
-from qp.signals.outcomes import reconcile_recorded
+from qp.signals import chain, chain_import
+from qp.signals.outcomes import OutcomeSettings, evaluate_pending, reconcile_recorded
 
 TABLES = {
     "chain_policy",
@@ -361,6 +362,84 @@ def test_reconcile_recorded_appends_a_calendar_correction(engine, chain_on):
                 session.execute(DecisionOutcome.__table__.delete().where(DecisionOutcome.decision_id == decision_id))
                 session.commit()
         _cleanup(engine)
+
+
+@pytest.mark.parametrize("migrated", [False, True], ids=["native", "migrated_v1"])
+def test_benchmark_corrections_follow_the_published_revision(engine, chain_on, migrated):
+    _cleanup(engine)
+    _calendar(engine, DAY, 2)
+    run_id = _run(engine)
+    _insert_targets(engine, run_id)
+    maturity = DAY + dt.timedelta(days=1)
+    settings = OutcomeSettings(benchmark_code="benchmark", commission_rate=0, min_commission=0, slippage_rate=0)
+
+    class Prices:
+        benchmark_close = 1.01
+
+        def get(self, code):
+            close = self.benchmark_close if code == settings.benchmark_code else 1.02
+            bar = DailyBar(maturity, open=1.0, high=1.1, low=0.99, close=close, volume=1.0)
+            return KlineResult(bars=[bar], source="test")
+
+    prices = Prices()
+    initial_benchmark = Decimal("0.01000001") if migrated else Decimal("0.01000000")
+    initial_close = float(1 + initial_benchmark)
+    prices.benchmark_close = initial_close
+    inputs = dict(as_of=maturity, decision_date=DAY, fetcher=prices, settings=settings)
+    with Session(engine) as session:
+        if not migrated:
+            chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+        assert evaluate_pending(session, **inputs)["inserted"] == 1
+        if migrated:
+            missing = reconcile_recorded(session, **inputs, dry_run=True)
+            assert (missing["unavailable"], missing["would_revise"]) == (1, 0)
+            chain_import.import_history(session, apply=True, since=DAY)
+
+        uid = chain.decision_uid_for(session, DAY, "510300")
+        history = (
+            select(ChainOutcome)
+            .where(ChainOutcome.decision_uid == uid, ChainOutcome.horizon_sessions == 1)
+            .order_by(ChainOutcome.revision)
+        )
+        original = session.scalars(history).all()[-1]
+        assert original.source_kind == ("migrated_v1" if migrated else "native")
+        legacy = (
+            select(DecisionOutcome.__table__)
+            .join(TargetDecision)
+            .where(
+                TargetDecision.run_id == run_id, TargetDecision.code == "510300", DecisionOutcome.horizon_sessions == 1
+            )
+        )
+        initial_record = session.execute(legacy).one()
+        for close, expected in ((1.015, 1), (1.015, 0), (initial_close, 1)):
+            prices.benchmark_close = close
+            preview = reconcile_recorded(session, **inputs, dry_run=True)
+            assert (preview["failed"], preview["would_revise"], preview["revised"]) == (0, expected, 0)
+            result = reconcile_recorded(session, **inputs)
+            assert (result["affected"], result["revised"], result["unchanged"]) == (expected, expected, 1 - expected)
+            published = session.execute(
+                text(
+                    "SELECT benchmark_return, excess_return FROM signals.chain_decision_current_outcome "
+                    "WHERE decision_uid = :uid AND horizon_sessions = 1"
+                ),
+                {"uid": uid},
+            ).one()
+            benchmark = Decimal("0.01500000") if close == 1.015 else initial_benchmark
+            assert published == (benchmark, Decimal("0.02") - benchmark)
+
+        records = [r for r in session.scalars(history) if r.execution_state == "filled"]
+        assert [r.revision for r in records] == list(range(original.revision, original.revision + 3))
+        assert [r.net_return for r in records] == [Decimal("0.02000000")] * 3
+        assert [r.benchmark_return for r in records] == [initial_benchmark, Decimal("0.01500000"), initial_benchmark]
+        original_excess = Decimal("0.02") - initial_benchmark
+        assert [r.excess_return for r in records] == [original_excess, Decimal("0.00500000"), original_excess]
+        assert session.execute(legacy).one() == initial_record
+
+        # One unit of the stored return is visible, while a sub-unit round trip is idempotent.
+        prices.benchmark_close = float(1 + initial_benchmark + Decimal("0.000000012"))
+        assert reconcile_recorded(session, **inputs)["revised"] == 1
+        assert session.scalars(history).all()[-1].benchmark_return == initial_benchmark + Decimal("0.00000001")
+        assert reconcile_recorded(session, **inputs)["revised"] == 0
 
 
 def test_register_run_writes_verified_evidence_links(engine, chain_on):
@@ -734,8 +813,6 @@ def test_pool_page_has_record_chain_tab():
 
 
 def test_history_import_dry_run_then_apply_is_idempotent(engine, chain_on):
-    from qp.signals import chain_import
-
     _cleanup(engine)
     _calendar(engine, DAY)
     _calendar(engine, DAY + dt.timedelta(days=30))
