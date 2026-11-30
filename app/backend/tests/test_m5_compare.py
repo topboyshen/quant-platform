@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
+from pathlib import Path
 
+import pytest
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
+from qp.cli import main
 from qp.models.base import Base
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.ops import JobRun
@@ -36,6 +40,9 @@ class StubReader:
 
     def count(self, name: str) -> int:
         return len(self.tables.get(name, []))
+
+    def close(self) -> None:
+        pass
 
     def read_only(self) -> bool:
         return True
@@ -278,3 +285,107 @@ def test_compare_allows_weekly_attribution_live_notification(engine):
         assert r10["status"] == "PASS", r10
     finally:
         cleanup(engine)
+
+
+@pytest.fixture
+def configured_sources(engine, tmp_path, monkeypatch):
+    from qp.jobs import research as job
+    from qp.research import sources
+
+    reader = StubReader(source_tables())
+    phase2 = tmp_path / "phase2.db"
+    phase2.touch()
+    monkeypatch.setenv("QP_PHASE2_DB", str(phase2))
+    monkeypatch.setenv("QP_LEDGER_DSN", "test-ledger")
+    monkeypatch.setenv("QP_QD_DSN", "test-qd")
+    monkeypatch.setenv("QP_RESEARCH_REPORT_DIR", str(tmp_path))
+    for module in (sources, job):
+        for name in ("Phase2Reader", "LedgerReader", "QDReader"):
+            monkeypatch.setattr(module, name, lambda _: reader)
+    cleanup(engine)
+    try:
+        seed(engine, reader)
+        yield reader
+    finally:
+        cleanup(engine)
+
+
+def fail_read(reader, operation, table, monkeypatch):
+    original = getattr(reader, operation)
+
+    def read(arg):
+        source = arg.rsplit("public.", 1)[-1] if operation == "scalar" else arg
+        if source == table:
+            raise PermissionError("private connection detail")
+        return original(arg)
+
+    monkeypatch.setattr(reader, operation, read)
+
+
+@pytest.mark.parametrize(
+    ("cid", "operation", "table"),
+    [
+        ("R1", "count", "audit_event"),
+        ("R2P", "count", "audit"),
+        ("R3", "count", "qd_backtest_runs"),
+        ("R4", "count", "qd_profit_research_run_attempts"),
+        ("R5", "count", "ai_chat_sessions"),
+        ("R6", "count", "qd_research_branches"),
+        ("R2", "fetch", "forecast"),
+        ("R2", "fetch", "outcome_observation"),
+        ("R3", "scalar", "qd_backtest_equity_points"),
+        ("R3", "scalar", "qd_backtest_trades"),
+        ("R4", "scalar", "qd_profit_picks"),
+        ("R4", "scalar", "qd_profit_pick_observations"),
+        ("R5", "scalar", "ai_chat_messages"),
+        ("R6", "scalar", "qd_research_projects"),
+    ],
+)
+def test_source_read_failure_reports(configured_sources, tmp_path, monkeypatch, capsys, cid, operation, table):
+    fail_read(configured_sources, operation, table, monkeypatch)
+    assert main(["research", "compare", "--out", str(tmp_path)]) == 2
+    cli = json.loads(capsys.readouterr().out)
+    jpath, mpath = map(Path, cli["files"])
+    report = json.loads(jpath.read_text(encoding="utf-8"))
+    markdown = mpath.read_text(encoding="utf-8")
+    assert report["overall"] == cli["overall"] == "BLOCKED"
+    assert report["gate_ok"] is False
+    assert report["counts"] == cli["counts"] == {"PASS": 10, "BLOCKED": 1, "FAIL": 0, "WARN": 0}
+    checks = {c["id"]: c for c in report["checks"]}
+    assert set(checks) == {"R1", "R2", "R2P", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10"}
+    for check_id, check in checks.items():
+        expected = "BLOCKED" if check_id == cid else "PASS"
+        assert check["status"] == expected
+        assert f"| {check_id} | {expected} |" in markdown
+    assert checks[cid]["diffs"] == [f"{table}: source_error PermissionError"]
+    assert f"- {cid}: {table}: source_error PermissionError" in markdown
+    assert "private connection detail" not in markdown + json.dumps(report)
+
+
+def test_job_persists_blocked_report(configured_sources, tmp_path, monkeypatch, capsys):
+    fail_read(configured_sources, "count", "audit_event", monkeypatch)
+    monkeypatch.setenv("QP_TRIGGER", "timer")
+    assert main(["job", "run", "research.compare"]) == 0
+    job = json.loads(capsys.readouterr().out)
+    assert job["status"] == "succeeded"
+    result = job["result"]
+    assert set(result) == {"counts", "overall", "files"}
+    jpath, mpath = map(Path, result["files"])
+    assert jpath.parent == mpath.parent == tmp_path
+    report = json.loads(jpath.read_text(encoding="utf-8"))
+    assert report["overall"] == result["overall"] == "BLOCKED"
+    assert report["counts"] == result["counts"] == {"PASS": 10, "BLOCKED": 1, "FAIL": 0, "WARN": 0}
+    assert "audit_event: source_error PermissionError" in mpath.read_text(encoding="utf-8")
+
+
+def test_independent_failure_outranks_blocked_source(configured_sources, engine, monkeypatch, capsys):
+    fail_read(configured_sources, "count", "audit", monkeypatch)
+    with Session(engine) as session:
+        session.execute(delete(Forecast).where(Forecast.forecast_id == FORECAST))
+        session.commit()
+    assert main(["research", "compare"]) == 1
+    cli = json.loads(capsys.readouterr().out)
+    assert cli["overall"] == "FAIL" and cli["gate_ok"] is False
+    states = {c["id"]: c["status"] for c in cli["checks"]}
+    assert states["R2P"] == "BLOCKED"
+    assert states["R1"] == states["R2"] == "FAIL"

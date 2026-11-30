@@ -19,6 +19,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from qp.models.base import Base
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.ops import JobRun
 from qp.models.research import (
@@ -59,15 +60,21 @@ def _check(
     }
 
 
-def _blocked(cid: str, reason: str) -> dict[str, Any]:
-    return _check(cid, "BLOCKED", reason)
+def _blocked(
+    cid: str, reason: str, *, diffs: Iterable[str] = (), details: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    return _check(cid, "BLOCKED", reason, diffs=diffs, details=details)
+
+
+def _source_error(table: str, exc: Exception) -> str:
+    return f"{table}: source_error {type(exc).__name__}"
 
 
 def _worst(checks: list[dict[str, Any]]) -> str:
     return max((c["status"] for c in checks), key=lambda status: STATUS_ORDER.get(status, 3), default="PASS")
 
 
-def _count(session: Session, model: type) -> int:
+def _count(session: Session, model: type[Base]) -> int:
     return session.scalar(select(func.count()).select_from(model.__table__)) or 0
 
 
@@ -82,7 +89,7 @@ def _count_specs(
         try:
             source = reader.count(spec.source_table)
         except Exception as exc:  # one broken source table blocks the check, not the run
-            errors.append(f"{name}: source_error {type(exc).__name__}")
+            errors.append(_source_error(spec.source_table, exc))
             continue
         mirror = _count(session, spec.model)
         details[name] = {"source": source, "qp": mirror}
@@ -105,7 +112,7 @@ def _check_ledger(session: Session, ledger: Any) -> list[dict[str, Any]]:
         return [_blocked("R1", "ledger source not configured"), _blocked("R2", "ledger source not configured")]
     details, diffs, errors = _count_specs(session, ledger, LEDGER_SPECS)
     r1 = (
-        _blocked("R1", "ledger source error", diffs=errors)
+        _blocked("R1", "ledger source error", diffs=errors + diffs, details=details)
         if errors
         else _check(
             "R1",
@@ -116,10 +123,12 @@ def _check_ledger(session: Session, ledger: Any) -> list[dict[str, Any]]:
         )
     )
     try:
-        src_f = _distribution(ledger.fetch("forecast"), "status")
-        src_o = _distribution(ledger.fetch("outcome_observation"), "outcome_status")
+        source_table = "forecast"
+        src_f = _distribution(ledger.fetch(source_table), "status")
+        source_table = "outcome_observation"
+        src_o = _distribution(ledger.fetch(source_table), "outcome_status")
     except Exception as exc:
-        r2 = _blocked("R2", f"ledger status distribution error: {type(exc).__name__}")
+        r2 = _blocked("R2", "ledger status distribution error", diffs=[_source_error(source_table, exc)])
     else:
         qp_f = {
             str(k): v for k, v in session.execute(select(Forecast.status, func.count()).group_by(Forecast.status)).all()
@@ -159,13 +168,15 @@ def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
     details, diffs, errors = _count_specs(session, qd, QD_SPECS)
     if not errors:
         try:
-            src_eq = float(qd.scalar("SELECT coalesce(sum(point_value), 0) FROM public.qd_backtest_equity_points"))
-            src_pf = float(qd.scalar("SELECT coalesce(sum(profit), 0) FROM public.qd_backtest_trades"))
+            source_table = "qd_backtest_equity_points"
+            src_eq = float(qd.scalar(f"SELECT coalesce(sum(point_value), 0) FROM public.{source_table}"))
+            source_table = "qd_backtest_trades"
+            src_pf = float(qd.scalar(f"SELECT coalesce(sum(profit), 0) FROM public.{source_table}"))
         except Exception as exc:
-            errors.append(f"aggregate: {type(exc).__name__}")
+            errors.append(_source_error(source_table, exc))
         else:
-            qp_eq = float(session.scalar(select(func.coalesce(func.sum(BacktestEquity.point_value), 0))))
-            qp_pf = float(session.scalar(select(func.coalesce(func.sum(BacktestTrade.profit), 0))))
+            qp_eq = float(session.scalar(select(func.sum(BacktestEquity.point_value))) or 0)
+            qp_pf = float(session.scalar(select(func.sum(BacktestTrade.profit))) or 0)
             details["equity_sum"] = {"source": src_eq, "qp": qp_eq}
             details["trade_profit_sum"] = {"source": src_pf, "qp": qp_pf}
             if not _close(src_eq, qp_eq):
@@ -173,7 +184,7 @@ def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
             if not _close(src_pf, qp_pf):
                 diffs.append(f"trade_profit_sum: source={src_pf} qp={qp_pf}")
     r3 = (
-        _blocked("R3", "QD source error", diffs=errors)
+        _blocked("R3", "QD source error", diffs=errors + diffs, details=details)
         if errors
         else _check(
             "R3",
@@ -188,13 +199,15 @@ def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
     details, diffs, errors = _count_specs(session, qd, PROFIT_SPECS)
     if not errors:
         try:
-            src_keys = int(qd.scalar("SELECT count(DISTINCT pick_key) FROM public.qd_profit_picks"))
-            src_net = float(qd.scalar("SELECT coalesce(sum(net_return), 0) FROM public.qd_profit_pick_observations"))
+            source_table = "qd_profit_picks"
+            src_keys = int(qd.scalar(f"SELECT count(DISTINCT pick_key) FROM public.{source_table}"))
+            source_table = "qd_profit_pick_observations"
+            src_net = float(qd.scalar(f"SELECT coalesce(sum(net_return), 0) FROM public.{source_table}"))
         except Exception as exc:
-            errors.append(f"aggregate: {type(exc).__name__}")
+            errors.append(_source_error(source_table, exc))
         else:
             qp_keys = session.scalar(select(func.count(func.distinct(ProfitPick.pick_key)))) or 0
-            qp_net = float(session.scalar(select(func.coalesce(func.sum(ProfitObservation.net_return), 0))))
+            qp_net = float(session.scalar(select(func.sum(ProfitObservation.net_return))) or 0)
             details["distinct_pick_key"] = {"source": src_keys, "qp": qp_keys}
             details["net_return_sum"] = {"source": src_net, "qp": qp_net}
             if src_keys != qp_keys:
@@ -202,7 +215,7 @@ def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
             if not _close(src_net, qp_net):
                 diffs.append(f"net_return_sum: source={src_net} qp={qp_net}")
     r4 = (
-        _blocked("R4", "QD source error", diffs=errors)
+        _blocked("R4", "QD source error", diffs=errors + diffs, details=details)
         if errors
         else _check(
             "R4",
@@ -217,16 +230,17 @@ def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
     details, diffs, errors = _count_specs(session, qd, AI_SPECS)
     if not errors:
         try:
-            src_sessions = int(qd.scalar("SELECT count(DISTINCT session_id) FROM public.ai_chat_messages"))
+            source_table = "ai_chat_messages"
+            src_sessions = int(qd.scalar(f"SELECT count(DISTINCT session_id) FROM public.{source_table}"))
         except Exception as exc:
-            errors.append(f"aggregate: {type(exc).__name__}")
+            errors.append(_source_error(source_table, exc))
         else:
             qp_sessions = session.scalar(select(func.count(func.distinct(AiMessage.session_id)))) or 0
             details["message_sessions"] = {"source": src_sessions, "qp": qp_sessions}
             if src_sessions != qp_sessions:
                 diffs.append(f"message_sessions: source={src_sessions} qp={qp_sessions}")
     r5 = (
-        _blocked("R5", "QD source error", diffs=errors)
+        _blocked("R5", "QD source error", diffs=errors + diffs, details=details)
         if errors
         else _check(
             "R5",
@@ -241,16 +255,17 @@ def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
     details, diffs, errors = _count_specs(session, qd, PROJECT_SPECS)
     if not errors:
         try:
-            src_rev = int(qd.scalar("SELECT coalesce(sum(revision), 0) FROM public.qd_research_projects"))
+            source_table = "qd_research_projects"
+            src_rev = int(qd.scalar(f"SELECT coalesce(sum(revision), 0) FROM public.{source_table}"))
         except Exception as exc:
-            errors.append(f"aggregate: {type(exc).__name__}")
+            errors.append(_source_error(source_table, exc))
         else:
             qp_rev = session.scalar(select(func.coalesce(func.sum(Project.revision), 0))) or 0
             details["project_revision_sum"] = {"source": src_rev, "qp": int(qp_rev)}
             if src_rev != int(qp_rev):
                 diffs.append(f"project_revision_sum: source={src_rev} qp={qp_rev}")
     r6 = (
-        _blocked("R6", "QD source error", diffs=errors)
+        _blocked("R6", "QD source error", diffs=errors + diffs, details=details)
         if errors
         else _check(
             "R6",
@@ -340,7 +355,7 @@ def _check_idempotent(session: Session) -> dict[str, Any]:
         )
         n = session.scalar(select(func.count()).select_from(sub)) or 0
         if n:
-            duplicates.append(f"{table.name}: {n} duplicate key(s)")
+            duplicates.append(f"{spec.model.__tablename__}: {n} duplicate key(s)")
     return _check(
         "R9",
         "FAIL" if duplicates else "PASS",
@@ -404,7 +419,7 @@ def compare_research(
     if phase2 is not None:
         details, diffs, errors = _count_specs(session, phase2, PHASE2_SPECS)
         checks.append(
-            _blocked("R2P", "phase2 source error", diffs=errors)
+            _blocked("R2P", "phase2 source error", diffs=errors + diffs, details=details)
             if errors
             else _check(
                 "R2P",
