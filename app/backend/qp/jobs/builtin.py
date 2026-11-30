@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -73,19 +75,39 @@ def enqueue(
 # window. Retry briefly so a planned restart is not recorded as a health failure.
 API_PROBE_ATTEMPTS = int(os.getenv("QP_HEALTHCHECK_API_ATTEMPTS", "3"))
 API_PROBE_DELAY_SEC = float(os.getenv("QP_HEALTHCHECK_API_DELAY_SEC", "1.5"))
-BACKUP_MAX_AGE_HOURS = float(os.getenv("QP_BACKUP_MAX_AGE_HOURS", "36"))
+BACKUP_MAX_AGE_HOURS = min(24.0, float(os.getenv("QP_BACKUP_MAX_AGE_HOURS", "24")))
+BACKUP_TIMEOUT = 1800
+
+
+def _verify_dump(path: Path) -> None:
+    # Decode the data blocks too: --list only reads the table of contents.
+    subprocess.run(
+        ["pg_restore", "--format=custom", "--file", os.devnull, str(path)],
+        check=True,
+        capture_output=True,
+        timeout=BACKUP_TIMEOUT,
+    )
 
 
 def _backup_age_hours(directory: str) -> float | None:
-    """Age of the newest qp-*.dump, or None when there is no dump at all."""
+    """Age of the newest readable archive, including legacy and pre-release dumps."""
     d = Path(directory)
     if not d.is_dir():
         return None
-    dumps = list(d.glob("qp-*.dump"))
-    if not dumps:
-        return None
-    newest = max(dumps, key=lambda p: p.stat().st_mtime)
-    return (time.time() - newest.stat().st_mtime) / 3600
+    candidates = []
+    for path in d.glob("qp-*.dump"):
+        try:
+            if path.is_file() and not path.is_symlink():
+                candidates.append((path.stat().st_mtime, path))
+        except FileNotFoundError:  # rotated during scan
+            continue
+    for mtime, path in sorted(candidates, reverse=True):
+        try:
+            _verify_dump(path)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        return (time.time() - mtime) / 3600
+    return None
 
 
 def _probe_api(url: str) -> tuple[bool, dict]:
@@ -172,7 +194,7 @@ def backup(ctx: JobContext) -> dict:
     stamp = dt.datetime.now().strftime("%Y%m%dT%H%M%S")
     out = d / f"qp-{stamp}.dump"
     url = ctx.engine.url
-    cmd = ["pg_dump", "-Fc", "--no-owner", "-f", str(out)]
+    cmd = ["pg_dump", "-Fc", "--no-owner"]
     host = url.host or url.query.get("host")
     if host:
         cmd += ["-h", host if isinstance(host, str) else host[0]]
@@ -180,21 +202,23 @@ def backup(ctx: JobContext) -> dict:
         cmd += ["-p", str(url.port)]
     if url.username:
         cmd += ["-U", url.username]
-    cmd += [url.database or "qp"]
     env = dict(os.environ)
     if url.password:
         env["PGPASSWORD"] = url.password
-    p = subprocess.run(cmd, env=env, timeout=1800, capture_output=True, text=True)
-    if p.returncode != 0:
-        raise RuntimeError(f"pg_dump exit {p.returncode}: {p.stderr.strip()[-300:]}")
-    os.chmod(out, 0o600)
-    import hashlib
-
-    hsh = hashlib.sha256()
-    with out.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            hsh.update(chunk)
-    h = hsh.hexdigest()
+    with tempfile.NamedTemporaryFile(dir=d, prefix=".qp-", suffix=".partial", delete=False) as tmp:
+        pending = Path(tmp.name)
+    try:
+        cmd += ["-f", str(pending), url.database or "qp"]
+        p = subprocess.run(cmd, env=env, timeout=BACKUP_TIMEOUT, capture_output=True, text=True)
+        if p.returncode != 0:
+            raise RuntimeError(f"pg_dump exit {p.returncode}: {p.stderr.strip()[-300:]}")
+        _verify_dump(pending)
+        with pending.open("rb") as fh:
+            h = hashlib.file_digest(fh, "sha256").hexdigest()
+            os.fsync(fh.fileno())
+        pending.replace(out)
+    finally:
+        pending.unlink(missing_ok=True)
     cutoff = dt.datetime.now() - dt.timedelta(days=st.backup_keep_days)
     removed = []
     for f in sorted(d.glob("qp-*.dump")):

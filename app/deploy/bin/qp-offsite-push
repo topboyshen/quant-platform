@@ -5,24 +5,36 @@
 # restricted to `rrsync -wo ~/qp-offsite-backups`, so this key cannot open a shell.
 # rrsync maps the destination root itself: the rsync target is `host:` with no path.
 set -euo pipefail
-SRC=/var/lib/qp/backups
-STAGE=/var/lib/qp/offsite-stage
+SRC=${QP_BACKUP_DIR:-/var/lib/qp/backups}
 DEST=${QP_OFFSITE_DEST:-ubuntu@111.229.252.186:}
 KEY=${QP_OFFSITE_KEY:-/var/lib/qp/.ssh/id_ed25519}
 KEEP=${QP_OFFSITE_KEEP:-14}
 SSH_CMD="ssh -i $KEY -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/var/lib/qp/.ssh/known_hosts"
 
-rm -rf "$STAGE"
-mkdir -p "$STAGE"
-chmod 700 "$STAGE"
-mapfile -t files < <(ls -1t "$SRC"/qp-*.dump 2>/dev/null | head -n "$KEEP")
-if [ "${#files[@]}" -eq 0 ]; then
-  echo "no dumps in $SRC" >&2
+[[ "$KEEP" =~ ^[1-9][0-9]*$ ]] || { echo "invalid QP_OFFSITE_KEEP" >&2; exit 1; }
+umask 077
+stage=$(mktemp -d "$SRC/.offsite-XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+mkdir "$stage/files"
+find "$SRC" -maxdepth 1 -type f -name 'qp-*.dump' -printf '%T@ %f\0' | sort -zrn > "$stage/candidates"
+count=0
+prune=(--delete)
+while IFS= read -r -d '' entry; do
+  name=${entry#* }
+  copy="$stage/files/$name"
+  cp --preserve=mode,timestamps --reflink=auto -- "$SRC/$name" "$copy"
+  if ! pg_restore --format=custom --file=/dev/null "$copy"; then
+    echo "skipping unreadable archive: $name" >&2
+    rm -- "$copy"
+    prune=()  # keep existing remote recovery points when local archives are damaged
+    continue
+  fi
+  count=$((count + 1))
+  if (( count >= KEEP )); then break; fi
+done < "$stage/candidates"
+if (( count == 0 )); then
+  echo "no verified dumps in $SRC" >&2
   exit 1
 fi
-for f in "${files[@]}"; do
-  cp -l "$f" "$STAGE/$(basename "$f")"
-done
-rsync -a --delete -e "$SSH_CMD" "$STAGE/" "$DEST"
-rm -rf "$STAGE"
-echo "pushed ${#files[@]} dumps to Quant-Server"
+rsync -a "${prune[@]}" -e "$SSH_CMD" "$stage/files/" "$DEST"
+echo "pushed $count verified dumps to Quant-Server"

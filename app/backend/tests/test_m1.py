@@ -1,6 +1,11 @@
+import hashlib
 import io
-import shutil
+import os
+import subprocess
 import sys
+import time
+import uuid
+from pathlib import Path
 
 import bcrypt
 import pytest
@@ -189,25 +194,34 @@ def test_login_commits_session_before_returning(engine):
             s.commit()
 
 
-def test_healthcheck_backup_freshness(engine, monkeypatch, tmp_path):
-    import os
-    import time
+@pytest.fixture
+def backup_dir(monkeypatch, tmp_path, engine):
+    from pgserver.postgres_server import POSTGRES_BIN_PATH
 
+    directory = tmp_path / "backups"
+    directory.mkdir()
+    monkeypatch.setenv("PATH", f"{POSTGRES_BIN_PATH}:{os.environ['PATH']}")
+    monkeypatch.setenv("QP_BACKUP_DIR", str(directory))
+    return directory
+
+
+def test_healthcheck_backup_freshness(engine, monkeypatch, backup_dir):
     from qp.jobs import builtin, run_job
 
     monkeypatch.setattr(builtin, "API_PROBE_ATTEMPTS", 1)
     monkeypatch.setattr(builtin, "API_PROBE_DELAY_SEC", 0)
-    monkeypatch.setenv("QP_BACKUP_DIR", str(tmp_path))
 
     run = run_job(engine, "ops.healthcheck", trigger="test")
     assert run.result["checks"]["backup_age_hours"]["ok"] is False  # no dump yet
 
-    dump = tmp_path / "qp-20260101T000000.dump"
-    dump.write_bytes(b"x")
+    backup = run_job(engine, "ops.backup", dedup_key="freshness")
+    assert backup.status == "succeeded", backup.error
+    dump = (backup_dir / backup.result["file"]).rename(backup_dir / "qp-pre-release.dump")
+    (backup_dir / "qp-truncated.dump").write_bytes(dump.read_bytes()[:-2048])
     run = run_job(engine, "ops.healthcheck", trigger="test")
     assert run.result["checks"]["backup_age_hours"]["ok"] is True
 
-    old = time.time() - 48 * 3600
+    old = time.time() - (24 * 3600 + 60)
     os.utime(dump, (old, old))
     run = run_job(engine, "ops.healthcheck", trigger="test")
     assert run.result["checks"]["backup_age_hours"]["ok"] is False
@@ -239,13 +253,79 @@ def test_unknown_job(engine):
         run_job(engine, "nope")
 
 
-@pytest.mark.skipif(shutil.which("pg_dump") is None, reason="pg_dump not on PATH")
-def test_backup(engine):
+@pytest.mark.parametrize(
+    ("action", "error"), [("exit 7", "pg_dump exit 7"), ("exec sleep 30", "TimeoutExpired"), ("exit 0", "pg_restore")]
+)
+def test_backup_discards_partial(engine, backup_dir, tmp_path, monkeypatch, action, error):
+    from qp.jobs import builtin, run_job
+
+    previous = run_job(engine, "ops.backup", dedup_key=f"previous:{action}")
+    assert previous.status == "succeeded", previous.error
+    dump = (backup_dir / previous.result["file"]).rename(backup_dir / "qp-previous.dump")
+    old = time.time() - 49 * 3600
+    os.utime(dump, (old, old))
+
+    fake_dump = tmp_path / "pg_dump"
+    fake_dump.write_text(
+        '#!/bin/sh\nwhile [ "$1" != "-f" ]; do shift; done\nprintf x > "$2"\n'
+        'case "$2" in *.dump) exit 98;; esac\n' + action + "\n"
+    )
+    fake_dump.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setattr(builtin, "BACKUP_TIMEOUT", 1)
+    failed = run_job(engine, "ops.backup", dedup_key=f"failure:{action}")
+    assert failed.status == "failed" and error in failed.error
+    assert list(backup_dir.iterdir()) == [dump]
+    assert builtin._backup_age_hours(str(backup_dir)) == pytest.approx(49, abs=0.05)
+
+
+def test_offsite_selects_readable_copies(engine, backup_dir, tmp_path, monkeypatch):
+    from qp.jobs import run_job
+
+    r = run_job(engine, "ops.backup", dedup_key="offsite")
+    assert r.status == "succeeded", r.error
+    dump = backup_dir / r.result["file"]
+    pre = backup_dir / "qp-pre-release.dump"
+    pre.write_bytes(dump.read_bytes())
+    (backup_dir / "qp-partial.dump").write_bytes(b"x")
+    (backup_dir / ".qp-test.partial").write_bytes(b"x")
+    fake_sync = tmp_path / "rsync"
+    fake_sync.write_text('#!/bin/bash\nfor arg; do [[ $arg != --delete ]] || exit 99; done\nls -A "${@: -2:1}"\n')
+    fake_sync.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    monkeypatch.setenv("QP_OFFSITE_KEEP", "2")
+    monkeypatch.setenv("QP_OFFSITE_DEST", str(tmp_path / "destination"))
+    script = Path(__file__).resolve().parents[2] / "deploy/bin/qp-offsite-push"
+    result = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=True)
+    assert result.stdout.splitlines() == sorted([dump.name, pre.name]) + ["pushed 2 verified dumps to Quant-Server"]
+    assert not list(backup_dir.glob(".offsite-*"))
+
+
+def test_backup(engine, backup_dir):
+    import pgserver
+
     from qp.jobs import run_job
 
     r = run_job(engine, "ops.backup", trigger="test", dedup_key="test-day")
     assert r.status == "succeeded", r.error
     assert r.result["bytes"] > 0 and len(r.result["sha256"]) == 64
+    dump = backup_dir / r.result["file"]
+    assert hashlib.sha256(dump.read_bytes()).hexdigest() == r.result["sha256"]
+    assert dump.stat().st_mode & 0o777 == 0o600
+    socket = engine.url.query["host"]
+    scratch = f"restore_{uuid.uuid4().hex}"
+    server = pgserver.get_server(socket, cleanup_mode=None)
+    server.psql(f"CREATE DATABASE {scratch}")
+    try:
+        connection = ["-h", socket, "-U", "postgres", "-d", scratch]
+        subprocess.run(["pg_restore", "--exit-on-error", "--no-owner", *connection, dump], check=True)
+        revision = subprocess.check_output(
+            ["psql", *connection, "-Atc", "select version_num from ops.alembic_version"], text=True
+        ).strip()
+        with engine.connect() as conn:
+            assert revision == conn.scalar(text("select version_num from ops.alembic_version"))
+    finally:
+        server.psql(f"DROP DATABASE {scratch}")
     assert run_job(engine, "ops.backup", trigger="test", dedup_key="test-day").status == "skipped_dup"
 
 
