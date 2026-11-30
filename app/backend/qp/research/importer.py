@@ -18,7 +18,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from qp.models.base import utcnow
+from qp.models.base import Base, utcnow
 from qp.models.research import (
     Admission,
     AdmissionAudit,
@@ -60,7 +60,7 @@ from qp.models.research import (
 
 @dataclass(frozen=True)
 class TableSpec:
-    model: type
+    model: type[Base]
     pk: str | tuple[str, ...]
     source_table: str
     json_columns: tuple[str, ...] = ()

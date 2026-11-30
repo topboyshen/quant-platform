@@ -47,7 +47,7 @@ jobs:
             qp/jobs/gates.py qp/signals/acceptance.py qp/signals/attribution.py \
             qp/api/overview.py qp/api/chain.py \
             qp/signals/chain_base.py qp/signals/chain_writer.py qp/signals/chain_snapshot.py \
-            qp/market qp/reports qp/models
+            qp/research/compare.py qp/market qp/reports qp/models
       - name: Mypy (existing baseline, report-only)
         continue-on-error: true
         run: |
