@@ -12,6 +12,8 @@
 | 保留 | `QP_BACKUP_KEEP_DAYS`，默认 14 天 |
 | 记录 | job 结果含 `file/bytes/sha256`，可在任务中心查看 |
 
+`ops.backup` 在同目录写入权限为 0600 的临时文件，完整解码归档并计算 SHA-256 后原子改名。健康检查按修改时间从新到旧完整解码每日及发布前的 `qp-*.dump`。最近可读归档超过 24 小时或无可读归档时触发现有健康告警。可用 `QP_BACKUP_MAX_AGE_HOURS` 配置更短阈值。
+
 手工补一份（当天 dedup 已存在时）：
 
 ```bash
@@ -63,6 +65,8 @@ RTO 口径：这里是 scratch 库的**数据库恢复 + API 冷启动**（dump�
 结论：夜间 dump 在迁移之后需要先 `qp db upgrade` 再切流量；这是恢复流程的固定一步，已写入 §4。
 
 ## 3. 异地副本
+
+`qp-offsite-push.service` 执行 `/usr/local/sbin/qp-offsite-push`。发布前用 `systemctl cat qp-offsite-push.service qp-backup.timer qp-job@ops.backup.service` 核对生效路径，留存当前脚本及摘要。安装本版 `app/deploy/bin/qp-offsite-push` 到实际执行路径并比对摘要。回滚时同时恢复旧脚本和切换前的 release，再核对两个入口。异地脚本先校验本地暂存副本，遇到损坏归档会跳过该文件并保留远端已有备份。
 
 - Quant-Server（`111.229.252.186`）`/home/ubuntu/qp-offsite-backups/`：生产 `qp-offsite-push.timer`
   推送。2026-11-25 演练使用该副本，dump 的 sha256 与生产一致。
