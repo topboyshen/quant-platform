@@ -221,11 +221,16 @@ def market_env(engine, legacy, tmp_path, monkeypatch):
     return m
 
 
-def test_import_compare_health(engine, market_env):
+def test_import_compare_health(engine, market_env, monkeypatch):
+    import qp.jobs.market_compare as market_compare
     from qp.jobs import run_job
     from qp.models.market import CompareResult, HealthResult, ImportLog, Instrument
     from qp.models.notify import Outbox
     from qp.models.ops import Alert
+
+    # Keep the fixture's fixed November dates inside compare's 20-day window.
+    fixed_now = dt.datetime(2026, 11, 11, 17, 0, tzinfo=dt.timezone(dt.timedelta(hours=8)))
+    monkeypatch.setattr(market_compare, "now_cst", lambda: fixed_now)
 
     for name in (
         "market.calendar",
