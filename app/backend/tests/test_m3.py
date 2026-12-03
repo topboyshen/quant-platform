@@ -223,7 +223,6 @@ def market_env(engine, legacy, tmp_path, monkeypatch):
 
 def test_import_compare_health(engine, market_env, monkeypatch):
     import qp.jobs.market_compare as market_compare
-
     from qp.jobs import run_job
     from qp.models.market import CompareResult, HealthResult, ImportLog, Instrument
     from qp.models.notify import Outbox

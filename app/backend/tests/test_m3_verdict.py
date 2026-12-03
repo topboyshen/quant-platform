@@ -137,7 +137,6 @@ def test_absent_check_does_not_resolve_open_alert(engine):
 def test_health_ok_does_resolve_open_alert(engine, monkeypatch):
     """Valid recovery evidence (status ok) is allowed to close the matching open alert."""
     import qp.jobs.market_health as market_health
-
     from qp.jobs import run_job
 
     # The fixture calendar ends 2026-12-31; evaluate it at the fixed test clock
@@ -240,7 +239,6 @@ def test_valid_legacy_calendar_used_when_qp_is_stale(engine):
 def test_partial_index_compare_is_not_match(engine, monkeypatch):
     """Missing required index-close rows must not yield match even when compared prices agree."""
     import qp.jobs.market_compare as market_compare
-
     from qp.jobs.market import compare
 
     # Keep the fixed 2026-11-10 legacy rows inside the compare 20-day window.
