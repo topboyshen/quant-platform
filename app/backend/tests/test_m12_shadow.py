@@ -48,6 +48,14 @@ class FakeFetcher:
         return KlineResult(bars=list(self.bars[code]), source="test")
 
 
+class TwoSignalFetcher(FakeFetcher):
+    def __init__(self) -> None:
+        super().__init__()
+        self.bars["600000"] = [bar(DAY, open_=9.8, close=9.8)] + [
+            bar(day, open_=10.0 + i * 0.02, close=10.1 + i * 0.02) for i, day in enumerate(SESSIONS)
+        ]
+
+
 class BenchmarkDownFetcher(FakeFetcher):
     def get(self, code: str) -> KlineResult:
         if code == BENCHMARK:
@@ -170,6 +178,42 @@ def test_collect_outcomes_and_idempotent(engine):
         assert sorted(row.horizon_sessions for row in outcomes) == [1, 3, 5, 10, 20]
         assert all(row.fill_status == "filled" for row in outcomes)
         assert all(float(row.net_return) > 0 for row in outcomes)
+    finally:
+        cleanup(engine)
+
+
+def test_collect_price_basis_conflict_does_not_abort_the_session(engine):
+    cleanup(engine)
+    try:
+        seed(engine)
+        with Session(engine) as session:
+            shadow.record(session, decision_date=DAY)
+            signal = session.scalar(select(ShadowSignal).where(ShadowSignal.code == CODE))
+            signal.reference_close = 9.0
+            source = session.scalar(select(TargetDecision).where(TargetDecision.code == "159869"))
+            session.add(
+                ShadowSignal(
+                    decision_date=DAY,
+                    code="600000",
+                    name="正常样本",
+                    sector="宽基",
+                    source_decision_id=source.id,
+                    risk_level="critical",
+                    reason_code="macro_risk_blocked",
+                    raw_trigger_count=1,
+                    reference_close=9.8,
+                )
+            )
+            session.commit()
+            out = shadow.collect(session, as_of=SESSIONS[-1], fetcher=TwoSignalFetcher())
+            session.commit()
+            conflict_rows = list(session.scalars(select(ShadowOutcome).where(ShadowOutcome.shadow_id == signal.id)))
+            normal = session.scalar(select(ShadowSignal).where(ShadowSignal.code == "600000"))
+            normal_rows = list(session.scalars(select(ShadowOutcome).where(ShadowOutcome.shadow_id == normal.id)))
+        assert out["failed"] == 1
+        assert len(normal_rows) == 5
+        assert all(row.fill_status == "filled" for row in normal_rows)
+        assert conflict_rows == []
     finally:
         cleanup(engine)
 

@@ -381,7 +381,10 @@ def collect(
                 continue
             for row in outcomes:
                 row["details"] = stamp(row.get("details"), COUNTERFACTUAL_UNGATED)
-            inserted = _persist(session, outcomes)
+            # Isolate one sample's write failure so it cannot abort the rest
+            # of the collection batch.
+            with session.begin_nested():
+                inserted = _persist(session, outcomes)
             summary["inserted"] += len(inserted)
             summary["unfilled"] += sum(1 for status in inserted.values() if status == "unfilled")
         except Exception:
