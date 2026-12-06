@@ -428,3 +428,34 @@ def test_closed_connection_before_post_and_after_accept(engine, monkeypatch, tmp
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_second_worker_cannot_take_committed_sending_claim(engine, monkeypatch, tmp_path, clean_outbox):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _live_env(monkeypatch, tmp_path)
+    claimed, release = threading.Event(), threading.Event()
+    calls = []
+
+    def hold(self, message):
+        calls.append(message)
+        claimed.set()
+        assert release.wait(10)
+        return SendResult(message_id=501, latency_ms=1)
+
+    monkeypatch.setattr(TelegramSender, "send", hold)
+    with Session(engine) as s:
+        s.add(_row("watchdog:2030-03-01:daily", mode="live"))
+        s.commit()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(run_job, engine, "notify.send", trigger="timer")
+        try:
+            assert claimed.wait(10)
+            with Session(engine) as s:
+                assert s.scalars(select(Outbox)).one().status == "sending"
+                assert s.scalars(select(DeliveryAttempt)).one().ok is None
+            assert run_job(engine, "notify.send", trigger="timer").status == "skipped_locked"
+        finally:
+            release.set()
+        assert first.result().result["sent"] == 1
+    assert len(calls) == 1
