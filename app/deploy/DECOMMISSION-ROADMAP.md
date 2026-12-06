@@ -6,7 +6,7 @@ provides stop-only tooling and requires separate authorization.
 
 Current baseline: [`FREEZE-BASELINE-2026-11-24.md`](FREEZE-BASELINE-2026-11-24.md)
 — the single source for the current production release, freeze start and earliest
-Phase 2 review (currently `0.3.130-t21-eod-natural-e5cbf999`, freeze
+Phase 2 review (currently `0.3.131-retired-unit-alerts-da89860b`, freeze
 2026-11-25 11:03 CST → earliest review 2026-12-09).
 
 Related: [`M9-DECOMMISSION-RUNBOOK.md`](M9-DECOMMISSION-RUNBOOK.md),
@@ -64,7 +64,7 @@ in the freeze baseline above.
   were activated after the open (mixed-version day).
 - **2026-11-25:** freeze window re-baselined at `0.3.115` 11:03 CST; `.112`–`.118`
   are in-freeze correctness fixes. Current production is
-  `0.3.130-t21-eod-natural-e5cbf999`; `.119`–`.130` are also in-freeze
+  `0.3.131-retired-unit-alerts-da89860b`; `.119`–`.131` are also in-freeze
   correctness fixes. Earliest Phase 2 review is 2026-12-09
   (see the freeze baseline for the single current figure).
 - **2026-11-28:** `.121` backtest latest-trades selection activated 14:22 CST
@@ -77,6 +77,9 @@ in the freeze baseline above.
 - **2026-12-06:** `.130` deployed (PR #116 price basis/calendar maturity;
   PR #117 A8 notification retry and natural-acceptance guard); remains an
   in-freeze correctness release.
+- **2026-12-06 13:07:** `.131` deployed (PR #118–#122: docs refresh, frontend
+  dev security updates, legacy terser, Dependabot ignore, `RETIRED_UNITS`);
+  remains an in-freeze correctness release.
 - Run `qp decommission inventory` weekly/monthly and store the manifest with
   its sha256. Latest: `/var/lib/qp/decommission-2026-11-28.json`,
   sha256 `b745f73e…` (5 qp-scope system timers, 0 containers, 13.5 MB captured

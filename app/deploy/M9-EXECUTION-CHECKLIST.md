@@ -4,8 +4,8 @@
 `astock*`, `quant-*`, etc.). Each unit is stopped only after its own row below
 is complete and signed off. A blank cell is a hard stop.
 
-Current freeze baseline: production `0.3.130-t21-eod-natural-e5cbf999`
-(source `4e7b7a2558011eadda76a03fc4052e61583bb663`), freeze
+Current freeze baseline: production `0.3.131-retired-unit-alerts-da89860b`
+(source `4df1cdb40fa1f5f8217bc92c296b71b8024c0243`), freeze
 **2026-11-25 11:03 CST → 2026-12-09**. Do not execute any Phase 2 row before
 2026-12-09 and the separate authorization;
 see [`FREEZE-BASELINE-2026-11-24.md`](FREEZE-BASELINE-2026-11-24.md).
