@@ -1,0 +1,16 @@
+version: 2
+
+updates:
+  # web/qd-frontend is a retired runtime snapshot kept for reference only
+  # (README.md and app/deploy/DECOMMISSION-ROADMAP.md). Ignore every
+  # dependency there so Dependabot does not try to upgrade the legacy Vue 2
+  # tree or open security-update PRs against it.
+  #
+  # Dependabot alerts are generated from the dependency graph and are not
+  # controlled by this file; new advisories may still create alerts.
+  - package-ecosystem: "npm"
+    directory: "/web/qd-frontend"
+    schedule:
+      interval: "monthly"
+    ignore:
+      - dependency-name: "*"
