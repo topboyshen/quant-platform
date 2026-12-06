@@ -1,0 +1,30 @@
+{
+  "note": "Fixed regression sample for the 2026-12-02 510050 dividend recovered in PR #115. The 2026-12-02 event, raw closes and pre/post factors are the production values; the 2026-11-27 seed dividend collapses the earlier 2006-2025 dividend history into one fixture row so the sample stays small. It is not a substitute for the production master.",
+  "code": "510050",
+  "pre_event_factor": 1.44278111,
+  "post_event_factor": 1.4685716282949468,
+  "bars": [
+    {"date": "2026-11-27", "close": 2.962},
+    {"date": "2026-11-30", "close": 2.971},
+    {"date": "2026-12-01", "close": 2.965},
+    {"date": "2026-12-02", "close": 2.909},
+    {"date": "2026-12-03", "close": 2.895},
+    {"date": "2026-12-04", "close": 2.891}
+  ],
+  "actions": [
+    {
+      "ex_date": "2026-11-27",
+      "type": "dividend",
+      "dividend": 1.31151764782,
+      "source": "fixture_seed_for_2006_2025_history",
+      "confidence": "fixture"
+    },
+    {
+      "ex_date": "2026-12-02",
+      "type": "dividend",
+      "dividend": 0.052,
+      "source": "sse_announcement_20261125",
+      "confidence": "high"
+    }
+  ]
+}
