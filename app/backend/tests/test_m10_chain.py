@@ -364,6 +364,80 @@ def test_reconcile_recorded_appends_a_calendar_correction(engine, chain_on):
         _cleanup(engine)
 
 
+def test_reconcile_recorded_requires_matching_decision_close_to_clear_price_basis_conflict(engine, chain_on):
+    _cleanup(engine)
+    maturity = DAY + dt.timedelta(days=1)
+    _calendar(engine, DAY, 2)
+    run_id = _run(engine)
+    _insert_targets(engine, run_id)
+    settings = OutcomeSettings(benchmark_code="benchmark")
+    matching_day = DailyBar(DAY, open=1.0, high=1.03, low=0.99, close=1.00004, volume=1.0)
+    conflicting_day = DailyBar(DAY, open=1.0, high=1.12, low=0.99, close=1.10, volume=1.0)
+    invalid_day = DailyBar(DAY, open=1.0, high=0.99, low=0.98, close=1.0, volume=1.0)
+    maturity_bar = DailyBar(maturity, open=1.0, high=1.04, low=0.99, close=1.02, volume=1.0)
+
+    class Prices:
+        def __init__(self) -> None:
+            self.symbol_bars = [matching_day, maturity_bar]
+
+        def get(self, code: str) -> KlineResult:
+            return KlineResult(bars=self.symbol_bars if code == "510300" else [maturity_bar], source="test")
+
+    prices = Prices()
+    inputs = dict(as_of=maturity, decision_date=DAY, fetcher=prices, settings=settings)
+    try:
+        with Session(engine) as session:
+            chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+            assert evaluate_pending(session, **inputs)["inserted"] == 1
+            uid = chain.decision_uid_for(session, DAY, "510300")
+            history = (
+                select(ChainOutcome)
+                .where(ChainOutcome.decision_uid == uid, ChainOutcome.horizon_sessions == 1)
+                .order_by(ChainOutcome.revision)
+            )
+            original = session.scalars(history).all()[-1]
+            assert original.execution_state == "filled"
+
+            prices.symbol_bars = [conflicting_day, maturity_bar]
+            assert reconcile_recorded(session, **inputs)["revised"] == 1
+            conflict = session.scalars(history).all()[-1]
+            assert conflict.revision == original.revision + 1
+            assert (conflict.fill_reason, conflict.net_return) == ("price_basis_conflict", None)
+
+            for bars in ([maturity_bar], [invalid_day, maturity_bar], [conflicting_day], []):
+                prices.symbol_bars = bars
+                preview = reconcile_recorded(session, **inputs, dry_run=True)
+                applied = reconcile_recorded(session, **inputs)
+                latest = session.scalars(history).all()[-1]
+                assert (
+                    preview["would_revise"],
+                    applied["revised"],
+                    latest.revision,
+                    latest.fill_reason,
+                ) == (0, 0, conflict.revision, "price_basis_conflict")
+                assert preview["ok"] and applied["ok"]
+                assert preview["waiting_data"] == applied["waiting_data"] == 1
+                assert latest.net_return is None
+
+            prices.symbol_bars = [matching_day, maturity_bar]
+            assert reconcile_recorded(session, **inputs, dry_run=True)["would_revise"] == 1
+            assert reconcile_recorded(session, **inputs)["revised"] == 1
+            assert reconcile_recorded(session, **inputs)["revised"] == 0
+            revisions = session.scalars(history).all()
+            assert [row.revision for row in revisions[-3:]] == list(range(original.revision, original.revision + 3))
+            assert [row.fill_reason for row in revisions[-3:]] == [
+                "next_session_open",
+                "price_basis_conflict",
+                "next_session_open",
+            ]
+            assert revisions[-1].execution_state == "filled" and revisions[-1].net_return is not None
+    finally:
+        with Session(engine) as session:
+            session.execute(EodRun.__table__.delete().where(EodRun.run_id == run_id))
+            session.commit()
+        _cleanup(engine)
+
+
 @pytest.mark.parametrize(
     ("migrated", "benchmark_open", "initial_close", "stored_return", "stored_excess"),
     [

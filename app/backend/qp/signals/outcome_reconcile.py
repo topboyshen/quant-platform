@@ -17,8 +17,10 @@ from qp.signals.eod import now_cst
 from qp.signals.outcome_core import (
     DEFAULT_HISTORY_DAYS,
     DETAIL_LIMIT,
+    PRICE_BASIS_CONFLICT_REASON,
     WINDOW_CALENDAR,
     OutcomeSettings,
+    decision_close_matches_reference,
     evaluate_decision,
     normalise_bars,
 )
@@ -81,6 +83,9 @@ def reconcile_recorded(
     ``chain_outcome`` revision, so ``data_gaps`` that later fill in stay traceable
     and repeated runs do not append the same correction twice.  ``dry_run`` only
     lists the affected rows (impact assessment before a release).
+
+    A published price basis conflict is kept until valid same-day prices match
+    the stored reference close.
     """
     settings = settings or OutcomeSettings()
     as_of = as_of or now_cst().date()
@@ -165,15 +170,14 @@ def reconcile_recorded(
             stored_rows = session.scalars(recorded if dry_run else recorded.with_for_update()).all()
             stored = {int(row.horizon_sessions): row for row in stored_rows}
             decision_gaps: list[dict[str, Any]] = []
+            reference_close = float(decision.reference_close) if decision.reference_close is not None else None
             recomputed = {
                 int(row["horizon_sessions"]): row
                 for row in evaluate_decision(
                     {
                         "decision_id": decision.id,
                         "decision_date": decision.decision_date,
-                        "reference_close": (
-                            float(decision.reference_close) if decision.reference_close is not None else None
-                        ),
+                        "reference_close": reference_close,
                         "completed_horizons": set(),
                     },
                     code_bars=code_bars,
@@ -208,6 +212,13 @@ def reconcile_recorded(
                 latest = current.get(horizon)
                 if latest is None:
                     summary["unavailable"] += 1
+                    continue
+                if (
+                    latest["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
+                    and row["fill_reason"] != PRICE_BASIS_CONFLICT_REASON
+                    and not decision_close_matches_reference(code_bars, decision.decision_date, reference_close)
+                ):
+                    summary["waiting_data"] += 1
                     continue
                 before = _published_metrics(latest)
                 after = _published_metrics(row)
