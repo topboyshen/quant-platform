@@ -507,6 +507,23 @@ def cmd_signals_outcomes_explain(a) -> int:
     return 0
 
 
+def cmd_signals_go_live_gate(a) -> int:
+    """Read-only formal go-live gate for the swing signal strategy."""
+    import datetime as dt
+
+    from qp.db import session_scope
+    from qp.signals import go_live_gate
+
+    as_of = dt.date.fromisoformat(a.as_of) if a.as_of else None
+    with session_scope() as s:
+        out = go_live_gate.evaluate(s, as_of=as_of)
+    text = go_live_gate.markdown(out) if a.markdown else json.dumps(out, ensure_ascii=False, indent=2, default=str)
+    if a.out:
+        Path(a.out).write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    print(text, end="" if text.endswith("\n") else "\n")
+    return 0 if out["verdict"] == "PASS" else 1
+
+
 def cmd_signals_acceptance(a) -> int:
     """M4 live acceptance invariants for one decision date (default: latest run)."""
     import datetime as dt
@@ -612,6 +629,11 @@ def main(argv: list[str] | None = None) -> int:
     sa.add_argument("--today", default=None, help="reference date for maturity math")
     sa.add_argument("--out", default=None)
     sa.set_defaults(fn=cmd_signals_acceptance)
+    gl = sg.add_parser("go-live-gate")
+    gl.add_argument("--as-of", default=None, help="reference date (default: today)")
+    gl.add_argument("--markdown", action="store_true")
+    gl.add_argument("--out", default=None)
+    gl.set_defaults(fn=cmd_signals_go_live_gate)
     sr = sg.add_parser("shadow-record")
     sr.add_argument("--since", default=None)
     sr.add_argument("--date", default=None)
