@@ -31,12 +31,12 @@ documents in the release bundle), `0.3.119-acceptance-after-daily-report-6e5e111
 `0.3.126-calendar-explicit-closed-90bc6832` (2026-11-29 16:31 CST; PR #105),
 `0.3.127-outcome-backup-joint-4d8ba9e8` (2026-11-30 11:00 CST; PR #107/#108),
 `0.3.128-research-compare-report-5b69089f` (2026-11-30 11:52 CST; PR #109),
-`0.3.130-t21-eod-natural-e5cbf999` (2026-12-06; PR #116/#117) and
+`0.3.129-outcomes-calendar-95a6d6b4` (2026-12-06 09:17 CST; PR #116),
+`0.3.130-t21-eod-natural-e5cbf999` (2026-12-06 10:34 CST; PR #117) and
 `0.3.131-retired-unit-alerts-da89860b` (2026-12-06 13:07 CST; PR #118–#122)
 are also in-freeze correctness fixes. They do not
-change the freeze start or the earliest review date. No `0.3.129` release record
-exists in the repository; `.130` has a verification record and `.131` has a
-full release record.
+change the freeze start or the earliest review date. `.129` has a retrospective
+record, `.130` has a verification record and `.131` has a full release record.
 
 The 2026-11-24 business day is a **mixed-version day**: `.105` 09:02, `.106`
 09:43, `.107` 15:12, `.108` 15:20, `.109` 16:50, `.110` 18:51 and `.111`
@@ -48,8 +48,8 @@ added `.121` backtest latest-trades selection, `.122` backtest search recovery
 and `.123` index-close origin union. 2026-11-29 added `.124` signals run-detail
 guard, `.125` monitor running count and `.126` calendar explicit-closed conflict;
 2026-11-30 added `.127` outcome/backup joint fix and `.128` research-compare
-report preservation; 2026-12-06 added `.130` (PR #116/#117) and `.131`
-(PR #118–#122), with no `.129` release record in the repository. None of
+report preservation; 2026-12-06 added `.129` (PR #116), `.130` (PR #117) and
+`.131` (PR #118–#122). None of
 these days is a clean single-release baseline. `.107/.108` were the user-authorized C4
 exception. No cosmetic or feature release is allowed before the 2026-12-09
 review. The 10-trading-day observation window (2026-11-18 → 2026-12-01)

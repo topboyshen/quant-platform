@@ -1,8 +1,8 @@
 # quant-platform 中文 README
 
-> **依据**：`main` 分支 HEAD `4df1cdb`（与 `origin/main` 一致）；HEAD 提交时间 2026-12-06 12:55 +0800；读取时间 2026-12-06 13:15 +0800。
+> **依据**：`main` 分支 HEAD `ead5c76`（与 `origin/main` 一致）；HEAD 提交时间 2026-12-06 13:40 +0800；读取时间 2026-12-06 13:51 +0800。
 >
-> **部署依据**：生产发布记录 [`app/deploy/RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md)。当前生产为 `0.3.131-retired-unit-alerts-da89860b`（2026-12-06 13:07:14 激活，源 `4df1cdb`）；仓库内仍无 `0.3.129` 的发布记录。历史版本见 `.108`–`.128` 及 `.130` 的发布记录、审计与收据。
+> **部署依据**：生产发布记录 [`app/deploy/RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md)。当前生产为 `0.3.131-retired-unit-alerts-da89860b`（2026-12-06 13:07:14 激活，源 `4df1cdb`）。历史版本见 `.108`–`.128`、`.129`/`.130` 的发布记录、审计与收据。
 >
 > **关键文档**：`README.md`、`ARCHITECTURE.md`、`app/README.md`、`app/deploy/FREEZE-BASELINE-2026-11-24.md`、`app/deploy/KNOWN-LIMITATIONS.md`、`app/deploy/DECOMMISSION-ROADMAP.md`、`app/deploy/RELEASE-ACTIVATION.md`。
 >
@@ -13,8 +13,8 @@
 > **版本状态（截至 2026-12-06 13:15 CST）**
 >
 > - **当前生产：`0.3.131-retired-unit-alerts-da89860b`**，源码基线 `4df1cdb`（PR #122；含 PR #118–#121），2026-12-06 13:07:14 激活。当前版本、冻结起点与复核日以 `app/deploy/FREEZE-BASELINE-2026-11-24.md` 为唯一口径。
-> - 冻结起点 **2026-11-25 11:03 CST** 不变，最早 Phase 2 复核 **2026-12-09**；2026-11-24 是 `.105`–`.111` 的混合版本日，2026-11-25 又发布 `.112`–`.118`，2026-12-06 发布 `.130`（PR #116/#117）与 `.131`（PR #118–#122），均不能算单版本干净日。
-> - 版本映射：`#59`→`.112`；`#61` 同版；`#62`→`.113`；`#63`→`.114`；`#64`→`.115`；`#65`/`#66`→`.116`；`#72`→`.117`；`#74`→`.118`（`#73` 文档随版）；`#67`/`#69`/`#75` 为文档或测试改动，未单独发版；`#116`/`#117`→`.130`；`#118`–`#122`→`.131`。
+> - 冻结起点 **2026-11-25 11:03 CST** 不变，最早 Phase 2 复核 **2026-12-09**；2026-11-24 是 `.105`–`.111` 的混合版本日，2026-11-25 又发布 `.112`–`.118`，2026-12-06 发布 `.129`（PR #116）、`.130`（PR #117）与 `.131`（PR #118–#122），均不能算单版本干净日。
+> - 版本映射：`#59`→`.112`；`#61` 同版；`#62`→`.113`；`#63`→`.114`；`#64`→`.115`；`#65`/`#66`→`.116`；`#72`→`.117`；`#74`→`.118`（`#73` 文档随版）；`#67`/`#69`/`#75` 为文档或测试改动，未单独发版；`#116`→`.129`；`#117`→`.130`；`#118`–`#122`→`.131`。
 > - 冻结期只允许事故修复、安全修复、证据纠正和文档；12-09 前不再为文案、列宽、概览措辞发版。
 
 ---
@@ -250,9 +250,9 @@ npm run smoke    # Playwright 冒烟（需要可登录的真实数据库）
 
 - 仓库内没有 git tag；版本号来自本地部署收据与 `app/deploy/FREEZE-BASELINE-2026-11-24.md`。
 - **当前生产基线：`0.3.131-retired-unit-alerts-da89860b`**，源码基线 `4df1cdb40fa1f5f8217bc92c296b71b8024c0243`（PR #122；含 PR #118–#121），2026-12-06 13:07:14 激活。冻结窗口自 2026-11-25 11:03 CST 起，最早 Phase 2 复核 2026-12-09。[^freeze]
-- `0.3.131` 已有完整发布记录（内容 SHA256、备份、激活回执与回滚目标）；`0.3.130` 是核查版记录；仓库内仍无 `0.3.129` 的发布记录。
+- `0.3.131` 已有完整发布记录（内容 SHA256、备份、激活回执与回滚目标）；`0.3.130` 是核查版记录；`0.3.129` 已补事后发布记录（激活 stdout 未保留，时间线来自 release 目录、journal 与备份）。
 - `0.3.108` 是历史冻结基线；`.109` 仅有间接记录，`.110`–`.116` 均有直接部署收据；`.117` 有 release 目录与部署前备份、未找到自身激活收据；`.118` 为本次直接部署。`.112` 包含 #59 C13 账户口径修正与 #61 README；`.113`–`.115` 为同日“曾失败”标记修正；`.116` 包含 #65 health/基准口径与 #66 容器告警修复；`.117` 包含 #72 correctness batch 1；`.118` 包含 #74 日历收益窗口/OHLC 校验与 #73 评分文档。
-- 更早的同日版本链见 [`app/deploy/RELEASE-NOTES-2026-11-24-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-11-24-zh-CN.md)；上一份完整发布记录见 [`app/deploy/RELEASE-NOTES-2026-11-30-0.3.128-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-11-30-0.3.128-zh-CN.md)，当前生产见 [`app/deploy/RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md)；`.130` 的核查记录见 [`app/deploy/RELEASE-NOTES-2026-12-06-0.3.130-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-06-0.3.130-zh-CN.md)。
+- 更早的同日版本链见 [`app/deploy/RELEASE-NOTES-2026-11-24-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-11-24-zh-CN.md)；上一份完整发布记录见 [`app/deploy/RELEASE-NOTES-2026-11-30-0.3.128-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-11-30-0.3.128-zh-CN.md)，当前生产见 [`app/deploy/RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md)；`.129` 记录见 [`RELEASE-NOTES-2026-12-06-0.3.129-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-06-0.3.129-zh-CN.md)，`.130` 的核查记录见 [`RELEASE-NOTES-2026-12-06-0.3.130-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-06-0.3.130-zh-CN.md)。
 
 [^freeze]: `FREEZE-BASELINE-2026-11-24.md` 已更新为 `.131` 当前生产口径；冻结起点保持 2026-11-25 11:03 CST；2026-11-24 记录为 `.105`–`.111` 混合版本日，2026-11-25 为 `.112`–`.118` 混合版本日；`.121`–`.123` 于 2026-11-28、`.124`–`.126` 于 2026-11-29、`.127`–`.128` 于 2026-11-30 激活；`.130` 与 `.131` 于 2026-12-06 激活。
 
@@ -304,8 +304,8 @@ npm run smoke    # Playwright 冒烟（需要可登录的真实数据库）
 | #105 | `855b55c1` | `0.3.126-calendar-explicit-closed-90bc6832` | 交易日历显式休市冲突漏报修复；2026-11-29 16:31 激活 | `.128` 记录附录；审计 `production-release-855b55c1`；回执 thread=295 #314 |
 | #107/#108 | `0a259f2a` | `0.3.127-outcome-backup-joint-4d8ba9e8` | A 收益修订精度 + B 可恢复备份联合发布；2026-11-30 11:00 激活 | `.128` 记录附录；审计 `production-release-0a259f2a`；回执 thread=317 #404 |
 | #109 | `b4675542` | `0.3.128-research-compare-report-5b69089f` | 研究对账源表读取失败仍生成报告；2026-11-30 11:52 激活 | [`RELEASE-NOTES-2026-11-30-0.3.128-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-11-30-0.3.128-zh-CN.md)；直接 |
-| #116 | `721fd04` | `0.3.130-t21-eod-natural-e5cbf999` | 收益 price basis 冲突与日历 maturity 门禁；随 `.130` 上线 | [`.130` 核查记录](app/deploy/RELEASE-NOTES-2026-12-06-0.3.130-zh-CN.md)；正式部署收据待补 |
-| #117 | `4e7b7a2` | `0.3.130-t21-eod-natural-e5cbf999` | A8 出站重试范围与回执窗口修复、自然验收守卫；`.130` 主体 | 同上；main CI 5/5 success |
+| #116 | `721fd04` | `0.3.129-outcomes-calendar-95a6d6b4` | 收益 price basis 冲突与日历 maturity 门禁；2026-12-06 09:17 激活 | [`RELEASE-NOTES-2026-12-06-0.3.129-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-06-0.3.129-zh-CN.md)；事后补录，激活 stdout 未保留 |
+| #117 | `4e7b7a2` | `0.3.130-t21-eod-natural-e5cbf999` | A8 出站重试范围与回执窗口修复、自然验收守卫；`.130` 主体 | [`.130` 核查记录](app/deploy/RELEASE-NOTES-2026-12-06-0.3.130-zh-CN.md)；main CI 5/5 success |
 | #118 | `79523c7` | `0.3.131`（文档随版） | 当前状态文档刷新到 `.130`：README、ARCHITECTURE、冻结基线、M9 runbook/checklist | [`RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md)；直接 |
 | #119 | `2b39709` | `0.3.131-retired-unit-alerts-da89860b` | frontend 开发工具链安全升级：glob 14.0.6、minimatch 11.0.10、cross-spawn 7.1.2 | 同上；`npm audit` 0 |
 | #120 | `1df0782` | `0.3.131-retired-unit-alerts-da89860b` | legacy `web/qd-frontend` terser 5.48.0 → 5.51.4（仅 pnpm-lock） | 同上；Dependabot PR |
