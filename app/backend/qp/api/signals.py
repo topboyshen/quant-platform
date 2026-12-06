@@ -33,6 +33,11 @@ from qp.models.signals import (
     TrendSignal,
 )
 from qp.signals.entry_basis import compare_entry_basis
+from qp.signals.outcome_explain import (
+    explain_decision_outcome,
+    explain_rule_shadow_outcome,
+    explain_shadow_outcome,
+)
 from qp.signals.return_roles import (
     ROLE_LABELS,
     executable_net_return,
@@ -220,6 +225,7 @@ def outcomes(
                 "benchmark_return": _num(o.benchmark_return),
                 "excess_return": _num(o.excess_return),
                 "fill_status": o.fill_status,
+                "explanation": explain_decision_outcome(o, d),
             }
             for o, d in rows
         ],
@@ -266,6 +272,7 @@ def rule_shadow_samples(
     )
     outcomes: dict[int, dict[str, Any]] = {}
     if samples:
+        sample_by_id = {sample.id: sample for sample in samples}
         for row in db.scalars(
             select(RuleShadowOutcome).where(RuleShadowOutcome.signal_id.in_([s.id for s in samples]))
         ):
@@ -279,6 +286,7 @@ def rule_shadow_samples(
                     net_return=_num(row.net_return),
                     source="rule_shadow",
                 ),
+                "explanation": explain_rule_shadow_outcome(row, sample_by_id[row.signal_id]),
             }
     return {
         "rule_version": rule_version,
@@ -322,6 +330,7 @@ def shadow_samples(
     )
     outcomes: dict[int, dict[str, Any]] = {}
     if shadows:
+        shadow_by_id = {shadow.id: shadow for shadow in shadows}
         for row in db.execute(
             select(ShadowOutcome).where(ShadowOutcome.shadow_id.in_([s.id for s in shadows]))
         ).scalars():
@@ -335,6 +344,7 @@ def shadow_samples(
                     net_return=_num(row.net_return),
                     source="shadow",
                 ),
+                "explanation": explain_shadow_outcome(row, shadow_by_id[row.shadow_id]),
             }
     return {
         "total": total,

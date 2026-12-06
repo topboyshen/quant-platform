@@ -477,6 +477,36 @@ def cmd_signals_outcomes(a) -> int:
     return 0 if out.get("ok", True) else 1
 
 
+def cmd_signals_outcomes_explain(a) -> int:
+    """Read-only explanation of persisted formal and shadow settlements."""
+    import datetime as dt
+
+    from qp.db import session_scope
+    from qp.signals.outcome_explain import markdown, report
+
+    try:
+        day = dt.date.fromisoformat(a.date) if a.date else None
+        sources = tuple(item.strip() for item in a.sources.split(",") if item.strip())
+        with session_scope() as s:
+            out = report(
+                s,
+                decision_date=day,
+                code=a.code,
+                sources=sources,
+                limit=a.limit,
+                rule_version=a.rule_version,
+                include_job_diagnostics=not a.no_job_diagnostics,
+            )
+    except ValueError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 2
+    text = markdown(out) if a.markdown else json.dumps(out, ensure_ascii=False, indent=2, default=str)
+    if a.out:
+        Path(a.out).write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    print(text, end="" if text.endswith("\n") else "\n")
+    return 0
+
+
 def cmd_signals_acceptance(a) -> int:
     """M4 live acceptance invariants for one decision date (default: latest run)."""
     import datetime as dt
@@ -596,6 +626,20 @@ def main(argv: list[str] | None = None) -> int:
     ou.add_argument("--reconcile", action="store_true", help="append chain revisions for recorded rows")
     ou.add_argument("--dry-run", action="store_true", help="list affected rows without appending revisions")
     ou.set_defaults(fn=cmd_signals_outcomes)
+    oe = sg.add_parser("outcomes-explain")
+    oe.add_argument("--date", default=None, help="decision date; default is latest available rows")
+    oe.add_argument("--code", default=None)
+    oe.add_argument(
+        "--sources",
+        default="decision_outcome,shadow_outcome,rule_shadow_outcome",
+        help="comma-separated: decision_outcome,shadow_outcome,rule_shadow_outcome",
+    )
+    oe.add_argument("--limit", type=int, default=200)
+    oe.add_argument("--rule-version", default=None)
+    oe.add_argument("--no-job-diagnostics", action="store_true")
+    oe.add_argument("--markdown", action="store_true")
+    oe.add_argument("--out", default=None)
+    oe.set_defaults(fn=cmd_signals_outcomes_explain)
     rs = sg.add_parser("rule-shadow")
     rs.add_argument("--date", default=None)
     rs.add_argument("--since", default=None)

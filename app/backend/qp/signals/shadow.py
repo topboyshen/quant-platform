@@ -306,7 +306,11 @@ def collect(
                 continue
             for item in outcomes:
                 item["details"] = stamp(item.get("details"), COUNTERFACTUAL_UNGATED)
-            inserted = _persist(session, outcomes)
+            # A row the table cannot store (for example an ``uncertain`` price
+            # basis conflict under the current check constraint) is a failed
+            # sample, not a reason to abort the remaining samples.
+            with session.begin_nested():
+                inserted = _persist(session, outcomes)
             summary["inserted"] += len(inserted)
             summary["unfilled"] += sum(1 for status in inserted.values() if status == "unfilled")
         except Exception:

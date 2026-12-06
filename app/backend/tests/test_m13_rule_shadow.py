@@ -12,6 +12,7 @@ from qp.market.kline import DailyBar, KlineResult
 from qp.models.market import TradingDay
 from qp.models.signals import RuleShadowOutcome, RuleShadowSignal, TargetDecision
 from qp.signals import rule_shadow
+from qp.signals.outcome_explain import explain_rule_shadow_outcome
 from qp.signals.universe import Target
 
 DAY = dt.date(2027, 7, 5)  # Monday, outside the fixture calendar
@@ -189,6 +190,38 @@ def test_collect_outcomes_and_idempotent(engine):
             rows = list(session.scalars(select(RuleShadowOutcome)))
         assert first["inserted"] == 5 and second["inserted"] == 0
         assert sorted(row.horizon_sessions for row in rows) == [1, 3, 5, 10, 20]
+    finally:
+        cleanup(engine)
+
+
+def test_collect_price_basis_conflict_persists_without_return(engine):
+    cleanup(engine)
+    try:
+        calendar(engine, [DAY, *AFTER])
+        code_bars = cross_bars(3000.0) + flat_bars(AFTER, close=11.0, volume=1000.0)
+        bench_bars = (
+            flat_bars(BEFORE)
+            + [DailyBar(DAY, open=10.0, high=10.2, low=10.0, close=10.1, volume=1000.0)]
+            + flat_bars(AFTER, close=10.2, volume=1000.0)
+        )
+        fetcher = FakeFetcher({CODE: code_bars, BENCHMARK: bench_bars})
+        with Session(engine) as session:
+            rule_shadow.generate(session, day=DAY, fetcher=fetcher, targets=[target()])
+            signal = session.scalar(select(RuleShadowSignal).where(RuleShadowSignal.code == CODE))
+            signal.reference_close = 10.0
+            session.commit()
+            out = rule_shadow.collect(session, as_of=AFTER[-1], fetcher=fetcher)
+            session.commit()
+            rows = list(session.scalars(select(RuleShadowOutcome).where(RuleShadowOutcome.signal_id == signal.id)))
+            explanation = explain_rule_shadow_outcome(rows[0], signal)
+        assert out["inserted"] == 5
+        assert out["failed"] == 0
+        assert all(row.fill_status == "uncertain" for row in rows)
+        assert all(row.fill_reason == "price_basis_conflict" for row in rows)
+        assert all(row.net_return is None for row in rows)
+        assert explanation["computed"] is False
+        assert explanation["reason_class"] == "price_basis_conflict"
+        assert explanation["returns"]["net_return"] is None
     finally:
         cleanup(engine)
 
