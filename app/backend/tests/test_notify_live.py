@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
+import socket
+import urllib.error
 from datetime import date
 from pathlib import Path
 
@@ -13,6 +16,7 @@ from sqlalchemy.orm import Session
 from qp.jobs import JOBS, run_job
 from qp.jobs.builtin import enqueue
 from qp.models.notify import DeliveryAttempt, Outbox
+from qp.models.ops import Alert
 from qp.notify.render import render_outbox
 from qp.notify.telegram import SendResult, TelegramError, TelegramSender
 
@@ -21,6 +25,7 @@ DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 
 def _clean_outbox(engine) -> None:
     with Session(engine) as s:
+        s.execute(delete(Alert).where(Alert.key.like("notify:outbox:%")))
         s.execute(delete(DeliveryAttempt))
         s.execute(delete(Outbox))
         s.commit()
@@ -307,3 +312,72 @@ def test_render_daily_report_macro_detail_handles_partial_and_missing():
     assert "宏观明细" not in empty and "宏观数据：完整" in empty
     no_macro = json.loads(_daily_payload())
     assert "宏观明细" not in render_outbox(_daily_row(no_macro))
+
+
+@pytest.mark.parametrize("scenario", ["recover", "offline", "lost_receipt", "worker_crash"])
+def test_notification_timer_recovery(engine, monkeypatch, tmp_path, clean_outbox, scenario):
+    _live_env(monkeypatch, tmp_path)
+    calls = []
+    delivered = []
+
+    def simulate(request, *, timeout):
+        calls.append(request)
+        if scenario == "offline" or (scenario == "recover" and len(calls) == 1):
+            raise urllib.error.URLError(socket.gaierror())
+        delivered.append(request.data)
+        if scenario == "lost_receipt":
+            raise TimeoutError()
+        if scenario == "worker_crash":
+            raise RuntimeError("worker stopped before receipt commit")
+        return io.BytesIO(b'{"ok":true,"result":{"message_id":123}}')
+
+    sender = TelegramSender(token="test", chat_id="test", api_base="https://fake.invalid")
+    monkeypatch.setattr(sender._opener, "open", simulate)
+    monkeypatch.setattr(TelegramSender, "from_settings", lambda st: sender)
+    with Session(engine) as s:
+        s.add(_row("watchdog:2030-03-01:daily", mode="live"))
+        s.commit()
+    # Includes empty ticks after a terminal outcome and restart after a crash.
+    for _ in range(7):
+        run_job(engine, "notify.send", trigger="timer")
+    with Session(engine) as s:
+        row = s.scalars(select(Outbox)).one()
+        attempts = s.scalars(
+            select(DeliveryAttempt).where(DeliveryAttempt.outbox_id == row.id).order_by(DeliveryAttempt.id)
+        ).all()
+        alerts = s.scalars(select(Alert).where(Alert.key == f"notify:outbox:{row.id}")).all()
+        assert all(a.detail["send_job_run_id"] for a in attempts)
+        if scenario == "recover":
+            assert len(calls) == 2 and len(delivered) == 1
+            assert [a.ok for a in attempts] == [False, True]
+            assert attempts[-1].detail["message_id"] == 123 and row.status == "sent" and not alerts
+        else:
+            offline = scenario == "offline"
+            assert len(calls) == len(attempts) == (5 if offline else 1)
+            assert len(delivered) == (0 if offline else 1)
+            error = "network_error" if offline else "delivery_unknown"
+            assert row.status == "failed" and row.send_result == f"failed:{error}"
+            assert len(alerts) == 1 and alerts[0].state == "firing"
+            assert alerts[0].detail["error"] == error and alerts[0].detail["attempt_id"] == attempts[-1].id
+            assert attempts[-1].ok is (False if offline else None)
+
+
+def test_pending_legacy_unknown_is_held_without_resend(engine, clean_outbox):
+    with Session(engine) as s:
+        row = _row("legacy-unknown", mode="live")
+        s.add(row)
+        s.flush()
+        s.add(
+            DeliveryAttempt(
+                outbox_id=row.id,
+                mode="live",
+                ok=False,
+                detail={"attempt": 1, "retryable": True, "error": "network_error", "detail": "URLError"},
+            )
+        )
+        s.commit()
+    run = run_job(engine, "notify.send", trigger="timer")
+    assert run.result["failed"] == 1
+    with Session(engine) as s:
+        assert s.scalars(select(Outbox)).one().send_result == "failed:delivery_unknown"
+        assert len(s.scalars(select(DeliveryAttempt)).all()) == 1

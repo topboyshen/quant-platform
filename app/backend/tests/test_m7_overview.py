@@ -31,7 +31,7 @@ def _add_job(session: Session, name: str, result: dict, *, status: str = "succee
     row = JobRun(
         job_name=name,
         status=status,
-        trigger="test",
+        trigger="timer",
         started_at=NOW,
         finished_at=NOW,
         result=result,
@@ -414,5 +414,23 @@ def test_overview_same_day_failures_survive_newer_runs_after_holiday(engine, cli
         assert matched, data["same_day_failures"]
         assert matched[0]["status"] == "failed"
         assert matched[0]["recovered_by_run_id"] == recovered_id
+    finally:
+        cleanup(engine)
+
+
+def test_overview_keeps_posthoc_result_out_of_natural_count(engine):
+    from qp.api.overview import _acceptance_result, _recent_quality
+
+    cleanup(engine)
+    try:
+        seed(engine)
+        with Session(engine) as session:
+            run = session.scalars(select(JobRun).where(JobRun.job_name == "signals.acceptance")).one()
+            run.trigger = "manual"
+            row = _recent_quality(session, DAY, NOW)[-1]
+            assert row["acceptance"] == "PASS" and row["run_quality"] == "reassessed" and not row["natural_pass"]
+            run.trigger = "timer"
+            run.result = {**run.result, "generated_at": (NOW + dt.timedelta(days=1)).isoformat()}
+            assert _acceptance_result(run, DAY)["natural_pass"] is False
     finally:
         cleanup(engine)

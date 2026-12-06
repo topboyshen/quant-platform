@@ -19,7 +19,7 @@ from qp.config import get_settings
 from qp.jobs.registry import JobContext, job
 from qp.models.base import utcnow
 from qp.models.notify import DeliveryAttempt, Outbox
-from qp.models.ops import HealthCheck
+from qp.models.ops import Alert, HealthCheck
 from qp.notify.render import render_outbox
 from qp.notify.telegram import NotifyConfigError, TelegramError, TelegramSender
 
@@ -241,6 +241,26 @@ def _notify_disabled(st) -> bool:
     return Path(st.notify_disabled_file).exists()
 
 
+def _finish_failed_delivery(s: Session, row: Outbox, attempt: DeliveryAttempt, error: str) -> None:
+    now = utcnow()
+    row.status, row.send_result, row.processed_at = "failed", f"failed:{error}"[:32], now
+    key = f"notify:outbox:{row.id}"
+    alert = s.scalar(select(Alert).where(Alert.key == key, Alert.state == "firing"))
+    if alert is None:
+        alert = Alert(key=key, severity="critical", state="firing")
+        s.add(alert)
+    # This incident remains visible via ops.alert while Telegram itself is down.
+    alert.last_seen_at = now
+    alert.summary = f"{row.dedup_key}: {error} (outbox {row.id}, attempt {attempt.detail.get('attempt', '?')})"
+    alert.detail = {
+        **attempt.detail,
+        "error": error,
+        "outbox_id": row.id,
+        "dedup_key": row.dedup_key,
+        "attempt_id": attempt.id,
+    }
+
+
 @job(
     "notify.send",
     "Deliver notify.outbox: shadow rows are marked, live rows go to Telegram",
@@ -251,7 +271,7 @@ def notify_send(ctx: JobContext) -> dict:
 
     Live sends are fail-closed on missing credentials and stop immediately on the kill
     switch (``QP_NOTIFY_KILL_SWITCH=1`` or the disabled file).  A row is retried on
-    network/429/5xx up to ``QP_NOTIFY_MAX_ATTEMPTS``; other 4xx responses are permanent.
+    confirmed pre-send failures and rate limits up to the configured attempt budget.
     """
     st = get_settings()
     counts = {"sent": 0, "shadowed": 0, "failed": 0, "retry": 0}
@@ -259,26 +279,21 @@ def notify_send(ctx: JobContext) -> dict:
         return {"ok": True, "skipped": "kill_switch", **counts}
     max_attempts = max(1, st.notify_max_attempts)
 
-    with Session(ctx.engine) as s:
-        rows = (
-            s.execute(
-                select(Outbox)
-                .where(Outbox.status == "pending")
-                .order_by(Outbox.id)
-                .limit(50)
-                .with_for_update(skip_locked=True)
-            )
-            .scalars()
-            .all()
+    # run_job holds the notify.send advisory lock across these per-row commits.
+    # Snapshot ids so that one retryable row cannot consume its budget in a tick.
+    with Session(ctx.engine, expire_on_commit=False) as s:
+        ids = list(
+            s.scalars(select(Outbox.id).where(Outbox.status.in_(("pending", "sending"))).order_by(Outbox.id).limit(50))
         )
         sender = None
-        if any(row.mode == "live" for row in rows):
-            try:
-                sender = TelegramSender.from_settings(st)
-            except NotifyConfigError as exc:
-                # Fail closed: nothing is marked or sent, rows stay pending for the next tick.
-                return {"ok": False, "error": str(exc), **counts}
-        for row in rows:
+        for row_id in ids:
+            row = s.scalar(
+                select(Outbox)
+                .where(Outbox.id == row_id, Outbox.status.in_(("pending", "sending")))
+                .with_for_update(skip_locked=True)
+            )
+            if row is None:
+                continue
             if row.mode != "live":
                 s.add(
                     DeliveryAttempt(
@@ -290,48 +305,87 @@ def notify_send(ctx: JobContext) -> dict:
                 )
                 row.status, row.send_result, row.processed_at = "shadowed", "not_sent_shadow", utcnow()
                 counts["shadowed"] += 1
+                s.commit()
                 continue
 
-            prior = int(
+            latest = s.scalar(
+                select(DeliveryAttempt)
+                .where(DeliveryAttempt.outbox_id == row.id)
+                .order_by(DeliveryAttempt.id.desc())
+                .limit(1)
+            )
+            if row.status == "sending" and latest is None:
+                # A damaged claim is still unsafe to replay.
+                latest = DeliveryAttempt(outbox_id=row.id, mode="live", ok=None, detail={"attempt": None})
+                s.add(latest)
+                s.flush()
+            if latest is not None:
+                detail = latest.detail or {}
+                # Old pending rows recorded only URLError, not the phase of the POST.
+                legacy_unknown = "send_job_run_id" not in detail and (
+                    detail.get("error") in {"network_error", "bad_response"}
+                    or str(detail.get("error", "")).startswith(("http_5", "api_5"))
+                )
+                if row.status == "sending" or legacy_unknown or detail.get("error") == "delivery_unknown":
+                    if row.status == "sending":
+                        latest.detail = {
+                            **detail,
+                            "error": "delivery_unknown",
+                            "detail": "worker_interrupted",
+                            "retryable": False,
+                        }
+                    _finish_failed_delivery(s, row, latest, "delivery_unknown")
+                    counts["failed"] += 1
+                    s.commit()
+                    continue
+
+            if sender is None:
+                try:
+                    sender = TelegramSender.from_settings(st)
+                except NotifyConfigError as exc:
+                    return {"ok": False, "error": str(exc), **counts}
+            message = render_outbox(row)
+            prior = (
                 s.scalar(select(func.count()).select_from(DeliveryAttempt).where(DeliveryAttempt.outbox_id == row.id))
                 or 0
             )
-            attempt = prior + 1
+            number = prior + 1
+            attempt = DeliveryAttempt(
+                outbox_id=row.id, mode="live", ok=None, detail={"attempt": number, "send_job_run_id": ctx.run_id}
+            )
+            s.add(attempt)
+            row.status, row.send_result = "sending", None
+            s.commit()
+
             try:
-                result = sender.send(render_outbox(row))
+                result = sender.send(message)
             except TelegramError as exc:
-                s.add(
-                    DeliveryAttempt(
-                        outbox_id=row.id,
-                        mode="live",
-                        ok=False,
-                        detail={
-                            "attempt": attempt,
-                            "error": exc.code,
-                            "status_code": exc.status_code,
-                            "retryable": exc.retryable,
-                            "retry_after": exc.retry_after,
-                            "detail": exc.detail,
-                        },
-                    )
-                )
-                if exc.retryable and attempt < max_attempts:
+                attempt.ok = None if exc.code == "delivery_unknown" else False
+                attempt.detail = {
+                    **attempt.detail,
+                    "error": exc.code,
+                    "status_code": exc.status_code,
+                    "retryable": exc.retryable,
+                    "retry_after": exc.retry_after,
+                    "detail": exc.detail,
+                }
+                if exc.retryable and number < max_attempts:
+                    row.status = "pending"
                     counts["retry"] += 1
                 else:
-                    row.status = "failed"
-                    row.send_result = f"failed:{exc.code}"[:32]
-                    row.processed_at = utcnow()
+                    _finish_failed_delivery(s, row, attempt, exc.code)
                     counts["failed"] += 1
-                continue
-            s.add(
-                DeliveryAttempt(
-                    outbox_id=row.id,
-                    mode="live",
-                    ok=True,
-                    detail={"attempt": attempt, "message_id": result.message_id, "latency_ms": result.latency_ms},
-                )
-            )
-            row.status, row.send_result, row.processed_at = "sent", "sent", utcnow()
-            counts["sent"] += 1
-        s.commit()
+            else:
+                attempt.ok = True
+                attempt.at = utcnow()
+                attempt.detail = {**attempt.detail, "message_id": result.message_id, "latency_ms": result.latency_ms}
+                row.status, row.send_result, row.processed_at = "sent", "sent", attempt.at
+                if prior:
+                    alert = s.scalar(
+                        select(Alert).where(Alert.key == f"notify:outbox:{row.id}", Alert.state == "firing")
+                    )
+                    if alert is not None:
+                        alert.state, alert.resolved_at = "resolved", attempt.at
+                counts["sent"] += 1
+            s.commit()
     return {"ok": counts["failed"] == 0, **counts}

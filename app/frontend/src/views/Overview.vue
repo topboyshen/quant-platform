@@ -203,6 +203,7 @@ const BUSINESS_MODULES = [
 ]
 const QUALITY_LABEL: Record<string, string> = {
   natural: '自然通过', retry_recovered: '重试恢复', manual_recovered: '手工恢复',
+  reassessed: '事后评估', unverified: '证据不足',
   warn: '警告', failed: '失败', incomplete: '未完成', pending: '待运行',
 }
 const data = ref<Overview | null>(null)

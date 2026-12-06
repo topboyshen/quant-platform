@@ -209,6 +209,36 @@ def run_acceptance(engine, day: dt.date = DAY, today: dt.date = DAY) -> dict:
         return evaluate(session, day, today=today)
 
 
+SLOT = dt.datetime.combine(DAY, dt.time(9, 50), tzinfo=dt.UTC)  # 17:50 Asia/Shanghai
+
+
+def _job(session, name, trigger, at):
+    run = JobRun(job_name=name, status="succeeded", trigger=trigger, started_at=at, finished_at=at, result={})
+    session.add(run)
+    session.flush()
+    return run
+
+
+def _scheduled_delivery(engine, *, sender_trigger="timer", delivered=SLOT - dt.timedelta(minutes=8)):
+    from sqlalchemy import select
+
+    with Session(engine) as session:
+        producer = _job(session, "signals.watchdog", "timer", delivered)
+        sender = _job(session, "notify.send", sender_trigger, delivered)
+        session.commit()
+        row_id = seed_notification(engine, source_job_run_id=producer.id)
+        attempt = session.scalars(select(DeliveryAttempt).where(DeliveryAttempt.outbox_id == row_id)).one()
+        attempt.at = delivered
+        attempt.detail = {"attempt": 1, "send_job_run_id": sender.id, "message_id": 501}
+        session.commit()
+
+
+def _evaluate_job(engine, trigger="timer", at=SLOT):
+    with Session(engine) as session:
+        run = _job(session, "signals.acceptance", trigger, at)
+        return evaluate(session, DAY, today=at.date(), evaluation_run_id=run.id)
+
+
 def test_full_day_passes(engine, monkeypatch):
     monkeypatch.setenv("QP_SIGNALS_NOTIFY_MODE", "live")
     cleanup(engine)
@@ -216,8 +246,8 @@ def test_full_day_passes(engine, monkeypatch):
         seed_calendar(engine, [DAY])
         seed_index(engine)
         seed_day(engine)
-        seed_notification(engine)
-        out = run_acceptance(engine)
+        _scheduled_delivery(engine)
+        out = _evaluate_job(engine)
         assert out["verdict"] == "PASS", out
         assert out["failed"] == [] and out["warned"] == []
         assert out["run_quality"] == "natural" and out["natural_pass"] is True
@@ -273,6 +303,54 @@ def test_manual_first_attempt_is_not_natural(engine, monkeypatch):
         with Session(engine) as session:
             session.execute(delete(JobRun).where(JobRun.job_name == "signals.watchdog"))
             session.commit()
+        cleanup(engine)
+
+
+def test_manual_sender_and_posthoc_evaluations_cannot_count(engine, monkeypatch):
+    monkeypatch.setenv("QP_SIGNALS_NOTIFY_MODE", "live")
+    cleanup(engine)
+    try:
+        seed_calendar(engine, [DAY])
+        seed_index(engine)
+        seed_day(engine)
+        _scheduled_delivery(engine)
+        for trigger, at in [
+            ("manual", SLOT),
+            ("timer", SLOT + dt.timedelta(minutes=2)),
+            ("timer", SLOT + dt.timedelta(days=1)),
+        ]:
+            out = _evaluate_job(engine, trigger, at)
+            assert out["verdict"] == "PASS" and out["run_quality"] == "reassessed" and not out["natural_pass"]
+
+        with Session(engine) as session:
+            session.execute(delete(Outbox).where(Outbox.dedup_key == f"watchdog:{DAY}:daily"))
+            session.commit()
+        _scheduled_delivery(engine, sender_trigger="manual")
+        out = _evaluate_job(engine)
+        assert out["delivery"]["execution_source"] == "scheduled"
+        assert out["delivery"]["send_execution_source"] == "manual"
+        assert out["run_quality"] == "manual_recovered" and not out["natural_pass"]
+    finally:
+        cleanup(engine)
+
+
+def test_formal_evaluation_requires_timely_receipt_and_proven_sender(engine, monkeypatch):
+    monkeypatch.setenv("QP_SIGNALS_NOTIFY_MODE", "live")
+    cleanup(engine)
+    try:
+        seed_calendar(engine, [DAY])
+        seed_index(engine)
+        seed_day(engine)
+        row_id = seed_notification(engine)
+        out = _evaluate_job(engine)
+        assert out["verdict"] == "PASS" and not out["natural_pass"]
+        with Session(engine) as session:
+            session.execute(delete(Outbox).where(Outbox.id == row_id))
+            session.commit()
+        _scheduled_delivery(engine, delivered=SLOT + dt.timedelta(seconds=1))
+        out = _evaluate_job(engine)
+        assert out["run_quality"] == "unverified" and not out["natural_pass"]
+    finally:
         cleanup(engine)
 
 
@@ -542,7 +620,8 @@ def test_cli_acceptance_exit_codes(engine, monkeypatch, tmp_path, capsys):
             ["signals", "acceptance", "--date", DAY.isoformat(), "--today", DAY.isoformat(), "--out", str(out_file)]
         )
         assert code == 0
-        assert json.loads(out_file.read_text())["verdict"] == "PASS"
+        cli_result = json.loads(out_file.read_text())
+        assert cli_result["verdict"] == "PASS" and cli_result["natural_pass"] is False
         capsys.readouterr()  # drop the first report
 
         with Session(engine) as session:

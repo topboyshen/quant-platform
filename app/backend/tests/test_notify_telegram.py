@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
 import urllib.error
 from types import SimpleNamespace
 
 import pytest
 
-from qp.notify.telegram import NotifyConfigError, TelegramError, TelegramSender, _read_secret
+from qp.notify.telegram import NotifyConfigError, TelegramError, TelegramSender, _HTTPSConnection, _read_secret
 
 
 class Response:
@@ -80,7 +82,7 @@ def test_send_success_and_payload_errors():
 
     with pytest.raises(TelegramError) as bad_json:
         sender(Opener(body=b"not json")).send("x")
-    assert bad_json.value.code == "bad_response" and bad_json.value.retryable is True
+    assert bad_json.value.code == "delivery_unknown" and not bad_json.value.retryable
 
     with pytest.raises(TelegramError) as api_429:
         sender(Opener(body=b'{"ok": false, "error_code": 429, "parameters": {"retry_after": 3}}')).send("x")
@@ -104,11 +106,37 @@ def test_send_maps_http_and_network_errors():
     network = urllib.error.URLError(TimeoutError("timeout"))
     with pytest.raises(TelegramError) as err:
         sender(Opener(error=network)).send("x")
-    assert err.value.code == "network_error" and err.value.retryable is True
+    assert err.value.code == "delivery_unknown" and not err.value.retryable
 
 
 def test_http_error_with_unreadable_body_is_tolerated():
     error = urllib.error.HTTPError("https://tg.test", 500, "server", {}, None)
     error.read = lambda: (_ for _ in ()).throw(ValueError("bad body"))  # type: ignore[method-assign]
     mapped = TelegramSender._http_error(error)
-    assert mapped.code == "http_500" and mapped.retryable is True and mapped.detail == ""
+    assert mapped.code == "delivery_unknown" and not mapped.retryable and mapped.status_code == 500
+
+
+@pytest.mark.parametrize("error", [ConnectionRefusedError(), socket.gaierror(), OSError(101, "down")])
+def test_preconnect_network_failure_is_safe_to_retry(error):
+    with pytest.raises(TelegramError) as caught:
+        sender(Opener(error=urllib.error.URLError(error))).send("test")
+    assert caught.value.code == "network_error" and caught.value.retryable
+
+
+def test_timeout_in_https_connect_is_retryable(monkeypatch):
+    def offline(self):
+        raise TimeoutError()
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", offline)
+    with pytest.raises(TelegramError) as caught:
+        _HTTPSConnection("fake.invalid").connect()
+    assert caught.value.code == "network_error" and caught.value.detail == "connect:TimeoutError"
+
+
+@pytest.mark.parametrize(
+    "payload", [b"[]", b'{"ok":true}', b'{"ok":true,"result":{"message_id":false}}', b'{"ok":false,"error_code":503}']
+)
+def test_response_without_confirmation_is_ambiguous(payload):
+    with pytest.raises(TelegramError) as caught:
+        sender(Opener(body=payload)).send("test")
+    assert caught.value.code == "delivery_unknown" and not caught.value.retryable

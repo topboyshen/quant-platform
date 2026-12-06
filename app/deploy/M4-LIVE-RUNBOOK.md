@@ -120,7 +120,8 @@ sudo touch /etc/qp/notify.disabled      # 或文件级 kill switch
 - token 只存在于 `/etc/qp/telegram_bot_token`，不在 qp.env、数据库、日志、job result 中出现。
 - `recipient` 只存逻辑名（`signals`），chat id 从文件读取。
 - `notify.send` 在缺密钥时 fail-closed：job `failed`，行保持 pending，不发送、不标记。
-- 4xx（除 429）视为永久失败；429/5xx/网络错误才重试。
+- 已确认发生在发出请求前的连接故障及 429 按现有 2 分钟节奏重试，默认最多 5 次。耗尽后可在 `ops.alert` 按 `notify:outbox:<id>` 查到告警、失败原因、尝试及发送任务 ID。
+- 请求发出前先持久化 `sending` 和尝试。丢失回执、5xx、缺少有效 message_id 或发送进程中断时，保留 `failed:delivery_unknown`，停止自动重发，供核对。中断的 `sending` 在下次发送任务中结案。回滚到旧代码前保留这类行和尝试记录，勿重置为 pending。
 - 关闭报告链后，`notify.outbox` 不应再出现 `report:` 或 `morning:` 新行。
 
 ## 9. Acceptance 的 verdict 与 run_quality
@@ -130,9 +131,10 @@ sudo touch /etc/qp/notify.disabled      # 或文件级 kill switch
 
 | 字段 | 含义 |
 |---|---|
-| `natural` | verdict PASS，定时运行的首次投递即成功 |
+| `natural` | 当日 17:50 正式定时验收 PASS，定时产生的日报由定时发送任务首次投递即取得有效回执 |
 | `retry_recovered` | verdict PASS，自动重试后成功 |
 | `manual_recovered` | verdict PASS，但 outbox 来自人工 job run，或来源未知且超过自动尝试预算 |
+| `reassessed` / `unverified` | 事后复评或首次自然投递证据不足，均不计入自然通过率 |
 | `warn` / `failed` | verdict WARN / FAIL |
 | `natural_pass` | 仅 `natural` 为 true |
 
@@ -141,6 +143,8 @@ A8 仍会把“已补发成功”判为 PASS，但 `run_quality=manual_recovered
 `ops.job_run.trigger`（`scheduled` / `scheduled_retry` / `manual` / `replay`），
 `recovery_basis` 标明结论来自执行来源还是仅来自尝试次数启发式；不得把定时任务
 的延迟自动写成“人工恢复”。
+
+发送尝试的 `send_job_run_id` 关联实际的 `notify.send`，可与入队任务分别核对。CLI 复评、手工发送及跨日评估均不可产生新的自然通过记录。
 
 历史验收记录只追加、不覆盖。需要复核旧运行时使用：
 

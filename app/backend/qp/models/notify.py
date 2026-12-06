@@ -20,7 +20,9 @@ class Outbox(TimestampMixin, Base):
     subject: Mapped[str | None] = mapped_column(String(256))
     body: Mapped[str] = mapped_column(Text, nullable=False)
     mode: Mapped[str] = mapped_column(String(16), nullable=False, default="shadow")  # shadow|live
-    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")  # pending|shadowed|sent|failed
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pending"
+    )  # pending|sending|shadowed|sent|failed
     send_result: Mapped[str | None] = mapped_column(String(32))  # sender-side result
     receipt_status: Mapped[str | None] = mapped_column(String(32))  # recipient-side receipt (sent != received)
     source_job_run_id: Mapped[int | None] = mapped_column(BigInteger)

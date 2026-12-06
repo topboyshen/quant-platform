@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -28,6 +29,7 @@ from qp.models.signals import (
 from qp.signals import shadow as shadow_channel
 from qp.signals.universe import TARGETS
 
+CST = ZoneInfo("Asia/Shanghai")
 HORIZONS = (1, 3, 5, 10, 20)
 DUE_MIN_RATIO = 0.8
 OUTCOME_LOOKBACK_SESSIONS = 30
@@ -182,7 +184,7 @@ def execution_source(run: JobRun | None) -> str:
     return trigger or "unknown"
 
 
-def _delivery_summary(session: Session, outbox: Outbox) -> dict[str, Any]:
+def delivery_summary(session: Session, outbox: Outbox) -> dict[str, Any]:
     """Describe how a live notification was delivered, including recovery mode.
 
     ``natural`` = first attempt succeeded from a scheduled run.  ``retry`` =
@@ -225,23 +227,35 @@ def _delivery_summary(session: Session, outbox: Outbox) -> dict[str, Any]:
         and not first_attempt_ok
         and ((last_ok_no is not None and last_ok_no > max_attempts) or (gap_hours is not None and gap_hours > 1))
     )
-    if source in ("manual", "replay"):
+    last_detail = (last_ok.detail or {}) if last_ok is not None else {}
+    send_run_id = last_detail.get("send_job_run_id")
+    send_run = session.get(JobRun, send_run_id) if type(send_run_id) is int else None
+    send_source = execution_source(send_run) if send_run and send_run.job_name == "notify.send" else "unknown"
+    message_id = last_detail.get("message_id")
+    if not successes:
+        recovery = "failed" if attempts else "unknown"
+    elif source in ("manual", "replay") or send_source in ("manual", "replay"):
         recovery = "manual"
     elif first_attempt_ok:
-        recovery = "natural"
-    elif source_known:
-        recovery = "retry"
-    elif heuristic_manual:
+        proven = (
+            len(attempts) == 1
+            and last_ok_no == 1
+            and source == "scheduled"
+            and send_source == "scheduled"
+            and type(message_id) is int
+            and message_id > 0
+        )
+        recovery = "natural" if proven else "unknown"
+    elif send_source == "unknown" and not source_known and heuristic_manual:
         recovery = "manual"
-    elif successes:
-        recovery = "retry"
-    elif attempts:
-        recovery = "failed"
     else:
-        recovery = "unknown"
+        recovery = "retry"
     return {
         "execution_source": source,
-        "recovery_basis": "execution_source" if source_known else "attempt_heuristic",
+        "send_execution_source": send_source,
+        "send_job_run_id": send_run_id,
+        "message_id": message_id,
+        "recovery_basis": "execution_source" if source_known or send_source != "unknown" else "attempt_heuristic",
         "source_job_run_id": outbox.source_job_run_id,
         "attempts": len(attempts),
         "failed": len(failures),
@@ -257,7 +271,16 @@ def _delivery_summary(session: Session, outbox: Outbox) -> dict[str, Any]:
     }
 
 
-def evaluate(session: Session, day: dt.date, *, today: dt.date | None = None) -> dict[str, Any]:
+def formal_evaluation(run: JobRun | None, day: dt.date) -> bool:
+    if run is None or run.job_name != "signals.acceptance" or run.trigger != "timer":
+        return False
+    started = run.started_at.astimezone(CST)
+    return started.date() == day and (started.hour, started.minute) == (17, 50)
+
+
+def evaluate(
+    session: Session, day: dt.date, *, today: dt.date | None = None, evaluation_run_id: int | None = None
+) -> dict[str, Any]:
     today = today or dt.date.today()
     checks: list[dict[str, Any]] = []
     run = _latest_run(session, day)
@@ -415,7 +438,7 @@ def evaluate(session: Session, day: dt.date, *, today: dt.date | None = None) ->
         candidates[0] if candidates else None,
     )
     live_mode = get_settings().signals_notify_mode.strip().lower() == "live"
-    delivery = _delivery_summary(session, outbox) if outbox is not None else None
+    delivery = delivery_summary(session, outbox) if outbox is not None else None
     if outbox is None:
         checks.append(_check("A8_notify", "WARN", "no daily notification row (watchdog or combined)"))
     elif outbox.mode != "live" or not live_mode:
@@ -514,6 +537,8 @@ def evaluate(session: Session, day: dt.date, *, today: dt.date | None = None) ->
     warned = [c["id"] for c in checks if c["status"] == "WARN"]
     verdict = "FAIL" if failed else ("WARN" if warned else "PASS")
     recovery = delivery["recovery"] if delivery is not None else "unknown"
+    evaluation = session.get(JobRun, evaluation_run_id) if evaluation_run_id is not None else None
+    formal = formal_evaluation(evaluation, day) and today == day
     if verdict == "FAIL":
         run_quality = "failed"
     elif verdict == "WARN":
@@ -522,13 +547,21 @@ def evaluate(session: Session, day: dt.date, *, today: dt.date | None = None) ->
         run_quality = "manual_recovered"
     elif recovery == "retry":
         run_quality = "retry_recovered"
+    elif not formal:
+        run_quality = "reassessed"
+    elif recovery != "natural" or delivery is None or evaluation is None:
+        run_quality = "unverified"
     else:
-        run_quality = "natural"
+        delivered = dt.datetime.fromisoformat(delivery["last_ok_at"])
+        on_time = delivered.astimezone(CST).date() == day and delivered <= evaluation.started_at
+        run_quality = "natural" if on_time else "unverified"
     return {
         "date": day.isoformat(),
         "verdict": verdict,
         "run_quality": run_quality,
         "natural_pass": run_quality == "natural",
+        "evaluation_run_id": evaluation_run_id,
+        "formal_evaluation": formal,
         "failed": failed,
         "warned": warned,
         "checks": checks,
