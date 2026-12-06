@@ -9,6 +9,15 @@ jobs, or send directly.
 | `job_consecutive:<job>` | latest two non-skipped runs are both `failed` or `blocked` | one row per key per hour |
 | `backup_failure` | latest `ops.backup` run is `failed` or `blocked` | one row per hour |
 | `market_source_failure` | latest successful `market.sources` result has failed sources other than eastmoney | one row per hour |
+| `signal_macro_unavailable` | latest `signals.risk_snapshot` is missing all of VIX / US10Y / crude oil | one row per day |
+| `signal_acceptance_failed` | latest `signals.acceptance` run is `failed` | one row per day |
+| `signal_no_allowed` | latest `decision_state=allowed` decision is ≥30 days old | one row per ISO week |
+| `signal_no_trigger` | latest `raw_trigger_count>0` decision is ≥30 days old | one row per ISO week |
+| `signal_outcomes_stale` | latest `decision_outcome.entry_date` is ≥14 days old | one row per ISO week |
+
+Signal rules live in `qp/signals/pipeline_alerts.py`; they only read the signal
+tables and return alert descriptors. The existing fail-closed macro gate means
+`signal_macro_unavailable` is a data-quality alert, not a trading instruction.
 
 ## Delivery controls
 
@@ -29,7 +38,9 @@ alert rules never bypass those controls.
 
 - `tests/test_alert_rules.py`: consecutive failures, backup failure, source
   failure, eastmoney-only exclusion.
-- Full backend: 454 passed, 1 skipped on 2026-11-18.
+- `tests/test_pipeline_alerts.py`: stale/fresh pipeline samples, macro
+  unavailable, acceptance failure, day/week bucket dedup.
+- Full backend: 689 passed, 44 skipped on 2026-12-06.
 
 Rollback is code-only (remove the `evaluate_alerts` call or revert the commit);
 there is no schema or timer change.
