@@ -226,6 +226,148 @@ def test_api_returns_rule_samples(engine):
         cleanup(engine)
 
 
+def _span(days: list[dt.date]) -> list[dt.date]:
+    cursor = min(days)
+    end = max(days)
+    out: list[dt.date] = []
+    while cursor <= end:
+        out.append(cursor)
+        cursor += dt.timedelta(days=1)
+    return out
+
+
+def test_collect_does_not_write_a_shifted_sample_without_calendar_coverage(engine):
+    """Rule-shadow collection must not persist a benchmark-shifted research return."""
+    cleanup(engine)
+    span = _span([DAY, *AFTER])
+    code_bars = cross_bars(3000.0) + flat_bars(AFTER, close=11.0, volume=1000.0)
+    bench_bars = (
+        flat_bars(BEFORE)
+        + [DailyBar(DAY, open=10.0, high=10.2, low=10.0, close=10.1, volume=1000.0)]
+        + flat_bars(AFTER, close=10.2, volume=1000.0)
+    )
+    fetcher = FakeFetcher({CODE: code_bars, BENCHMARK: bench_bars})
+    with Session(engine) as session:
+        saved = [
+            {"origin": row.origin, "date": row.date, "is_open": row.is_open, "source": row.source}
+            for row in session.scalars(select(TradingDay).where(TradingDay.origin == "qp"))
+        ]
+    try:
+        calendar(engine, [DAY])
+        with Session(engine) as session:
+            rule_shadow.generate(session, day=DAY, fetcher=fetcher, targets=[target()])
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            for day in AFTER[5:]:
+                session.merge(TradingDay(origin="qp", date=day, is_open=True, source="rule-late"))
+            session.commit()
+            late = rule_shadow.collect(session, as_of=AFTER[-1], fetcher=fetcher)
+            session.commit()
+            late_row = session.scalar(select(RuleShadowOutcome).where(RuleShadowOutcome.horizon_sessions == 3))
+        assert late.get("skipped") == "trading_calendar_missing", {
+            "window_basis": late.get("window_basis"),
+            "inserted": late.get("inserted"),
+            "exit_date": None if late_row is None else late_row.exit_date.isoformat(),
+            "fill_status": None if late_row is None else late_row.fill_status,
+        }
+        assert late["inserted"] == 0
+        assert late.get("window_basis") != "benchmark_bars"
+        assert late_row is None
+
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            session.commit()
+            missing = rule_shadow.collect(session, as_of=AFTER[-1], fetcher=fetcher)
+            session.commit()
+            written = list(session.scalars(select(RuleShadowOutcome)))
+        assert missing.get("skipped") == "trading_calendar_missing"
+        assert missing["inserted"] == 0
+        assert missing.get("window_basis") != "benchmark_bars"
+        assert written == []
+
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            for day in span:
+                session.merge(TradingDay(origin="qp", date=day, is_open=day.weekday() < 5, source="rule-coverage"))
+            session.commit()
+            full = rule_shadow.collect(session, as_of=AFTER[-1], fetcher=fetcher)
+            session.commit()
+            full_row = session.scalar(select(RuleShadowOutcome).where(RuleShadowOutcome.horizon_sessions == 3))
+        assert full["inserted"] > 0 and full.get("window_basis") == "calendar"
+        assert full_row is not None and full_row.fill_status == "filled"
+        assert full_row.exit_date == AFTER[2]
+
+        with Session(engine) as session:
+            session.execute(delete(RuleShadowOutcome))
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date == AFTER[1]))
+            session.commit()
+            holed = rule_shadow.collect(session, as_of=AFTER[-1], fetcher=fetcher)
+            session.commit()
+            shifted = session.scalar(select(RuleShadowOutcome).where(RuleShadowOutcome.horizon_sessions == 3))
+        assert holed.get("skipped") == "trading_calendar_incomplete", {
+            "window_basis": holed.get("window_basis"),
+            "inserted": holed.get("inserted"),
+            "exit_date": None if shifted is None else shifted.exit_date.isoformat(),
+            "fill_status": None if shifted is None else shifted.fill_status,
+            "unshifted": AFTER[2].isoformat(),
+            "shifted_exit": AFTER[3].isoformat(),
+        }
+        assert holed["inserted"] == 0
+        assert shifted is None
+
+        with Session(engine) as session:
+            session.merge(TradingDay(origin="qp", date=AFTER[1], is_open=False, source="rule-coverage"))
+            session.commit()
+            holiday = rule_shadow.collect(session, as_of=AFTER[-1], fetcher=fetcher)
+            session.commit()
+            holiday_row = session.scalar(select(RuleShadowOutcome).where(RuleShadowOutcome.horizon_sessions == 3))
+        assert holiday.get("skipped") != "trading_calendar_incomplete"
+        assert holiday_row is not None and holiday_row.fill_status == "filled"
+        assert holiday_row.exit_date == AFTER[3]
+    finally:
+        cleanup(engine)
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date.in_(span)))
+            for row in saved:
+                session.merge(TradingDay(**row))
+            session.commit()
+
+
+def test_collect_complete_calendar_before_next_open_is_not_missing(engine):
+    cleanup(engine)
+    span = _span([DAY, DAY + dt.timedelta(days=3)])
+    code_bars = cross_bars(3000.0) + flat_bars(AFTER, close=11.0, volume=1000.0)
+    bench_bars = flat_bars(BEFORE + [DAY, *AFTER], close=10.2)
+    fetcher = FakeFetcher({CODE: code_bars, BENCHMARK: bench_bars})
+    with Session(engine) as session:
+        saved = [
+            {"origin": row.origin, "date": row.date, "is_open": row.is_open, "source": row.source}
+            for row in session.scalars(select(TradingDay).where(TradingDay.origin == "qp"))
+        ]
+    try:
+        calendar(engine, [DAY])
+        with Session(engine) as session:
+            rule_shadow.generate(session, day=DAY, fetcher=fetcher, targets=[target()])
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            for item in span:
+                closed = item.weekday() >= 5 or item == DAY + dt.timedelta(days=1)
+                session.merge(TradingDay(origin="qp", date=item, is_open=not closed, source="rule-not-mature"))
+            session.commit()
+            out = rule_shadow.collect(session, as_of=DAY + dt.timedelta(days=1), fetcher=fetcher)
+            session.commit()
+            rows = list(session.scalars(select(RuleShadowOutcome)))
+        assert out.get("skipped") not in {"trading_calendar_missing", "trading_calendar_incomplete"}
+        assert out["inserted"] == 0
+        assert out.get("window_basis") != "benchmark_bars"
+        assert rows == []
+    finally:
+        cleanup(engine)
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date.in_(span)))
+            for row in saved:
+                session.merge(TradingDay(**row))
+            session.commit()
+
+
 def test_jobs_registered():
     assert JOBS["signals.rule_shadow"].schedule_hint.startswith("Mon-Fri 15:37 CST")
     assert JOBS["signals.rule_shadow_outcomes"].schedule_hint.startswith("Mon-Fri 16:17 CST")
