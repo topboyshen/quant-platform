@@ -122,6 +122,7 @@ sudo touch /etc/qp/notify.disabled      # 或文件级 kill switch
 - `notify.send` 在缺密钥时 fail-closed：job `failed`，行保持 pending，不发送、不标记。
 - 已确认发生在发出请求前的连接故障及 429 按现有 2 分钟节奏重试，默认最多 5 次。耗尽后可在 `ops.alert` 按 `notify:outbox:<id>` 查到告警、失败原因、尝试及发送任务 ID。
 - 请求发出前先持久化 `sending` 和尝试。丢失回执、5xx、缺少有效 message_id 或发送进程中断时，保留 `failed:delivery_unknown`，停止自动重发，供核对。中断的 `sending` 在下次发送任务中结案。回滚到旧代码前保留这类行和尝试记录，勿重置为 pending。
+- 运维页「通知投递状态」把 outbox 分为确认未送达/回执不明/已送达，展开行可查看原始 attempt；`receipt_unknown` 永不自动重发。接口为 `GET /api/ops/deliveries`，健康卡同时返回 `outbox.states`。
 - 关闭报告链后，`notify.outbox` 不应再出现 `report:` 或 `morning:` 新行。
 
 ## 9. Acceptance 的 verdict 与 run_quality
