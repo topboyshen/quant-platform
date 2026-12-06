@@ -18,9 +18,10 @@ from qp.jobs.builtin import enqueue
 from qp.jobs.registry import JobContext, job
 from qp.models.base import utcnow
 from qp.models.ops import Alert, HealthCheck, Inventory, LegacyUnit
-from qp.retired import RETIRED_CONTAINERS
+from qp.retired import RETIRED_CONTAINERS, RETIRED_UNITS, is_retired_unit
 
 INBOX = Path(os.getenv("QP_INBOX_FILE", "/var/lib/qp-inbox/legacy.json"))
+RETIRED_UNIT_ALERT_KEYS = frozenset(f"unit:{unit}" for unit in RETIRED_UNITS)
 STALE_MIN = 30
 CERT_WARN_HOURS = 48
 DISK_FREE_MIN_GB = 5.0
@@ -130,6 +131,8 @@ def evaluate(snap: dict, unit_rows: list[dict], age_min: float) -> list[tuple[st
     for r in unit_rows:
         if r["kind"] != "service" or r["category"] == "os" or r["load_state"] == "not-found":
             continue
+        if is_retired_unit(r["scope"], r["name"]):
+            continue
         if r["active_state"] == "failed" or (
             r["result"] not in (None, "success") and r["active_state"] != "activating"
         ):
@@ -210,6 +213,9 @@ def recovery_evidence(snap: dict, unit_rows: list[dict], age_min: float, open_ke
             if age_min <= STALE_MIN:
                 recovered.add(key)
         elif key.startswith("unit:"):
+            if key in RETIRED_UNIT_ALERT_KEYS:
+                recovered.add(key)  # retired: an old alert is obsolete, not a recovery claim
+                continue
             r = units.get(key)
             if (
                 r
@@ -344,6 +350,7 @@ def inventory(ctx: JobContext) -> dict:
                     for u in units
                     if u["kind"] == "service"
                     and u["category"] != "os"
+                    and not is_retired_unit(u["scope"], u["name"])
                     and (u["active_state"] == "failed" or u["result"] not in (None, "success"))
                 ),
             ),

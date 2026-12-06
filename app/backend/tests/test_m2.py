@@ -266,6 +266,50 @@ def test_inventory_absent_records_keep_old_alerts(engine, inbox):
     assert _alert_states(engine, keys) == {k: "firing" for k in keys}
 
 
+def test_inventory_retired_unit_does_not_fire_and_resolves_old_alert(engine, inbox):
+    """A retired unit is not a page, is not counted as failed, and its old alert is obsolete."""
+    from qp.jobs import run_job
+    from qp.models.ops import Alert, HealthCheck
+
+    key = "unit:system:research-trading-calendar-refresh.service"
+    data = snap()
+    data["systemd_system"]["units"].append(
+        {
+            "name": "research-trading-calendar-refresh.service",
+            "load": "loaded",
+            "active": "failed",
+            "sub": "failed",
+            "description": "calendar refresh",
+            "result": "exit-code",
+            "exit_status": "1",
+        }
+    )
+    inbox.write_text(json.dumps(data))
+    r = run_job(engine, "ops.inventory", trigger="test")
+    assert r.status == "succeeded", r.error
+    with Session(engine) as s:
+        assert not s.execute(select(Alert).where(Alert.key == key, Alert.state == "firing")).first()
+        check = (
+            s.execute(
+                select(HealthCheck)
+                .where(HealthCheck.check == "inv:legacy.units_failed")
+                .order_by(HealthCheck.id.desc())
+            )
+            .scalars()
+            .first()
+        )
+        assert check.value == 1  # only qd-redacted-log-root-health.service; retired unit excluded
+
+    _seed_alerts(engine, [key])
+    data["systemd_system"]["units"] = [
+        u for u in data["systemd_system"]["units"] if u["name"] != "research-trading-calendar-refresh.service"
+    ]
+    inbox.write_text(json.dumps(data))
+    r = run_job(engine, "ops.inventory", trigger="test")
+    assert r.status == "succeeded", r.error
+    assert _alert_states(engine, [key]) == {key: "resolved"}
+
+
 @pytest.fixture()
 def authed(engine, monkeypatch):
     from fastapi.testclient import TestClient
@@ -286,11 +330,25 @@ def authed(engine, monkeypatch):
 def test_m2_api(authed, engine, inbox):
     from qp.jobs import run_job
 
-    inbox.write_text(json.dumps(snap()))
+    data = snap()
+    data["systemd_system"]["units"].append(
+        {
+            "name": "research-trading-calendar-refresh.service",
+            "load": "loaded",
+            "active": "failed",
+            "sub": "failed",
+            "description": "calendar refresh",
+            "result": "exit-code",
+            "exit_status": "1",
+        }
+    )
+    inbox.write_text(json.dumps(data))
     run_job(engine, "ops.inventory")
     u = authed.get("/api/ops/units").json()
     assert all(x["category"] != "os" for x in u) and any(x["name"] == "stock-radar-swing-eod.timer" for x in u)
     assert any(x["category"] == "os" for x in authed.get("/api/ops/units?include_os=true").json())
+    retired = next(x for x in u if x["name"] == "research-trading-calendar-refresh.service")
+    assert retired["retired"] is True
     inv = authed.get("/api/ops/inventory").json()
     assert inv["certs"]["data"][0]["target"] == "443" and inv["pg"]["data"]["connections"] >= 1
     by_container = {c["name"]: c for c in inv["containers"]["data"]}
@@ -303,6 +361,7 @@ def test_m2_api(authed, engine, inbox):
     att = {u["name"]: u for u in svc["attention"]}
     assert att["qd-redacted-log-root-health.service"]["active_state"] == "failed"
     assert "apt-daily.service" not in att  # os units are excluded from the page
+    assert "research-trading-calendar-refresh.service" not in att  # retired units are excluded too
     by_name = {c["name"]: c for c in svc["containers"]["data"]}
     assert by_name["radar-grafana"]["retired"] is True
     assert by_name["radar-legacy-check"]["retired"] is False
