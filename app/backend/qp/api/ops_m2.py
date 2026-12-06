@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections import Counter
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,7 +24,7 @@ from qp.models.base import utcnow
 from qp.models.core import AuditEvent, ServiceToken
 from qp.models.market import HealthResult, IndexClose, QlibStatus, TradingDay
 from qp.models.ops import Alert, Inventory, LegacyUnit
-from qp.retired import RETIRED_CONTAINERS
+from qp.retired import RETIRED_CONTAINERS, is_retired_unit
 
 router = APIRouter(prefix="/api")
 
@@ -81,7 +82,10 @@ def units(
         "category",
         "updated_at",
     )
-    return [{c: getattr(u, c) for c in cols} for u in db.execute(q).scalars()]
+    return [
+        {**{c: getattr(u, c) for c in cols}, "retired": is_retired_unit(u.scope, u.name)}
+        for u in db.execute(q).scalars()
+    ]
 
 
 @router.get("/ops/inventory", dependencies=[Depends(require_scope("ops:read"))])
@@ -116,22 +120,18 @@ def alerts(
 
 @router.get("/dash/services", dependencies=[Depends(require_scope("ops:read"))])
 def dash_services(p: Principal = Depends(require_auth), db: Session = Depends(get_db)) -> dict[str, Any]:
-    by_cat = db.execute(
-        select(LegacyUnit.category, LegacyUnit.kind, LegacyUnit.active_state, func.count())
-        .where(LegacyUnit.present.is_(True))
-        .group_by(LegacyUnit.category, LegacyUnit.kind, LegacyUnit.active_state)
-    ).all()
-    attention = db.execute(
-        select(LegacyUnit)
-        .where(
-            LegacyUnit.present.is_(True),
-            LegacyUnit.category != "os",
-            LegacyUnit.active_state.in_(("failed", "activating")),
-        )
-        .order_by(LegacyUnit.active_state, LegacyUnit.category, LegacyUnit.name)
-    ).scalars()
+    rows = [
+        u
+        for u in db.execute(select(LegacyUnit).where(LegacyUnit.present.is_(True))).scalars()
+        if not is_retired_unit(u.scope, u.name)
+    ]
+    by_cat = Counter((u.category, u.kind, u.active_state) for u in rows)
+    attention = sorted(
+        (u for u in rows if u.category != "os" and u.active_state in ("failed", "activating")),
+        key=lambda u: (u.active_state, u.category, u.name),
+    )
     return {
-        "unit_states": [{"category": c, "kind": k, "active_state": a, "n": n} for c, k, a, n in by_cat],
+        "unit_states": [{"category": c, "kind": k, "active_state": a, "n": n} for (c, k, a), n in by_cat.items()],
         "attention": [
             {
                 "name": u.name,
