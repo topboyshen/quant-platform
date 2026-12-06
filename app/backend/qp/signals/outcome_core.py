@@ -428,6 +428,19 @@ def _decision_day_close(code_bars: Sequence[DailyBar], decision_date: dt.date) -
     return selected
 
 
+def decision_close_matches_reference(
+    code_bars: Sequence[DailyBar], decision_date: dt.date, reference_close: float | None
+) -> bool:
+    """Require positive, matching same-day quotes before clearing a known conflict."""
+    if reference_close is None:
+        return False
+    selected = _decision_day_close(code_bars, decision_date)
+    if selected is None:
+        return False
+    reference = _quantize_reference_close(reference_close)
+    return reference is not None and reference > 0 and reference == _quantize_reference_close(selected.close)
+
+
 def _price_basis_conflict(
     decision: Mapping[str, Any],
     code_bars: Sequence[DailyBar],
