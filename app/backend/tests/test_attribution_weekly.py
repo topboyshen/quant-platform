@@ -38,6 +38,11 @@ def test_weekly_attribution_enqueues_once_and_renders(engine, monkeypatch):
         payload = json.loads(row.body)
         assert payload["report_type"] == "attribution_weekly"
         assert payload["text"].startswith("信号链绩效归因（20 日）")
+        assert {"freshness", "overall", "baseline", "counterfactual", "executable", "eligible"} <= set(payload)
+        assert "总体（全样本" in payload["text"]
+        assert "研究基线（未触发/数据失败，不可执行）" in payload["text"]
+        assert "可执行（撮合未确认）" in payload["text"]
+        assert "确认成交：未产出" in payload["text"]
         assert row.recipient == "shadow:signals-attribution"
         text = render_outbox(row)
         assert "信号链绩效归因" in text
@@ -103,6 +108,44 @@ def test_attribution_text_renders_groups():
     }
     text = _attribution_text(data)
     assert "板块：宽基 n=3 胜率+50.00% 超额+2.00%" in text
+
+
+def test_attribution_text_separates_baseline_executable_and_flags_stale():
+    data = {
+        "horizon": 20,
+        "as_of": "2026-12-06",
+        "threshold": 30,
+        "sample": {"matured_filled": 3700, "eligible_matured": 1},
+        "freshness": {
+            "status": "stale",
+            "stale_days": 31,
+            "stale_after_days": 14,
+            "data_through": "2026-11-05",
+            "latest_entry_date": "2026-11-05",
+            "latest_matured_exit_date": "2026-11-13",
+            "latest_decision_date": "2026-12-04",
+            "decisions_after_last_outcome": 120,
+        },
+        "overall": {"n": 3700, "win_rate": 0.44, "avg_net_return": -0.015, "avg_excess_return": -0.003},
+        "baseline": {"n": 3675, "win_rate": 0.44, "avg_net_return": -0.015, "avg_excess_return": -0.003},
+        "counterfactual": {"n": 0, "win_rate": None, "avg_net_return": None, "avg_excess_return": None},
+        "executable": {"n": 5, "win_rate": 0.2, "avg_net_return": -0.03, "avg_excess_return": -0.023},
+        "eligible": {"n": 5, "win_rate": 0.0, "avg_net_return": -0.052, "avg_excess_return": -0.031},
+        "unclassified": {"n": 20, "win_rate": None, "avg_net_return": None, "avg_excess_return": None},
+        "confirmed": {"n": 0, "status": "unvalidated"},
+        "warnings": [],
+        "group_by": [],
+        "dimension_labels": {},
+        "groups": {},
+    }
+    text = _attribution_text(data)
+    assert "数据新鲜度：截至 2026-11-05（31 天前，滞后，阈值 14 天）；其后新增决策 120 条" in text
+    assert "总体（全样本，含基线/反事实/可执行，不可执行）：n=3700" in text
+    assert "研究基线（未触发/数据失败，不可执行）：n=3675" in text
+    assert "反事实（风控拦截，不可执行）：n=0" in text
+    assert "可执行（撮合未确认）：n=5" in text
+    assert "未归类（状态不完整）：n=20" in text
+    assert "确认成交：未产出" in text
 
 
 def test_attribution_text_reports_week_over_week_changes():

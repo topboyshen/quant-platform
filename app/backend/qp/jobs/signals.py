@@ -406,22 +406,53 @@ def _attribution_changes(data: dict, previous: dict) -> list[dict]:
 
 
 def _attribution_text(data: dict, previous: dict | None = None) -> str:
+    from qp.signals import attribution
+
     pct = _attribution_pct
     sample = data["sample"]
     overall = data["overall"]
     eligible = data["eligible"]
-    lines = [
-        f"信号链绩效归因（{data['horizon']} 日） 截至 {data['as_of']}",
-        f"样本：成熟且成交 {sample['matured_filled']} 条，合格 {sample['eligible_matured']} 条"
-        f"（阈值 {data['threshold']}）",
-        f"总体：n={overall['n']}，胜率 {pct(overall['win_rate'])}，平均净收益 {pct(overall['avg_net_return'])}，"
-        f"平均超额 {pct(overall['avg_excess_return'])}",
-        f"合格：n={eligible['n']}，胜率 {pct(eligible['win_rate'])}，平均净收益 {pct(eligible['avg_net_return'])}，"
-        f"平均超额 {pct(eligible['avg_excess_return'])}",
-    ]
+    baseline = data.get("baseline")
+    counterfactual = data.get("counterfactual")
+    executable = data.get("executable")
+    unclassified = data.get("unclassified")
+    confirmed = data.get("confirmed")
+
+    def _block(label: str, block: dict) -> str:
+        return (
+            f"{label}：n={block['n']}，胜率 {pct(block['win_rate'])}，"
+            f"平均净收益 {pct(block['avg_net_return'])}，平均超额 {pct(block['avg_excess_return'])}"
+        )
+
+    lines = [f"信号链绩效归因（{data['horizon']} 日） 截至 {data['as_of']}"]
+    if data.get("freshness"):
+        lines.append(f"数据新鲜度：{attribution.freshness_text(data['freshness'])}")
+    lines.extend(
+        [
+            f"样本：成熟且成交 {sample['matured_filled']} 条，合格 {sample['eligible_matured']} 条"
+            f"（阈值 {data['threshold']}）",
+            _block("总体（全样本，含基线/反事实/可执行，不可执行）", overall),
+        ]
+    )
+    if baseline is not None:
+        lines.append(_block("研究基线（未触发/数据失败，不可执行）", baseline))
+    if counterfactual is not None:
+        lines.append(_block("反事实（风控拦截，不可执行）", counterfactual))
+    if executable is not None:
+        lines.append(
+            f"可执行（撮合未确认）：n={executable['n']}，胜率 {pct(executable['win_rate'])}，"
+            f"平均记录收益 {pct(executable['avg_net_return'])}，"
+            f"平均超额 {pct(executable['avg_excess_return'])}"
+        )
+    lines.append(_block("合格（当前资格）", eligible))
+    if unclassified is not None and unclassified["n"]:
+        lines.append(_block("未归类（状态不完整）", unclassified))
+    if confirmed is not None:
+        lines.append("确认成交：未产出（撮合校验未完成，不能用获准记录代替）")
     if previous is not None:
         old_overall = previous.get("overall") or {}
         old_eligible = previous.get("eligible") or {}
+        old_executable = previous.get("executable")
         lines.append(
             f"总体环比（截至 {previous.get('as_of')}）：胜率 "
             f"{pct(old_overall.get('win_rate'))} → {pct(overall.get('win_rate'))}"
@@ -435,6 +466,13 @@ def _attribution_text(data: dict, previous: dict | None = None) -> str:
             f"{pct(old_eligible.get('avg_excess_return'))} → {pct(eligible.get('avg_excess_return'))}"
             f"（{_attribution_pp(eligible.get('avg_excess_return'), old_eligible.get('avg_excess_return'))}）"
         )
+        if executable is not None and old_executable is not None:
+            lines.append(
+                f"可执行环比：胜率 {pct(old_executable.get('win_rate'))} → {pct(executable.get('win_rate'))}"
+                f"（{_attribution_pp(executable.get('win_rate'), old_executable.get('win_rate'))}）；平均超额 "
+                f"{pct(old_executable.get('avg_excess_return'))} → {pct(executable.get('avg_excess_return'))}"
+                f"（{_attribution_pp(executable.get('avg_excess_return'), old_executable.get('avg_excess_return'))}）"
+            )
         changes = _attribution_changes(data, previous)
         if changes:
             lines.append(
@@ -500,13 +538,24 @@ def attribution_weekly_job(ctx: JobContext) -> dict:
             "horizon": 20,
             "sample": data["sample"],
             "threshold": data["threshold"],
+            "freshness": data["freshness"],
             "overall": data["overall"],
+            "baseline": data["baseline"],
+            "counterfactual": data["counterfactual"],
+            "executable": data["executable"],
+            "triggered": data["triggered"],
             "eligible": data["eligible"],
+            "unclassified": data["unclassified"],
+            "confirmed": data["confirmed"],
             "previous_as_of": previous["as_of"],
             "previous": {
                 "overall": previous["overall"],
+                "baseline": previous["baseline"],
+                "counterfactual": previous["counterfactual"],
+                "executable": previous["executable"],
                 "eligible": previous["eligible"],
                 "sample": previous["sample"],
+                "freshness": previous["freshness"],
             },
             "changes": changes,
             "warnings": data["warnings"],
@@ -530,4 +579,5 @@ def attribution_weekly_job(ctx: JobContext) -> dict:
         "enqueued": inserted,
         "mode": mode,
         "sample": data["sample"],
+        "freshness": data["freshness"],
     }
