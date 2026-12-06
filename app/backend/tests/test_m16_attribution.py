@@ -19,6 +19,9 @@ CST = dt.timezone(dt.timedelta(hours=8))
 def _row(
     *,
     code: str = "510300",
+    trade_date: dt.date = DAY,
+    entry_date: dt.date | None = None,
+    exit_date: dt.date | None = None,
     verdict: str = "eligible",
     reason_code: str = "eligible",
     sector: str = "宽基",
@@ -36,7 +39,9 @@ def _row(
 ) -> dict:
     return {
         "code": code,
-        "trade_date": DAY,
+        "trade_date": trade_date,
+        "entry_date": entry_date,
+        "exit_date": exit_date,
         "verdict": verdict,
         "reason_code": reason_code,
         "sector": sector,
@@ -211,6 +216,87 @@ def test_sample_status_uses_eligible_count():
     assert sufficient["overall"]["sample_status"] == "sufficient"
     assert insufficient["overall"]["sample_status"] == "insufficient"
     assert baseline["overall"]["sample_status"] == "baseline_only"
+
+
+def test_return_roles_are_split_into_separate_blocks():
+    rows = [
+        _row(code="510300", net_return=0.01),
+        _row(
+            code="510500",
+            verdict="excluded",
+            reason_code="no_trigger",
+            signal_state="not_triggered",
+            net_return=-0.02,
+        ),
+        _row(
+            code="159915",
+            verdict="excluded",
+            reason_code="risk_blocked",
+            signal_state="triggered",
+            risk_state="blocked",
+            net_return=-0.03,
+        ),
+        _row(
+            code="512000",
+            verdict="excluded",
+            reason_code="other",
+            signal_state="triggered",
+            risk_state="allowed",
+            net_return=0.0,
+        ),
+    ]
+    data = attribution.build_report(rows, horizon=20, as_of=DAY)
+    assert data["overall"]["n"] == 4
+    assert data["baseline"]["n"] == 1
+    assert data["counterfactual"]["n"] == 1
+    assert data["executable"]["n"] == 1
+    assert data["unclassified"]["n"] == 1
+    assert data["sample"]["baseline_matured"] == 1
+    assert data["sample"]["counterfactual_matured"] == 1
+    assert data["sample"]["executable_matured"] == 1
+    assert data["sample"]["unclassified_matured"] == 1
+
+
+def test_stale_outcome_data_is_warned():
+    as_of = DAY + dt.timedelta(days=40)
+    rows = [
+        _row(
+            trade_date=DAY,
+            entry_date=DAY + dt.timedelta(days=1),
+            exit_date=DAY + dt.timedelta(days=20),
+        ),
+        _row(
+            trade_date=as_of - dt.timedelta(days=1),
+            result_state=None,
+            net_return=None,
+            excess_return=None,
+            benchmark_return=None,
+        ),
+    ]
+    data = attribution.build_report(rows, horizon=20, group_by=["eligibility"], as_of=as_of)
+    assert data["freshness"]["status"] == "stale"
+    assert data["freshness"]["data_through"] == (DAY + dt.timedelta(days=20)).isoformat()
+    assert data["freshness"]["stale_days"] == 20
+    assert data["freshness"]["latest_decision_date"] == (as_of - dt.timedelta(days=1)).isoformat()
+    assert data["freshness"]["latest_entry_date"] == (DAY + dt.timedelta(days=1)).isoformat()
+    assert data["freshness"]["decisions_after_last_outcome"] == 1
+    assert "outcome_stale" in {warning["code"] for warning in data["warnings"]}
+
+
+def test_fresh_outcome_data_has_no_stale_warning():
+    as_of = DAY + dt.timedelta(days=5)
+    rows = [
+        _row(
+            trade_date=DAY,
+            entry_date=DAY + dt.timedelta(days=1),
+            exit_date=DAY + dt.timedelta(days=4),
+        )
+    ]
+    data = attribution.build_report(rows, horizon=20, group_by=["eligibility"], as_of=as_of)
+    assert data["freshness"]["status"] == "fresh"
+    assert data["freshness"]["data_through"] == (DAY + dt.timedelta(days=4)).isoformat()
+    assert data["freshness"]["stale_days"] == 1
+    assert "outcome_stale" not in {warning["code"] for warning in data["warnings"]}
 
 
 def test_unknown_signal_type_is_reported_not_inferred():

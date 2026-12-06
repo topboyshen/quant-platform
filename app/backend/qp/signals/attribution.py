@@ -15,14 +15,20 @@ from __future__ import annotations
 import datetime as dt
 import statistics
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from qp.signals.chain import ELIGIBILITY_POLICY, HORIZONS, SAMPLE_THRESHOLD
-from qp.signals.return_roles import EXECUTABLE, role_for_chain_row
+from qp.signals.return_roles import (
+    COUNTERFACTUAL_UNGATED,
+    EXECUTABLE,
+    RESEARCH_COUNTERFACTUAL,
+    UNKNOWN,
+    role_for_chain_row,
+)
 
 CST = dt.timezone(dt.timedelta(hours=8))
 DIMENSIONS = ("eligibility", "sector", "signal_type", "origin", "signal_state", "risk_state")
@@ -41,6 +47,11 @@ STATUS_LABELS = {
     "baseline_only": "仅基线",
     "empty": "无样本",
 }
+# Calendar days after which the newest recorded outcome is considered stale.
+# The weekly report is read on Mondays; 14 days means two full weeks without a
+# new result, long enough that a healthy collector with sparse signals should
+# still have produced one for at least one horizon.
+OUTCOME_STALE_DAYS = 14
 
 
 def _now() -> dt.datetime:
@@ -176,6 +187,7 @@ def _fetch_rows(session: Session, *, horizon: int, start: dt.date | None, end: d
                     WHEN td.decision_state IS NOT NULL THEN 'legacy_target_decision'
                     ELSE 'unknown' END AS risk_state_source,
                o.horizon_sessions, o.result_state, o.execution_state,
+               o.entry_date, o.exit_date,
                o.net_return, o.excess_return, o.benchmark_return,
                o.expected_maturity_date, o.evaluation_as_of,
                COALESCE(um.sector, td.sector, 'unknown') AS sector,
@@ -228,9 +240,91 @@ def _trend_types(
     return result
 
 
+def _as_date(value: Any) -> dt.date | None:
+    if value is None:
+        return None
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    try:
+        return dt.date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return None
+
+
+def _freshness(rows: Sequence[dict[str, Any]], matured: Sequence[dict[str, Any]], *, as_of: dt.date) -> dict[str, Any]:
+    """Describe how old the newest recorded outcome is.
+
+    ``rows`` includes decisions without an outcome (left join), so the gap
+    between the newest decision and the newest result stays visible. A result
+    is any row carrying an outcome field, matured or not: a stalled collector
+    must be reported even before the next horizon matures.
+    """
+    decisions = [day for row in rows if (day := _as_date(row.get("trade_date"))) is not None]
+    with_outcome = [row for row in rows if row.get("result_state") is not None or row.get("entry_date") is not None]
+    outcome_decisions = [day for row in with_outcome if (day := _as_date(row.get("trade_date"))) is not None]
+    entries = [day for row in with_outcome if (day := _as_date(row.get("entry_date"))) is not None]
+    exits = [day for row in with_outcome if (day := _as_date(row.get("exit_date"))) is not None]
+    evaluations = [day for row in with_outcome if (day := _as_date(row.get("evaluation_as_of"))) is not None]
+    matured_exits = [day for row in matured if (day := _as_date(row.get("exit_date"))) is not None]
+    latest_decision = max(decisions) if decisions else None
+    latest_outcome_decision = max(outcome_decisions) if outcome_decisions else None
+    latest_entry = max(entries) if entries else None
+    latest_exit = max(exits) if exits else None
+    latest_evaluation = max(evaluations) if evaluations else None
+    latest_matured_exit = max(matured_exits) if matured_exits else None
+    # entry_date is tied to the decision date (about horizon sessions before the
+    # result exists), so it is not a cutoff. Use the latest matured exit, or the
+    # latest exit/evaluation date when nothing has matured, to describe how
+    # current the data is.
+    data_through = latest_matured_exit or latest_exit or latest_evaluation
+    stale_days = (as_of - data_through).days if data_through is not None else None
+    if not with_outcome:
+        status = "empty"
+    elif data_through is None:
+        status = "unknown"
+    elif stale_days is not None and stale_days > OUTCOME_STALE_DAYS:
+        status = "stale"
+    else:
+        status = "fresh"
+    return {
+        "status": status,
+        "stale_days": stale_days,
+        "stale_after_days": OUTCOME_STALE_DAYS,
+        "data_through": data_through.isoformat() if data_through else None,
+        "latest_decision_date": latest_decision.isoformat() if latest_decision else None,
+        "latest_outcome_decision_date": (latest_outcome_decision.isoformat() if latest_outcome_decision else None),
+        "latest_entry_date": latest_entry.isoformat() if latest_entry else None,
+        "latest_exit_date": latest_exit.isoformat() if latest_exit else None,
+        "latest_evaluation_date": latest_evaluation.isoformat() if latest_evaluation else None,
+        "latest_matured_exit_date": latest_matured_exit.isoformat() if latest_matured_exit else None,
+        "decisions_after_last_outcome": (
+            sum(1 for day in decisions if latest_outcome_decision is not None and day > latest_outcome_decision)
+            if latest_outcome_decision is not None
+            else 0
+        ),
+    }
+
+
 def _warnings(report: dict[str, Any]) -> list[dict[str, str]]:
     sample = report["sample"]
     warnings: list[dict[str, str]] = []
+    freshness = report.get("freshness") or {}
+    if freshness.get("status") == "stale":
+        anchor = freshness.get("data_through") or "未知日期"
+        warnings.append(
+            {
+                "code": "outcome_stale",
+                "message": (
+                    f"数据截至 {anchor}，距报告日 {freshness.get('stale_days')} 天"
+                    f"（阈值 {freshness.get('stale_after_days')} 天）；其后新增决策 "
+                    f"{freshness.get('decisions_after_last_outcome', 0)} 条。"
+                    "请先确认结果采集是否仍在运行（记录链模式下只采集 allowed 决策），"
+                    "不要把旧样本当成最新结论。"
+                ),
+            }
+        )
     if sample["matured_filled"] == 0:
         warnings.append({"code": "no_matured_outcomes", "message": "没有成熟且成交的结果，暂不能做绩效归因。"})
     if sample["eligible_matured"] < SAMPLE_THRESHOLD:
@@ -298,7 +392,10 @@ def build_report(
     for row in matured:
         row["return_role"] = role_for_chain_row(row)
     eligible = [row for row in matured if row.get("verdict") == "eligible"]
+    baseline_rows = [row for row in matured if row.get("return_role") == RESEARCH_COUNTERFACTUAL]
+    counterfactual_rows = [row for row in matured if row.get("return_role") == COUNTERFACTUAL_UNGATED]
     executable_rows = [row for row in matured if row.get("return_role") == EXECUTABLE]
+    unclassified_rows = [row for row in matured if row.get("return_role") == UNKNOWN]
     triggered = [row for row in matured if row.get("signal_state") == "triggered"]
     signal_type_known = sum(1 for row in matured if row.get("signal_types") != ["unknown"])
     native_matured = sum(1 for row in matured if row.get("origin") == "native")
@@ -314,23 +411,31 @@ def build_report(
         group_rows, overlap = _group_rows(matured, dimension)
         groups[dimension] = group_rows
         overlap_flags[dimension] = overlap
+    report_as_of = as_of or _now().date()
     report: dict[str, Any] = {
-        "as_of": (as_of or _now().date()).isoformat(),
+        "as_of": report_as_of.isoformat(),
         "horizon": horizon,
         "threshold": SAMPLE_THRESHOLD,
+        "freshness": _freshness(enriched, matured, as_of=report_as_of),
         "group_by": list(dimensions),
         "dimension_labels": {dimension: DIMENSION_LABELS[dimension] for dimension in dimensions},
         "definitions": {
             "overall": "所有成熟且成交的结果，含未触发基线和未过闸样本，不是可执行收益",
+            "baseline": "未触发或数据失败的成熟结果，仅作研究基线，不是策略收益",
+            "counterfactual": "被风控拦截的成熟结果，仅作反事实参考，不是可执行收益",
             "executable": "获准交易的记录收益；撮合校验未完成，不是确认成交",
             "confirmed": "确认成交收益。本批不产出该数字，不能用获准记录代替",
+            "unclassified": "角色无法判定的成熟结果，不计入基线/反事实/可执行",
             "eligible": "当前资格判定为 eligible 的成熟结果",
             "triggered": "当前信号状态为 triggered 的成熟结果",
             "sample_status": "eligible_n 达到阈值才为 sufficient",
         },
         "fill_validation": "incomplete",
         "overall": _stats(matured),
+        "baseline": _stats(baseline_rows),
+        "counterfactual": _stats(counterfactual_rows),
         "executable": {**_stats(executable_rows), "fill_validation": "incomplete", "confirmed_fill": False},
+        "unclassified": _stats(unclassified_rows),
         "confirmed": {
             "n": 0,
             "avg_net_return": None,
@@ -346,6 +451,10 @@ def build_report(
             "triggered": sum(1 for row in enriched if row.get("signal_state") == "triggered"),
             "matured_filled": len(matured),
             "eligible_matured": len(eligible),
+            "baseline_matured": len(baseline_rows),
+            "counterfactual_matured": len(counterfactual_rows),
+            "executable_matured": len(executable_rows),
+            "unclassified_matured": len(unclassified_rows),
             "native_matured": native_matured,
             "legacy_matured": len(matured) - native_matured,
             "signal_type_known": signal_type_known,
@@ -389,6 +498,30 @@ def report(
     return result
 
 
+FRESHNESS_LABELS = {
+    "empty": "无结果",
+    "stale": "滞后",
+    "fresh": "新鲜",
+    "unknown": "未知",
+}
+
+
+def freshness_text(freshness: Mapping[str, Any]) -> str:
+    """One-line operator summary of the outcome data cutoff."""
+    status = str(freshness.get("status") or "unknown")
+    label = FRESHNESS_LABELS.get(status, status)
+    if status == "empty":
+        return "尚无可用的结果记录"
+    anchor = freshness.get("data_through") or "未知日期"
+    stale = freshness.get("stale_days")
+    age = f"{stale} 天前" if stale is not None else "年龄未知"
+    after = freshness.get("decisions_after_last_outcome")
+    tail = f"；其后新增决策 {after} 条" if after else ""
+    threshold = freshness.get("stale_after_days")
+    limit = f"，阈值 {threshold} 天" if status == "stale" and threshold is not None else ""
+    return f"截至 {anchor}（{age}，{label}{limit}）{tail}"
+
+
 def _pct(value: Any) -> str:
     return "—" if value is None else f"{float(value) * 100:.2f}%"
 
@@ -399,6 +532,7 @@ def markdown(data: dict[str, Any]) -> str:
         f"# 信号链绩效归因（{data['horizon']} 日）",
         "",
         f"- 截至：{data['as_of']}；范围：{data.get('start') or '全部'} → {data.get('end') or '全部'}",
+        f"- 数据新鲜度：{freshness_text(data.get('freshness') or {})}",
         f"- 成熟且成交：{data['sample']['matured_filled']}；合格：{data['sample']['eligible_matured']}"
         f"；阈值：{data['threshold']}",
         f"- 总体（含研究/未过闸，不是可执行收益）：胜率 {_pct(data['overall']['win_rate'])}，"
