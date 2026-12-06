@@ -235,6 +235,139 @@ def test_acceptance_strategy_reports_shadow(engine):
         cleanup(engine)
 
 
+def _span(days: list[dt.date]) -> list[dt.date]:
+    cursor = min(days)
+    end = max(days)
+    out: list[dt.date] = []
+    while cursor <= end:
+        out.append(cursor)
+        cursor += dt.timedelta(days=1)
+    return out
+
+
+def test_collect_does_not_write_a_shifted_sample_without_calendar_coverage(engine):
+    """Shadow collection must not treat a missing calendar as a benchmark window."""
+    cleanup(engine)
+    span = _span([DAY, *SESSIONS])
+    with Session(engine) as session:
+        saved = [
+            {"origin": row.origin, "date": row.date, "is_open": row.is_open, "source": row.source}
+            for row in session.scalars(select(TradingDay).where(TradingDay.origin == "qp"))
+        ]
+    try:
+        seed(engine)
+        with Session(engine) as session:
+            shadow.record(session, decision_date=DAY)
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            for day in SESSIONS[5:]:
+                session.merge(TradingDay(origin="qp", date=day, is_open=True, source="shadow-late"))
+            session.commit()
+            late = shadow.collect(session, as_of=SESSIONS[-1], fetcher=FakeFetcher())
+            session.commit()
+            late_row = session.scalar(select(ShadowOutcome).where(ShadowOutcome.horizon_sessions == 3))
+        assert late.get("skipped") == "trading_calendar_missing", {
+            "window_basis": late.get("window_basis"),
+            "inserted": late.get("inserted"),
+            "exit_date": None if late_row is None else late_row.exit_date.isoformat(),
+            "fill_status": None if late_row is None else late_row.fill_status,
+        }
+        assert late["inserted"] == 0
+        assert late.get("window_basis") != "benchmark_bars"
+        assert late_row is None
+
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            session.commit()
+            missing = shadow.collect(session, as_of=SESSIONS[-1], fetcher=FakeFetcher())
+            session.commit()
+            written = list(session.scalars(select(ShadowOutcome)))
+        assert missing.get("skipped") == "trading_calendar_missing"
+        assert missing["inserted"] == 0
+        assert missing.get("window_basis") != "benchmark_bars"
+        assert written == []
+
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            for day in span:
+                session.merge(TradingDay(origin="qp", date=day, is_open=day.weekday() < 5, source="shadow-coverage"))
+            session.commit()
+            full = shadow.collect(session, as_of=SESSIONS[-1], fetcher=FakeFetcher())
+            session.commit()
+            full_row = session.scalar(select(ShadowOutcome).where(ShadowOutcome.horizon_sessions == 3))
+        assert full["inserted"] > 0 and full.get("window_basis") == "calendar"
+        assert full_row is not None and full_row.fill_status == "filled"
+        assert full_row.exit_date == SESSIONS[2]
+
+        with Session(engine) as session:
+            session.execute(delete(ShadowOutcome))
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date == SESSIONS[1]))
+            session.commit()
+            holed = shadow.collect(session, as_of=SESSIONS[-1], fetcher=FakeFetcher())
+            session.commit()
+            shifted = session.scalar(select(ShadowOutcome).where(ShadowOutcome.horizon_sessions == 3))
+        assert holed.get("skipped") == "trading_calendar_incomplete", {
+            "window_basis": holed.get("window_basis"),
+            "inserted": holed.get("inserted"),
+            "exit_date": None if shifted is None else shifted.exit_date.isoformat(),
+            "fill_status": None if shifted is None else shifted.fill_status,
+            "unshifted": SESSIONS[2].isoformat(),
+            "shifted_exit": SESSIONS[3].isoformat(),
+        }
+        assert holed["inserted"] == 0
+        assert shifted is None
+
+        with Session(engine) as session:
+            session.merge(TradingDay(origin="qp", date=SESSIONS[1], is_open=False, source="shadow-coverage"))
+            session.commit()
+            holiday = shadow.collect(session, as_of=SESSIONS[-1], fetcher=FakeFetcher())
+            session.commit()
+            holiday_row = session.scalar(select(ShadowOutcome).where(ShadowOutcome.horizon_sessions == 3))
+        assert holiday.get("skipped") != "trading_calendar_incomplete"
+        assert holiday_row is not None and holiday_row.fill_status == "filled"
+        assert holiday_row.exit_date == SESSIONS[3]
+    finally:
+        cleanup(engine)
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date.in_(span)))
+            for row in saved:
+                session.merge(TradingDay(**row))
+            session.commit()
+
+
+def test_collect_complete_calendar_before_next_open_is_not_missing(engine):
+    cleanup(engine)
+    span = _span([DAY, DAY + dt.timedelta(days=3)])
+    with Session(engine) as session:
+        saved = [
+            {"origin": row.origin, "date": row.date, "is_open": row.is_open, "source": row.source}
+            for row in session.scalars(select(TradingDay).where(TradingDay.origin == "qp"))
+        ]
+    try:
+        seed(engine)
+        with Session(engine) as session:
+            shadow.record(session, decision_date=DAY)
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            for item in span:
+                session.merge(
+                    TradingDay(origin="qp", date=item, is_open=item.weekday() < 5, source="shadow-not-mature")
+                )
+            session.commit()
+            out = shadow.collect(session, as_of=DAY, fetcher=FakeFetcher())
+            session.commit()
+            rows = list(session.scalars(select(ShadowOutcome)))
+        assert out.get("skipped") not in {"trading_calendar_missing", "trading_calendar_incomplete"}
+        assert out["inserted"] == 0
+        assert out.get("window_basis") != "benchmark_bars"
+        assert rows == []
+    finally:
+        cleanup(engine)
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date.in_(span)))
+            for row in saved:
+                session.merge(TradingDay(**row))
+            session.commit()
+
+
 def test_shadow_jobs_registered():
     assert JOBS["signals.shadow_record"].schedule_hint.startswith("Mon-Fri 15:36 CST")
     assert JOBS["signals.shadow_outcomes"].schedule_hint.startswith("Mon-Fri 16:15 CST")

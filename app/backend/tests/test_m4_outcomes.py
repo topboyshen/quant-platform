@@ -372,13 +372,15 @@ def cleanup_calendar(engine, days: list[dt.date]) -> None:
 
 def test_evaluate_pending_persists_and_is_idempotent(engine):
     decision_id = seed_decision(engine)
+    days = [DAY, *SESSIONS]
+    seed_calendar(engine, days)
     fetcher = FakeFetcher({BENCHMARK: benchmark_bars(), CODE: code_bars()})
     try:
         with Session(engine) as session:
             first = evaluate_pending(session, as_of=SESSIONS[2], fetcher=fetcher, decision_date=DAY)
             session.commit()
         assert (first["checked"], first["inserted"], first["not_mature"], first["failed"]) == (1, 2, 0, 0)
-        assert first["window_basis"] == "benchmark_bars"  # no calendar seeded: legacy parity path
+        assert first["window_basis"] == "calendar"
         assert first["data_gaps"] == [] and first["data_gap_count"] == 0
         with Session(engine) as session:
             second = evaluate_pending(session, as_of=SESSIONS[2], fetcher=fetcher, decision_date=DAY)
@@ -398,17 +400,28 @@ def test_evaluate_pending_persists_and_is_idempotent(engine):
             )
             assert [row.horizon_sessions for row in rows] == [1, 3, 5, 10, 20]
             assert all(row.fill_status == "filled" for row in rows)
-            assert rows[0].entry_date == SESSIONS[0]
+            assert [(row.entry_date, row.exit_date) for row in rows] == [
+                (SESSIONS[0], SESSIONS[0]),
+                (SESSIONS[0], SESSIONS[2]),
+                (SESSIONS[0], SESSIONS[4]),
+                (SESSIONS[0], SESSIONS[9]),
+                (SESSIONS[0], SESSIONS[19]),
+            ]
+            assert rows[1].exit_date != SESSIONS[3]
+            assert all(row.details["window_basis"] == "calendar" for row in rows)
             assert float(rows[0].net_return) == pytest.approx(0.0183693048, abs=1e-8)
             assert rows[0].details["shares"] == 9900
             assert rows[0].fill_reason == "next_session_open"
     finally:
         cleanup(engine)
+        cleanup_calendar(engine, days)
 
 
 def test_data_failed_decision_still_records_unfilled_horizons(engine):
     """Legacy C6 row counts include data_failed decisions as unfilled rows."""
     decision_id = seed_decision(engine, code="512890", state="data_failed", reference=None)
+    days = [DAY, *SESSIONS]
+    seed_calendar(engine, days)
     # Entry bar exists but neither a reference close nor a pre-decision bar does.
     fetcher = FakeFetcher({BENCHMARK: benchmark_bars(), "512890": [code_bars()[1]]})
     try:
@@ -428,10 +441,13 @@ def test_data_failed_decision_still_records_unfilled_horizons(engine):
             assert {row.fill_reason for row in rows} == {"decision_reference_close_missing"}
     finally:
         cleanup(engine)
+        cleanup_calendar(engine, days)
 
 
 def test_benchmark_failure_marks_every_decision_failed_without_rows(engine):
     decision_id = seed_decision(engine)
+    days = [DAY, *SESSIONS]
+    seed_calendar(engine, days)
     fetcher = FakeFetcher({BENCHMARK: RuntimeError("down"), CODE: code_bars()})
     try:
         with Session(engine) as session:
@@ -443,10 +459,13 @@ def test_benchmark_failure_marks_every_decision_failed_without_rows(engine):
             assert session.scalar(select(DecisionOutcome.id).where(DecisionOutcome.decision_id == decision_id)) is None
     finally:
         cleanup(engine)
+        cleanup_calendar(engine, days)
 
 
 def test_benchmark_empty_attempts_are_reported(engine):
     seed_decision(engine)
+    days = [DAY, *SESSIONS]
+    seed_calendar(engine, days)
 
     class EmptyBenchmarkFetcher(FakeFetcher):
         def get(self, code: str):
@@ -465,6 +484,7 @@ def test_benchmark_empty_attempts_are_reported(engine):
         assert out["benchmark_error"] is None
     finally:
         cleanup(engine)
+        cleanup_calendar(engine, days)
 
 
 def test_missing_benchmark_day_waits_then_backfills_with_the_same_window(engine):
@@ -537,6 +557,8 @@ def test_missing_benchmark_day_waits_then_backfills_with_the_same_window(engine)
 
 def test_invalid_entry_bar_is_isolated_and_reported(engine):
     decision_id = seed_decision(engine)
+    days = [DAY, *SESSIONS]
+    seed_calendar(engine, days)
     bars = code_bars()
     bars[1] = DailyBar(SESSIONS[0], open=10.0, high=9.0, low=11.0, close=10.0, volume=1000.0)
     try:
@@ -558,6 +580,213 @@ def test_invalid_entry_bar_is_isolated_and_reported(engine):
         assert all(row.net_return is None for row in rows)
     finally:
         cleanup(engine)
+        cleanup_calendar(engine, days)
+
+
+def test_evaluate_pending_does_not_persist_without_a_usable_calendar(engine):
+    """No qp calendar, or one that starts after the decision, must not write a shifted fill."""
+    decision_id = seed_decision(engine)
+    benchmark = [item for item in benchmark_bars() if item.date != SESSIONS[1]]
+    fetcher = FakeFetcher({BENCHMARK: benchmark, CODE: code_bars()})
+    late = SESSIONS[5:]
+    with Session(engine) as session:
+        saved = [
+            {"origin": row.origin, "date": row.date, "is_open": row.is_open, "source": row.source}
+            for row in session.scalars(select(TradingDay).where(TradingDay.origin == "qp"))
+        ]
+    try:
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            session.commit()
+            missing = evaluate_pending(session, as_of=SESSIONS[-1], fetcher=fetcher, decision_date=DAY)
+            session.commit()
+            missing_row = session.scalar(select(DecisionOutcome.id).where(DecisionOutcome.decision_id == decision_id))
+        assert missing["skipped"] == "trading_calendar_missing"
+        assert missing["inserted"] == 0
+        assert missing["window_basis"] != "benchmark_bars"
+        assert missing_row is None
+
+        seed_calendar(engine, late)
+        with Session(engine) as session:
+            unavailable = evaluate_pending(session, as_of=SESSIONS[-1], fetcher=fetcher, decision_date=DAY)
+            session.commit()
+            unavailable_row = session.scalar(
+                select(DecisionOutcome).where(
+                    DecisionOutcome.decision_id == decision_id,
+                    DecisionOutcome.horizon_sessions == 3,
+                )
+            )
+        assert unavailable["skipped"] == "trading_calendar_missing"
+        assert unavailable["inserted"] == 0
+        assert unavailable["window_basis"] != "benchmark_bars"
+        assert unavailable_row is None
+    finally:
+        cleanup(engine)
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            for row in saved:
+                session.merge(TradingDay(**row))
+            session.commit()
+
+
+def _calendar_span(days: list[dt.date]) -> list[dt.date]:
+    cursor = min(days)
+    end = max(days)
+    span: list[dt.date] = []
+    while cursor <= end:
+        span.append(cursor)
+        cursor += dt.timedelta(days=1)
+    return span
+
+
+def test_evaluate_pending_does_not_shift_when_a_weekday_row_is_missing(engine):
+    """A missing TradingDay row is not a holiday. Do not write the shifted fill.
+
+    An explicit is_open=False row is a normal closure and still uses the remaining
+    open sessions. sessions=None legacy shift is not this path.
+    """
+    decision_id = seed_decision(engine)
+    span = _calendar_span([DAY, *SESSIONS])
+    closed = [day for day in span if day.weekday() >= 5]
+    with Session(engine) as session:
+        saved = [
+            {"origin": row.origin, "date": row.date, "is_open": row.is_open, "source": row.source}
+            for row in session.scalars(select(TradingDay).where(TradingDay.origin == "qp"))
+        ]
+    try:
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            for day in span:
+                session.merge(
+                    TradingDay(
+                        origin="qp",
+                        date=day,
+                        is_open=day.weekday() < 5,
+                        source="coverage-test",
+                    )
+                )
+            session.commit()
+            full = evaluate_pending(
+                session,
+                as_of=SESSIONS[-1],
+                fetcher=FakeFetcher({BENCHMARK: benchmark_bars(), CODE: code_bars()}),
+                decision_date=DAY,
+            )
+            session.commit()
+            full_row = session.scalar(
+                select(DecisionOutcome).where(
+                    DecisionOutcome.decision_id == decision_id,
+                    DecisionOutcome.horizon_sessions == 3,
+                )
+            )
+        assert full["inserted"] > 0
+        assert full_row is not None and full_row.fill_status == "filled"
+        assert full_row.exit_date == SESSIONS[2]
+
+        with Session(engine) as session:
+            session.execute(delete(DecisionOutcome).where(DecisionOutcome.decision_id == decision_id))
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date == SESSIONS[1]))
+            session.commit()
+            holed = evaluate_pending(
+                session,
+                as_of=SESSIONS[-1],
+                fetcher=FakeFetcher({BENCHMARK: benchmark_bars(), CODE: code_bars()}),
+                decision_date=DAY,
+            )
+            session.commit()
+            shifted = session.scalar(
+                select(DecisionOutcome).where(
+                    DecisionOutcome.decision_id == decision_id,
+                    DecisionOutcome.horizon_sessions == 3,
+                )
+            )
+        assert holed["skipped"] == "trading_calendar_incomplete"
+        assert holed["inserted"] == 0
+        assert shifted is None or shifted.exit_date != SESSIONS[3]
+        assert shifted is None
+
+        with Session(engine) as session:
+            session.merge(TradingDay(origin="qp", date=SESSIONS[1], is_open=False, source="coverage-test"))
+            session.commit()
+            holiday = evaluate_pending(
+                session,
+                as_of=SESSIONS[-1],
+                fetcher=FakeFetcher({BENCHMARK: benchmark_bars(), CODE: code_bars()}),
+                decision_date=DAY,
+            )
+            session.commit()
+            holiday_row = session.scalar(
+                select(DecisionOutcome).where(
+                    DecisionOutcome.decision_id == decision_id,
+                    DecisionOutcome.horizon_sessions == 3,
+                )
+            )
+        assert holiday.get("skipped") != "trading_calendar_incomplete"
+        assert holiday_row is not None and holiday_row.fill_status == "filled"
+        assert holiday_row.exit_date == SESSIONS[3]
+        assert closed
+    finally:
+        cleanup(engine)
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date.in_(span)))
+            for row in saved:
+                session.merge(TradingDay(**row))
+            session.commit()
+
+
+def test_evaluate_pending_complete_calendar_before_next_open_is_not_missing(engine):
+    """A usable calendar with no open day yet is not a missing calendar."""
+    day = dt.date(2027, 5, 3)  # Monday
+    holiday_day = dt.date(2027, 5, 6)  # Thursday
+    span = _calendar_span([day, dt.date(2027, 5, 10)])
+    decision_id = seed_decision(engine, day=day, code="510500")
+    holiday_id = seed_decision(engine, day=holiday_day, code="510880")
+    with Session(engine) as session:
+        saved = [
+            {"origin": row.origin, "date": row.date, "is_open": row.is_open, "source": row.source}
+            for row in session.scalars(select(TradingDay).where(TradingDay.origin == "qp"))
+        ]
+    try:
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp"))
+            for item in span:
+                closed = item.weekday() >= 5 or item == dt.date(2027, 5, 7)
+                session.merge(TradingDay(origin="qp", date=item, is_open=not closed, source="not-mature-test"))
+            session.commit()
+            same_day = evaluate_pending(
+                session,
+                as_of=day,
+                fetcher=FakeFetcher({BENCHMARK: benchmark_bars(), "510500": code_bars(), "510880": code_bars()}),
+                decision_date=day,
+            )
+            session.commit()
+            same_row = session.scalar(select(DecisionOutcome.id).where(DecisionOutcome.decision_id == decision_id))
+        assert same_day.get("skipped") not in {"trading_calendar_missing", "trading_calendar_incomplete"}
+        assert same_day["inserted"] == 0
+        assert same_day.get("window_basis") != "benchmark_bars"
+        assert same_row is None
+
+        with Session(engine) as session:
+            holiday = evaluate_pending(
+                session,
+                as_of=dt.date(2027, 5, 7),
+                fetcher=FakeFetcher({BENCHMARK: benchmark_bars(), "510880": code_bars()}),
+                decision_date=holiday_day,
+            )
+            session.commit()
+            holiday_row = session.scalar(select(DecisionOutcome.id).where(DecisionOutcome.decision_id == holiday_id))
+        assert holiday.get("skipped") not in {"trading_calendar_missing", "trading_calendar_incomplete"}
+        assert holiday["inserted"] == 0
+        assert holiday.get("window_basis") != "benchmark_bars"
+        assert holiday_row is None
+    finally:
+        cleanup(engine, day)
+        cleanup(engine, holiday_day)
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date.in_(span)))
+            for row in saved:
+                session.merge(TradingDay(**row))
+            session.commit()
 
 
 def test_outcome_job_is_registered():

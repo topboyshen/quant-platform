@@ -26,12 +26,11 @@ from qp.signals.outcomes import (
     DEFAULT_HISTORY_DAYS,
     DETAIL_LIMIT,
     HORIZONS,
-    WINDOW_BENCHMARK,
     WINDOW_CALENDAR,
     OutcomeSettings,
+    calendar_coverage,
     evaluate_decision,
     frame_for,
-    load_trading_sessions,
     normalise_bars,
     rejection_map,
 )
@@ -230,6 +229,21 @@ def _pending(session: Session, *, as_of: dt.date, limit: int, rule_version: str)
     return due[: max(1, int(limit))]
 
 
+def _incomplete_sample_dates(session: Session, *, rule_version: str) -> list[dt.date]:
+    counts = (
+        select(RuleShadowOutcome.signal_id.label("signal_id"), func.count().label("n"))
+        .group_by(RuleShadowOutcome.signal_id)
+        .subquery()
+    )
+    return list(
+        session.scalars(
+            select(RuleShadowSignal.decision_date)
+            .outerjoin(counts, counts.c.signal_id == RuleShadowSignal.id)
+            .where(RuleShadowSignal.rule_version == rule_version, func.coalesce(counts.c.n, 0) < len(HORIZONS))
+        ).all()
+    )
+
+
 def _persist(session: Session, rows: list[dict[str, Any]]) -> dict[int, str]:
     inserted: dict[int, str] = {}
     for row in rows:
@@ -273,8 +287,7 @@ def collect(
     as_of = as_of or now_cst().date()
     fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
     pending = _pending(session, as_of=as_of, limit=limit, rule_version=rule_version)
-    sessions = load_trading_sessions(session, decision_dates=[row.decision_date for row in pending], as_of=as_of)
-    sessions_for_eval = sessions or None
+    sample_dates = _incomplete_sample_dates(session, rule_version=rule_version)
     summary: dict[str, Any] = {
         "checked": 0,
         "inserted": 0,
@@ -290,10 +303,23 @@ def collect(
         "data_gaps": [],
         "data_gap_count": 0,
     }
-    if not pending:
+    if not pending and not sample_dates:
         summary["benchmark_ok"] = True
         return summary
-    summary["window_basis"] = WINDOW_CALENDAR if sessions_for_eval else WINDOW_BENCHMARK
+    coverage, sessions_for_eval, holes = calendar_coverage(
+        session, decision_dates=sample_dates or [row.decision_date for row in pending], as_of=as_of
+    )
+    if coverage == "missing":
+        summary["skipped"] = "trading_calendar_missing"
+        return summary
+    if coverage == "incomplete":
+        summary["skipped"] = "trading_calendar_incomplete"
+        summary["calendar_holes"] = [day.isoformat() for day in holes[:DETAIL_LIMIT]]
+        return summary
+    if coverage == "not_mature" or not pending:
+        summary["benchmark_ok"] = True
+        return summary
+    summary["window_basis"] = WINDOW_CALENDAR
     invalid_bars: list[dict[str, Any]] = []
     all_gaps: list[dict[str, Any]] = []
     try:

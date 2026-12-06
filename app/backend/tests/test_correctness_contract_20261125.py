@@ -967,6 +967,8 @@ def test_evaluate_pending_uses_stored_reference_close_against_code_bars(engine):
         stored = session.get(TargetDecision, decision_id)
         assert stored is not None
         stored.risk_action = "allowed"
+        for day in (BASIS_DAY, dt.date(2026, 11, 3), dt.date(2026, 11, 4), dt.date(2026, 11, 5)):
+            session.merge(TradingDay(origin="qp", date=day, is_open=True, source="contract-basis"))
         session.commit()
         summary = evaluate_pending(session, as_of=dt.date(2026, 11, 5), fetcher=fetcher, decision_date=BASIS_DAY)
         session.commit()
@@ -989,6 +991,7 @@ def test_evaluate_pending_uses_stored_reference_close_against_code_bars(engine):
             for row in rows
         ]
         session.execute(delete(EodRun).where(EodRun.decision_date == BASIS_DAY))
+        session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.source == "contract-basis"))
         session.commit()
     assert summary["failed"] == 0 and summary["inserted"] >= 1
     assert persisted
@@ -1017,6 +1020,8 @@ def test_non_signal_prior_bar_is_not_an_executable_fill(engine, state: str):
     with Session(engine) as session:
         _cleanup_outcomes(session)
         decision_id = _seed_run(session, OUTCOME_DAY, "512690", state, "ok", None)
+        for day in (OUTCOME_DAY, *sessions):
+            session.merge(TradingDay(origin="qp", date=day, is_open=True, source="contract-outcome"))
         session.commit()
         evaluate_pending(session, as_of=sessions[2], fetcher=fetcher, decision_date=OUTCOME_DAY)
         session.commit()
@@ -1037,6 +1042,13 @@ def test_non_signal_prior_bar_is_not_an_executable_fill(engine, state: str):
             "executable_net_return": view["executable_net_return"],
         }
         _cleanup_outcomes(session)
+        session.execute(
+            delete(TradingDay).where(
+                TradingDay.origin == "qp",
+                TradingDay.source == "contract-outcome",
+                TradingDay.date.in_([OUTCOME_DAY, *sessions]),
+            )
+        )
         session.commit()
     _same(
         f"{state} is not an executable fill",

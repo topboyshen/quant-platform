@@ -19,12 +19,12 @@ legacy rows:
   or not valid OHLC, the close comparison is skipped — an earlier bar is not a
   substitute.
 
-The session sequence comes from the ``qp`` trading calendar when the caller supplies
-one (``evaluate_pending`` loads it).  Benchmark bars only supply prices: a missing or
-invalid benchmark bar is reported as a data gap and the horizon stays unrecorded, so
-a missing day can never move the entry/exit dates or produce a normal fill.  With no
-calendar rows the evaluator falls back to benchmark dates, preserving the legacy
-row-level comparison during backfill.
+``evaluate_pending`` and ``reconcile_recorded`` skip and do not write when the
+``qp`` calendar is missing or unusable.  Only ``evaluate_decision`` still follows
+benchmark dates, and only when the caller passes ``sessions=None``; that legacy
+shift is unchanged.  When a session list is supplied, benchmark bars only supply
+prices: a missing or invalid benchmark bar is a data gap and does not move the
+window.
 
 OHLC validity is shared with the fetch path (``qp.market.kline.bar_invalid_reason``):
 rows where high < low or open/close fall outside [low, high] are rejected and the
@@ -833,15 +833,20 @@ def _completed_horizons(session: Session, decision_ids: Sequence[int]) -> dict[i
 def load_trading_sessions(session: Session, *, decision_dates: Iterable[dt.date], as_of: dt.date) -> list[dt.date]:
     """Open ``qp`` sessions after the earliest decision, bounded by ``as_of``.
 
-    Empty means there is no usable calendar; callers then fall back to benchmark
-    dates so legacy backfills keep their row-level comparison.
+    Empty is ambiguous: the calendar may be missing, or it may be usable and
+    simply have no open day in ``(decision, as_of]`` yet. Writers must use
+    ``calendar_coverage`` to tell those apart. This function does not invent
+    sessions from target or benchmark bars. ``evaluate_decision`` still falls
+    back to benchmark dates only when its caller passes ``sessions=None``.
     """
     dates = list(decision_dates)
     if not dates:
         return []
     start = min(dates)
-    # A calendar that begins after the decision cannot prove the next session; using
-    # it would shift the window silently, so fall back to the legacy basis instead.
+    # A calendar that begins after the decision cannot prove the next session.
+    # Return empty so evaluate_pending and reconcile_recorded skip instead of
+    # falling back to benchmark dates. evaluate_decision shifts only when the
+    # caller passes sessions=None.
     first = session.scalar(select(func.min(TradingDay.date)).where(TradingDay.origin == "qp"))
     if first is None or first > start:
         return []
@@ -857,6 +862,70 @@ def load_trading_sessions(session: Session, *, decision_dates: Iterable[dt.date]
             .order_by(TradingDay.date)
         ).all()
     )
+
+
+def weekday_calendar_holes(session: Session, *, start: dt.date, as_of: dt.date) -> list[dt.date]:
+    """Weekdays in ``(start, as_of]`` with no ``qp`` trading-day row at all.
+
+    An explicit ``is_open=False`` row is a recorded closure, not a hole. This does
+    not invent sessions and does not read target or benchmark bars. A weekend
+    without a row is not a hole: the Dolt calendar stores those as closed rows,
+    and a missing weekend must not be required here.
+    """
+    known = set(
+        session.scalars(
+            select(TradingDay.date).where(
+                TradingDay.origin == "qp",
+                TradingDay.date > start,
+                TradingDay.date <= as_of,
+            )
+        ).all()
+    )
+    holes: list[dt.date] = []
+    cursor = start + dt.timedelta(days=1)
+    while cursor <= as_of:
+        if cursor.weekday() < 5 and cursor not in known:
+            holes.append(cursor)
+        cursor += dt.timedelta(days=1)
+    return holes
+
+
+def calendar_coverage(
+    session: Session, *, decision_dates: Iterable[dt.date], as_of: dt.date
+) -> tuple[str, list[dt.date], list[dt.date]]:
+    """Classify a qp calendar window without inventing sessions.
+
+    ``missing`` means there are no qp rows, or the first row is after the
+    earliest decision. ``incomplete`` means a weekday in ``(decision, as_of]``
+    has no row. ``not_mature`` means the calendar can prove the span and has no
+    weekday hole, but no open day has arrived yet, including a recorded
+    ``is_open=False`` stretch. ``ready`` returns those open days.
+    """
+    dates = list(decision_dates)
+    if not dates:
+        return "ready", [], []
+    start = min(dates)
+    first = session.scalar(select(func.min(TradingDay.date)).where(TradingDay.origin == "qp"))
+    if first is None or first > start:
+        return "missing", [], []
+    holes = weekday_calendar_holes(session, start=start, as_of=as_of)
+    if holes:
+        return "incomplete", [], holes
+    sessions = list(
+        session.scalars(
+            select(TradingDay.date)
+            .where(
+                TradingDay.origin == "qp",
+                TradingDay.is_open.is_(True),
+                TradingDay.date > start,
+                TradingDay.date <= as_of,
+            )
+            .order_by(TradingDay.date)
+        ).all()
+    )
+    if not sessions:
+        return "not_mature", [], []
+    return "ready", sessions, []
 
 
 def rejection_map(rejected: Iterable[dict]) -> dict[dt.date, str]:
@@ -910,10 +979,6 @@ def evaluate_pending(
     decisions = _pending_decisions(
         session, limit=limit, decision_date=decision_date, allowed_only=chain_on, as_of=as_of
     )
-    calendar = load_trading_sessions(
-        session, decision_dates=[decision.decision_date for decision in decisions], as_of=as_of
-    )
-    sessions_for_eval: list[dt.date] | None = calendar or None
     summary: dict[str, Any] = {
         "checked": 0,
         "inserted": 0,
@@ -936,7 +1001,22 @@ def evaluate_pending(
     if not decisions:
         summary["benchmark_ok"] = True
         return summary
-    summary["window_basis"] = WINDOW_CALENDAR if sessions_for_eval else WINDOW_BENCHMARK
+    # A missing calendar must not fall through to benchmark dates. A complete
+    # calendar with no open day yet is not mature, not missing.
+    coverage, sessions_for_eval, holes = calendar_coverage(
+        session, decision_dates=[decision.decision_date for decision in decisions], as_of=as_of
+    )
+    if coverage == "missing":
+        summary["skipped"] = "trading_calendar_missing"
+        return summary
+    if coverage == "incomplete":
+        summary["skipped"] = "trading_calendar_incomplete"
+        summary["calendar_holes"] = [day.isoformat() for day in holes[:DETAIL_LIMIT]]
+        return summary
+    if coverage == "not_mature":
+        summary["benchmark_ok"] = True
+        return summary
+    summary["window_basis"] = WINDOW_CALENDAR
     invalid_bars: list[dict[str, Any]] = []
     all_gaps: list[dict[str, Any]] = []
     try:
@@ -1118,11 +1198,17 @@ def reconcile_recorded(
     if not decisions:
         summary["ok"] = True
         return summary
-    sessions = load_trading_sessions(
+    coverage, sessions, holes = calendar_coverage(
         session, decision_dates=[decision.decision_date for decision in decisions], as_of=as_of
     )
-    if not sessions:
+    if coverage == "missing":
         summary["skipped"] = "trading_calendar_missing"
+        return summary
+    if coverage == "incomplete":
+        summary["skipped"] = "trading_calendar_incomplete"
+        return summary
+    if coverage == "not_mature":
+        summary["ok"] = True
         return summary
     invalid_bars: list[dict[str, Any]] = []
     try:
