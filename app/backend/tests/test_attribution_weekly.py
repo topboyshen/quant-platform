@@ -38,7 +38,9 @@ def test_weekly_attribution_enqueues_once_and_renders(engine, monkeypatch):
         payload = json.loads(row.body)
         assert payload["report_type"] == "attribution_weekly"
         assert payload["text"].startswith("信号链绩效归因（20 日）")
-        assert {"freshness", "overall", "baseline", "counterfactual", "executable", "eligible"} <= set(payload)
+        assert {"freshness", "significance", "overall", "baseline", "counterfactual", "executable", "eligible"} <= set(
+            payload
+        )
         assert "总体（全样本" in payload["text"]
         assert "研究基线（未触发/数据失败，不可执行）" in payload["text"]
         assert "可执行（撮合未确认）" in payload["text"]
@@ -146,6 +148,44 @@ def test_attribution_text_separates_baseline_executable_and_flags_stale():
     assert "可执行（撮合未确认）：n=5" in text
     assert "未归类（状态不完整）：n=20" in text
     assert "确认成交：未产出" in text
+
+
+def test_attribution_text_reports_significance_ci():
+    data = {
+        "horizon": 20,
+        "as_of": "2026-12-06",
+        "threshold": 30,
+        "sample": {"matured_filled": 6, "eligible_matured": 6},
+        "overall": {"n": 6, "win_rate": 0.67, "avg_net_return": 0.013, "avg_excess_return": 0.013},
+        "executable": {"n": 6, "win_rate": 0.67, "avg_net_return": 0.013, "avg_excess_return": 0.013},
+        "eligible": {"n": 6, "win_rate": 0.67, "avg_net_return": 0.013, "avg_excess_return": 0.013},
+        "confirmed": {"n": 0, "status": "unvalidated"},
+        "significance": {
+            "executable": {
+                "n": 6,
+                "clusters": 3,
+                "insufficient": True,
+                "crosses_zero": True,
+                "excess": {"avg": 0.013, "ci_low": -0.015, "ci_high": 0.042},
+            },
+            "eligible": {
+                "n": 6,
+                "clusters": 3,
+                "insufficient": True,
+                "crosses_zero": True,
+                "excess": {"avg": 0.013, "ci_low": -0.015, "ci_high": 0.042},
+            },
+        },
+        "warnings": [],
+        "group_by": [],
+        "dimension_labels": {},
+        "groups": {},
+    }
+    text = _attribution_text(data)
+    assert "可执行显著性：n=6，G=3 个入场日" in text
+    assert "95% CI [-1.50%, +4.20%]" in text
+    assert "区间跨 0，不能判定为正" in text
+    assert "样本/聚类不足" in text
 
 
 def test_attribution_text_reports_week_over_week_changes():

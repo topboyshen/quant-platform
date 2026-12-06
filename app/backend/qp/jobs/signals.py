@@ -417,12 +417,30 @@ def _attribution_text(data: dict, previous: dict | None = None) -> str:
     executable = data.get("executable")
     unclassified = data.get("unclassified")
     confirmed = data.get("confirmed")
+    significance = data.get("significance") or {}
 
     def _block(label: str, block: dict) -> str:
         return (
             f"{label}：n={block['n']}，胜率 {pct(block['win_rate'])}，"
             f"平均净收益 {pct(block['avg_net_return'])}，平均超额 {pct(block['avg_excess_return'])}"
         )
+
+    def _sig_line(label: str, block: dict | None) -> str | None:
+        if not block or not block.get("n"):
+            return None
+        excess = block.get("excess") or {}
+        if excess.get("ci_low") is None:
+            return f"{label}显著性：n={block.get('n')}，G={block.get('clusters')}，置信区间不可计算（样本/聚类不足）"
+        text = (
+            f"{label}显著性：n={block.get('n')}，G={block.get('clusters')} 个入场日，"
+            f"平均超额 {pct(excess.get('avg'))}，95% CI "
+            f"[{pct(excess.get('ci_low'))}, {pct(excess.get('ci_high'))}]"
+        )
+        if block.get("crosses_zero"):
+            text += "；区间跨 0，不能判定为正"
+        if block.get("insufficient"):
+            text += "；样本/聚类不足"
+        return text
 
     lines = [f"信号链绩效归因（{data['horizon']} 日） 截至 {data['as_of']}"]
     if data.get("freshness"):
@@ -444,7 +462,13 @@ def _attribution_text(data: dict, previous: dict | None = None) -> str:
             f"平均记录收益 {pct(executable['avg_net_return'])}，"
             f"平均超额 {pct(executable['avg_excess_return'])}"
         )
+    executable_sig = _sig_line("可执行", significance.get("executable"))
+    if executable_sig:
+        lines.append(executable_sig)
     lines.append(_block("合格（当前资格）", eligible))
+    eligible_sig = _sig_line("合格", significance.get("eligible"))
+    if eligible_sig:
+        lines.append(eligible_sig)
     if unclassified is not None and unclassified["n"]:
         lines.append(_block("未归类（状态不完整）", unclassified))
     if confirmed is not None:
@@ -539,6 +563,7 @@ def attribution_weekly_job(ctx: JobContext) -> dict:
             "sample": data["sample"],
             "threshold": data["threshold"],
             "freshness": data["freshness"],
+            "significance": data["significance"],
             "overall": data["overall"],
             "baseline": data["baseline"],
             "counterfactual": data["counterfactual"],
@@ -550,6 +575,7 @@ def attribution_weekly_job(ctx: JobContext) -> dict:
             "previous_as_of": previous["as_of"],
             "previous": {
                 "overall": previous["overall"],
+                "significance": previous["significance"],
                 "baseline": previous["baseline"],
                 "counterfactual": previous["counterfactual"],
                 "executable": previous["executable"],

@@ -283,6 +283,34 @@ def test_stale_outcome_data_is_warned():
     assert "outcome_stale" in {warning["code"] for warning in data["warnings"]}
 
 
+def test_significance_uses_entry_date_clusters():
+    days = [dt.date(2026, 11, 2), dt.date(2026, 11, 3), dt.date(2026, 11, 4)]
+    values = [(0.01, 0.01), (0.03, 0.03), (-0.01, -0.01), (0.01, 0.01), (0.02, 0.02), (0.02, 0.02)]
+    rows = [
+        _row(entry_date=days[index // 2], net_return=net, excess_return=excess)
+        for index, (net, excess) in enumerate(values)
+    ]
+    data = attribution.build_report(rows, horizon=20, as_of=DAY)
+    significance = data["significance"]["overall"]
+    assert significance["n"] == 6
+    assert significance["clusters"] == 3
+    assert significance["insufficient"] is True
+    excess = significance["excess"]
+    assert excess["ci_low"] is not None and excess["ci_high"] is not None
+    assert excess["ci_low"] < excess["avg"] < excess["ci_high"]
+    assert excess["crosses_zero"] is True
+
+
+def test_significance_needs_more_than_one_cluster():
+    rows = [_row(entry_date=DAY, net_return=0.01, excess_return=0.01) for _ in range(5)]
+    data = attribution.build_report(rows, horizon=20, as_of=DAY)
+    significance = data["significance"]["overall"]
+    assert significance["clusters"] == 1
+    assert significance["net"]["ci_low"] is None
+    assert significance["excess"]["ci_low"] is None
+    assert significance["insufficient"] is True
+
+
 def test_fresh_outcome_data_has_no_stale_warning():
     as_of = DAY + dt.timedelta(days=5)
     rows = [
