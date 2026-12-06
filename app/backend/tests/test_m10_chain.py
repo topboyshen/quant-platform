@@ -438,6 +438,88 @@ def test_reconcile_recorded_requires_matching_decision_close_to_clear_price_basi
         _cleanup(engine)
 
 
+def test_reference_and_series_basis_reach_first_settlement_and_reconciliation(engine, chain_on):
+    _cleanup(engine)
+    maturity = DAY + dt.timedelta(days=1)
+    _calendar(engine, DAY, 2)
+    run_id = _run(engine)
+    _insert_targets(engine, run_id)
+    settings = OutcomeSettings(benchmark_code="benchmark")
+    decision_bar = DailyBar(DAY, open=1.0, high=1.03, low=0.99, close=1.0, volume=1.0)
+    maturity_bar = DailyBar(maturity, open=1.0, high=1.04, low=0.99, close=1.02, volume=1.0)
+
+    class Prices:
+        price_basis: str | None = "raw"
+
+        def get(self, code: str) -> KlineResult:
+            if code == "510300":
+                return KlineResult(
+                    bars=[decision_bar, maturity_bar], source="tencent_kline", price_basis=self.price_basis
+                )
+            return KlineResult(bars=[maturity_bar], source="test")
+
+    prices = Prices()
+    inputs = dict(as_of=maturity, decision_date=DAY, fetcher=prices, settings=settings)
+    try:
+        with Session(engine) as session:
+            decision = session.scalar(
+                select(TargetDecision).where(TargetDecision.run_id == run_id, TargetDecision.code == "510300")
+            )
+            assert decision is not None
+            decision.reference_price_basis = "qfq"
+            chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+
+            assert evaluate_pending(session, **inputs)["inserted"] == 1
+            outcome = session.scalar(select(DecisionOutcome).where(DecisionOutcome.decision_id == decision.id))
+            assert outcome is not None
+            assert (outcome.fill_reason, outcome.fill_status, outcome.net_return) == (
+                "price_basis_conflict",
+                "uncertain",
+                None,
+            )
+            assert outcome.details["conflict_kinds"] == ["explicit_price_basis_mismatch"]
+            assert outcome.details["decision_price_basis"] == "qfq"
+            assert outcome.details["series_price_basis"] == "raw"
+
+            uid = chain.decision_uid_for(session, DAY, "510300")
+            history = (
+                select(ChainOutcome)
+                .where(ChainOutcome.decision_uid == uid, ChainOutcome.horizon_sessions == 1)
+                .order_by(ChainOutcome.revision)
+            )
+            conflict = session.scalars(history).all()[-1]
+            assert conflict.fill_reason == "price_basis_conflict"
+            prices.price_basis = None
+            preview = reconcile_recorded(session, **inputs, dry_run=True)
+            assert (preview["ok"], preview["waiting_data"], preview["would_revise"]) == (True, 1, 0)
+            applied = reconcile_recorded(session, **inputs)
+            assert (applied["ok"], applied["waiting_data"], applied["revised"]) == (True, 1, 0)
+            assert session.scalars(history).all()[-1].revision == conflict.revision
+
+            prices.price_basis = "qfq"
+            assert reconcile_recorded(session, **inputs)["revised"] == 1
+            assert reconcile_recorded(session, **inputs)["revised"] == 0
+            restored = session.scalars(history).all()[-1]
+            assert restored.revision == conflict.revision + 1
+            assert restored.execution_state == "filled"
+
+            prices.price_basis = "raw"
+            preview = reconcile_recorded(session, **inputs, dry_run=True)
+            assert preview["would_revise"] == 1
+            recomputed = preview["affected_rows"][0]["recomputed"]
+            assert recomputed["fill_reason"] == "price_basis_conflict"
+            assert recomputed["decision_price_basis"] == "qfq"
+            assert recomputed["series_price_basis"] == "raw"
+            assert reconcile_recorded(session, **inputs)["revised"] == 1
+            latest = session.scalars(history).all()[-1]
+            assert (latest.revision, latest.fill_reason) == (restored.revision + 1, "price_basis_conflict")
+    finally:
+        with Session(engine) as session:
+            session.execute(EodRun.__table__.delete().where(EodRun.run_id == run_id))
+            session.commit()
+        _cleanup(engine)
+
+
 @pytest.mark.parametrize(
     ("migrated", "benchmark_open", "initial_close", "stored_return", "stored_excess"),
     [

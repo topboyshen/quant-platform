@@ -90,6 +90,7 @@ class TargetEvaluation:
     reason: str = ""
     signals: list[Signal] = field(default_factory=list)
     attempts: list[dict] = field(default_factory=list)
+    reference_price_basis: str | None = None
 
 
 @dataclass
@@ -204,7 +205,17 @@ def evaluate_target(
                 0.6,
             )
         )
-    return TargetEvaluation(target, True, last.date, reference, getattr(result, "source", ""), "", signals, attempts)
+    return TargetEvaluation(
+        target,
+        True,
+        last.date,
+        reference,
+        getattr(result, "source", ""),
+        "",
+        signals,
+        attempts,
+        reference_price_basis=getattr(result, "price_basis", None),
+    )
 
 
 def evaluate_all(
@@ -297,6 +308,7 @@ def target_decisions(
                 "risk_level": risk_level,
                 "reason_code": reason,
                 "reference_close": evaluation.reference_close,
+                "reference_price_basis": evaluation.reference_price_basis,
                 "data_date": evaluation.data_date,
                 "validation_split": "live_oos",
             }
@@ -587,6 +599,7 @@ def persist_decisions(session: Session, run_id: int, decision_date: dt.date, row
                 risk_level=row["risk_level"],
                 reason_code=row["reason_code"],
                 reference_close=row["reference_close"],
+                reference_price_basis=row.get("reference_price_basis"),
                 raw_trigger_count=row["raw_trigger_count"],
                 raw_signals=row["raw_signals"],
                 validation_split=row["validation_split"],

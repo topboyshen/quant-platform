@@ -78,10 +78,19 @@ def weekly_cross_bars(weeks: int = 36, offset_days: int = 0) -> list[DailyBar]:
 
 
 def result(
-    bars: list[DailyBar], source: str = "test", attempts: list[dict] | None = None, lag: bool = False
+    bars: list[DailyBar],
+    source: str = "test",
+    attempts: list[dict] | None = None,
+    lag: bool = False,
+    *,
+    price_basis: str | None = None,
 ) -> KlineResult:
     return KlineResult(
-        bars=bars, source=source, attempts=attempts or [{"source": "test", "rows": len(bars)}], publication_lag=lag
+        bars=bars,
+        source=source,
+        attempts=attempts or [{"source": "test", "rows": len(bars)}],
+        publication_lag=lag,
+        price_basis=price_basis,
     )
 
 
@@ -211,7 +220,7 @@ def test_evaluation_failures_are_classified():
     cases = {
         "fetch_failed:RuntimeError": FakeFetcher({"510300": RuntimeError("boom")}),
         "trend_data_unavailable": FakeFetcher({"510300": result([])}),
-        "data_date_mismatch": FakeFetcher({"510300": result(flat_bars(DAY - dt.timedelta(days=1)))}),
+        "data_date_mismatch": FakeFetcher({"510300": result(flat_bars(DAY - dt.timedelta(days=1)), price_basis="qfq")}),
         "insufficient_daily_rows": FakeFetcher({"510300": result(flat_bars(count=64))}),
     }
     for expected, fetcher in cases.items():
@@ -219,6 +228,7 @@ def test_evaluation_failures_are_classified():
         assert evaluation.data_ok is False
         assert evaluation.reason == expected, expected
         assert evaluation.signals == []
+        assert evaluation.reference_price_basis is None
     lag = evaluate_target(target, FakeFetcher({"510300": result([], lag=True)}), decision_date=DAY)
     assert lag.reason == "data_date_mismatch"
 
@@ -317,7 +327,12 @@ def test_plan_storage_dedup_and_notified_other_date():
 def test_run_eod_persists_ok_path(engine):
     day = DAY
     targets = [Target("510300", "沪深300ETF", "宽基"), Target("512890", "红利低波ETF", "防御")]
-    fetcher = FakeFetcher({"510300": result(weekly_cross_bars()), "512890": result(flat_bars())})
+    fetcher = FakeFetcher(
+        {
+            "510300": result(weekly_cross_bars(), source="tencent_kline", price_basis="qfq"),
+            "512890": result(flat_bars(), source="tencent_kline"),
+        }
+    )
     with Session(engine) as session:
         out = run_eod(
             session,
@@ -354,7 +369,10 @@ def test_run_eod_persists_ok_path(engine):
         assert by_code["510300"].decision_state == "allowed"
         assert by_code["510300"].risk_level == "ok"
         assert float(by_code["510300"].reference_close) == 12.5
+        assert by_code["510300"].reference_price_basis == "qfq"
         assert by_code["512890"].decision_state == "no_trigger"
+        assert float(by_code["512890"].reference_close) == 10.0
+        assert by_code["512890"].reference_price_basis is None
 
         signals = session.execute(select(TrendSignal).where(TrendSignal.decision_date == day)).scalars().all()
         assert len(signals) == 1

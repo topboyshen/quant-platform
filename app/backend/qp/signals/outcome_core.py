@@ -94,8 +94,8 @@ class OutcomeSettings:
 #
 # Explicit labels are compared only when both are passed into ``evaluate_decision``.
 # ``unknown``, ``uncertain`` and ``not_provided`` are not explicit and do not
-# contradict ``raw``. ``TargetDecision`` and ``KlineResult`` have no price_basis
-# field; none is inferred from a source name or an open gap.
+# contradict ``raw``. Callers pass the decision reference and fetched series
+# separately. No label is inferred from a source name or an open gap.
 REFERENCE_CLOSE_QUANTUM = Decimal("0.0001")
 PRICE_BASIS_CONFLICT_REASON = "price_basis_conflict"
 _NON_EXPLICIT_PRICE_BASIS = frozenset({"unknown", "uncertain", "not_provided"})
@@ -429,11 +429,21 @@ def _decision_day_close(code_bars: Sequence[DailyBar], decision_date: dt.date) -
 
 
 def decision_close_matches_reference(
-    code_bars: Sequence[DailyBar], decision_date: dt.date, reference_close: float | None
+    code_bars: Sequence[DailyBar],
+    decision_date: dt.date,
+    reference_close: float | None,
+    *,
+    reference_price_basis: str | None = None,
+    code_price_basis: str | None = None,
 ) -> bool:
-    """Require positive, matching same-day quotes before clearing a known conflict."""
+    """Require a matching same-day quote and, when known, its reference basis."""
     if reference_close is None:
         return False
+    reference_basis = _explicit_price_basis(reference_price_basis)
+    if reference_basis is not None:
+        series_basis = _explicit_price_basis(code_price_basis)
+        if series_basis is None or reference_basis.casefold() != series_basis.casefold():
+            return False
     selected = _decision_day_close(code_bars, decision_date)
     if selected is None:
         return False
@@ -556,8 +566,9 @@ def evaluate_decision(
     is missing.  A missing or rejected benchmark bar at a horizon's entry/exit date
     appends a structured entry to ``data_gaps`` and leaves the horizon unrecorded.
 
-    ``code_price_basis`` is an explicit label supplied by the caller. It is not
-    read from ``KlineResult`` or ``TargetDecision``. Unknown labels are ignored.
+    ``code_price_basis`` is the label of the actual symbol series. The decision
+    payload may independently provide the stored reference's ``price_basis``.
+    Unknown labels are ignored.
     The close comparison uses the stored reference and the valid decision-day
     bar in ``code_bars``; if that bar is missing, the comparison is skipped.
     """
@@ -722,6 +733,13 @@ def evaluate_decision(
                 settings=settings,
             )
         )
+    decision_basis = _explicit_price_basis(decision.get("price_basis"))
+    series_basis = _explicit_price_basis(code_price_basis)
     for row in results:
-        row["details"]["window_basis"] = basis
+        details = row["details"]
+        details["window_basis"] = basis
+        if decision_basis is not None:
+            details["decision_price_basis"] = decision_basis
+        if series_basis is not None:
+            details["series_price_basis"] = series_basis
     return results
