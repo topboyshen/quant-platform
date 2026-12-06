@@ -439,6 +439,8 @@ def evaluate(
     )
     live_mode = get_settings().signals_notify_mode.strip().lower() == "live"
     delivery = delivery_summary(session, outbox) if outbox is not None else None
+    evaluation = session.get(JobRun, evaluation_run_id) if evaluation_run_id is not None else None
+    formal = formal_evaluation(evaluation, day) and today == day
     if outbox is None:
         checks.append(_check("A8_notify", "WARN", "no daily notification row (watchdog or combined)"))
     elif outbox.mode != "live" or not live_mode:
@@ -453,6 +455,14 @@ def evaluate(
                 delivery=delivery,
             )
         )
+    elif (
+        formal
+        and evaluation is not None
+        and delivery
+        and delivery["last_ok_at"]
+        and dt.datetime.fromisoformat(delivery["last_ok_at"]) > evaluation.started_at
+    ):
+        checks.append(_check("A8_notify", "FAIL", "delivery receipt after formal acceptance cutoff", delivery=delivery))
     elif outbox.status == "sent":
         attempts = delivery["successful"] if delivery is not None else 0
         recovery = delivery["recovery"] if delivery is not None else "unknown"
@@ -537,8 +547,6 @@ def evaluate(
     warned = [c["id"] for c in checks if c["status"] == "WARN"]
     verdict = "FAIL" if failed else ("WARN" if warned else "PASS")
     recovery = delivery["recovery"] if delivery is not None else "unknown"
-    evaluation = session.get(JobRun, evaluation_run_id) if evaluation_run_id is not None else None
-    formal = formal_evaluation(evaluation, day) and today == day
     if verdict == "FAIL":
         run_quality = "failed"
     elif verdict == "WARN":

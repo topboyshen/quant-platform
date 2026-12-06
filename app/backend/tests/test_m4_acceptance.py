@@ -349,7 +349,7 @@ def test_formal_evaluation_requires_timely_receipt_and_proven_sender(engine, mon
             session.commit()
         _scheduled_delivery(engine, delivered=SLOT + dt.timedelta(seconds=1))
         out = _evaluate_job(engine)
-        assert out["run_quality"] == "unverified" and not out["natural_pass"]
+        assert out["verdict"] == "FAIL" and "A8_notify" in out["failed"] and not out["natural_pass"]
     finally:
         cleanup(engine)
 
