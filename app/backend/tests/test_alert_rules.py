@@ -40,7 +40,9 @@ def test_consecutive_failures_enqueue_once(engine):
         with Session(engine) as s:
             out = evaluate_alerts(s, 0, now=NOW)
             s.commit()
-            rows = list(s.scalars(select(Outbox).where(Outbox.dedup_key.like("ops.rule:%"))))
+            rows = list(
+                s.scalars(select(Outbox).where(Outbox.dedup_key.like("ops.rule:job_consecutive:test.alert.job:%")))
+            )
         assert "job_consecutive:test.alert.job" in out["enqueued"]
         assert len(rows) == 1
         assert rows[0].recipient == "ops" and rows[0].mode == "shadow"

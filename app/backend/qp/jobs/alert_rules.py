@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from qp.models.base import utcnow
 from qp.models.ops import JobRun
+from qp.signals.pipeline_alerts import evaluate as evaluate_pipeline_alerts
 
 
 def _job_runs(session: Session, job_name: str, limit: int) -> list[JobRun]:
@@ -28,14 +29,26 @@ def _job_runs(session: Session, job_name: str, limit: int) -> list[JobRun]:
     )
 
 
-def _enqueue(session: Session, *, key: str, subject: str, body: str, run_id: int, now: dt.datetime) -> bool:
+BUCKET_FORMATS = {"hour": "%Y%m%dT%H", "day": "%Y%m%d", "week": "%G-W%V"}
+
+
+def _enqueue(
+    session: Session,
+    *,
+    key: str,
+    subject: str,
+    body: str,
+    run_id: int,
+    now: dt.datetime,
+    bucket: str = "hour",
+) -> bool:
     from qp.jobs.builtin import enqueue
 
     return enqueue(
         session,
         channel="telegram",
         recipient="ops",
-        dedup_key=f"ops.rule:{key}:{now:%Y%m%dT%H}",
+        dedup_key=f"ops.rule:{key}:{now.strftime(BUCKET_FORMATS.get(bucket, BUCKET_FORMATS['hour']))}",
         subject=f"[warning] {subject}",
         body=body,
         source_job_run_id=run_id,
@@ -80,5 +93,17 @@ def evaluate_alerts(session: Session, run_id: int, *, now: dt.datetime | None = 
             body = "market.sources failed: " + ", ".join(bad)
             if _enqueue(session, key=key, subject=key, body=body, run_id=run_id, now=current):
                 enqueued.append(key)
+
+    for alert in evaluate_pipeline_alerts(session, now=current):
+        if _enqueue(
+            session,
+            key=alert.key,
+            subject=alert.subject,
+            body=alert.body,
+            run_id=run_id,
+            now=current,
+            bucket=alert.bucket,
+        ):
+            enqueued.append(alert.key)
 
     return {"ok": True, "enqueued": enqueued, "checked_at": current.isoformat()}
