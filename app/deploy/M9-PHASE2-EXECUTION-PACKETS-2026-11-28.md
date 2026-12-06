@@ -3,10 +3,15 @@
 > **草案，未授权执行。** 每个 packet 只覆盖一个 unit（或必须同批处理的监控 pair），
 > 执行前必须满足观察窗口、单独授权、per-unit checklist、rollback 与 owner 审批。
 > 本文件没有停止、禁用或删除任何服务或数据。
+>
+> **版本提示（2026-12-06）：** 本文件是 2026-11-28 的草案快照；当前生产为
+> `0.3.130-t21-eod-natural-e5cbf999`，观察窗口已于 2026-12-01 到期。执行前以
+> [`FREEZE-BASELINE-2026-11-24.md`](FREEZE-BASELINE-2026-11-24.md) 为唯一口径，
+> 并重新跑 inventory、核对 release 与证据。
 
 ## 0. 共同前置门
 
-- 当前 release：`0.3.128-research-compare-report-5b69089f`，源 `b4675542`，DB `0017`。
+- 快照时 release：`0.3.128-research-compare-report-5b69089f`，源 `b4675542`，DB `0017`。
 - 观察窗口：**2026-11-18 → 2026-12-01**；截至 2026-11-27 为 8/10，11-30、12-01 未到。
 - Phase 2 最早复核：**2026-12-09**，且必须有单独的用户授权。
 - qp health、compare、10 个业务日 acceptance/日报均为绿色；当前无未恢复告警。
