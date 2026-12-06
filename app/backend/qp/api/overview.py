@@ -16,15 +16,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from qp.api.main import Principal, get_db, require_auth
-from qp.config import get_settings
 from qp.models.market import HealthResult, QlibStatus, TradingDay
-from qp.models.notify import DeliveryAttempt, Outbox
+from qp.models.notify import Outbox
 from qp.models.ops import Alert, JobRun
 from qp.models.reports import Report
 from qp.models.signals import EodRun
 from qp.release import release_info
 from qp.research import etf_score
-from qp.signals.acceptance import execution_source
+from qp.signals.acceptance import delivery_summary
 
 router = APIRouter(prefix="/api/overview")
 
@@ -181,73 +180,17 @@ def _same_day_failures(session: Session, day: dt.date) -> list[dict[str, Any]]:
 def _outbox_summary(session: Session, outbox: Outbox | None) -> dict[str, Any] | None:
     if outbox is None:
         return None
-    attempts = list(
-        session.scalars(
-            select(DeliveryAttempt)
-            .where(DeliveryAttempt.outbox_id == outbox.id)
-            .order_by(DeliveryAttempt.at, DeliveryAttempt.id)
-        )
-    )
-    successes = [attempt for attempt in attempts if attempt.ok is True]
-    failures = [attempt for attempt in attempts if attempt.ok is False]
-    first_ok = bool(attempts and attempts[0].ok is True)
-    last = successes[-1] if successes else None
-    last_no = None
-    if last is not None:
-        value = (last.detail or {}).get("attempt")
-        if value is None:
-            last_no = len(attempts)
-        else:
-            try:
-                last_no = int(value)
-            except (TypeError, ValueError):
-                last_no = len(attempts)
-    gap = None
-    if last is not None and outbox.created_at is not None:
-        gap = round((last.at - outbox.created_at).total_seconds() / 3600, 2)
-    max_attempts = get_settings().notify_max_attempts
-    source_run = session.get(JobRun, outbox.source_job_run_id) if outbox.source_job_run_id else None
-    source = execution_source(source_run)
-    source_known = source not in ("unknown", "test")
-    heuristic_manual = bool(
-        successes
-        and not first_ok
-        and ((last_no is not None and last_no > max_attempts) or (gap is not None and gap > 1))
-    )
-    if source in ("manual", "replay"):
-        recovery = "manual"
-    elif first_ok:
-        recovery = "natural"
-    elif source_known:
-        recovery = "retry"
-    elif heuristic_manual:
-        recovery = "manual"
-    elif successes:
-        recovery = "retry"
-    elif attempts:
-        recovery = "failed"
-    else:
-        recovery = "unknown"
+    delivery = delivery_summary(session, outbox)
     return {
+        **delivery,
         "id": outbox.id,
         "dedup_key": outbox.dedup_key,
         "mode": outbox.mode,
         "status": outbox.status,
+        "send_result": outbox.send_result,
         "receipt_status": outbox.receipt_status or "unknown",
-        "attempts": len(attempts),
-        "failed_attempts": len(failures),
-        "successful_attempts": len(successes),
-        "first_attempt_ok": first_ok,
-        "last_ok_attempt": last_no,
-        "first_attempt_at": attempts[0].at.isoformat() if attempts else None,
-        "first_failed_at": failures[0].at.isoformat() if failures else None,
-        "last_ok_at": last.at.isoformat() if last is not None else None,
-        "gap_hours": gap,
-        "execution_source": source,
-        "recovery_basis": "execution_source" if source_known else "attempt_heuristic",
-        "source_job_run_id": outbox.source_job_run_id,
-        "recovery": recovery,
-        "message_id": (last.detail or {}).get("message_id") if last is not None else None,
+        "failed_attempts": delivery["failed"],
+        "successful_attempts": delivery["successful"],
         "processed_at": _iso(outbox.processed_at),
     }
 
@@ -338,6 +281,38 @@ def _market_module(session: Session, day: dt.date, now: dt.datetime, due: bool) 
     )
 
 
+def _acceptance_result(run: JobRun | None, day: dt.date) -> dict:
+    if run is None:
+        return {}
+    result = dict(run.result or {})
+    # Earlier releases sometimes stored a later re-evaluation on the original
+    # scheduled row. Its generation date survives even when the run id is reused.
+    generated = result.get("generated_at")
+    original_evaluation = True
+    if generated is not None:
+        try:
+            stamp = dt.datetime.fromisoformat(generated)
+            original_evaluation = (
+                stamp.tzinfo is not None
+                and stamp.astimezone(CST).date() == day
+                and run.started_at <= stamp
+                and (run.finished_at is None or stamp <= run.finished_at)
+            )
+        except (ValueError, TypeError):
+            original_evaluation = False
+    result["formal_evaluation"] = (
+        run.trigger == "timer"
+        and _job_day(run) == day
+        and original_evaluation
+        and result.get("formal_evaluation", True)
+    )
+    if not result["formal_evaluation"]:
+        result["natural_pass"] = False
+        if result.get("run_quality") == "natural":
+            result["run_quality"] = "reassessed"
+    return result
+
+
 def _signals_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]:
     run = session.scalar(
         select(EodRun)
@@ -346,7 +321,7 @@ def _signals_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]
         .limit(1)
     )
     acceptance = _latest_job(session, "signals.acceptance", day)
-    acceptance_result = (acceptance.result or {}) if acceptance is not None else {}
+    acceptance_result = _acceptance_result(acceptance, day)
     window = _latest_job(session, "signals.chain_window")
     window_result = (window.result or {}) if window is not None else {}
     window_day = _job_day(window)
@@ -494,6 +469,9 @@ def _reports_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]
     elif daily["status"] == "failed":
         status = "failed"
         gaps.append("daily_notification_failed")
+    elif daily["status"] in ("pending", "sending"):
+        status = "warning"
+        gaps.append("daily_notification_pending")
     elif daily["mode"] != "live":
         status = "warning"
         gaps.append("daily_notification_shadow")
@@ -581,6 +559,24 @@ def _ops_module(session: Session, day: dt.date, now: dt.datetime) -> dict[str, A
     )
 
 
+def _quality_sample(session: Session, day: dt.date) -> dict:
+    # A later CLI/manual review can explain a failure but must never replace
+    # the trading day's official sample (including a previously earned PASS).
+    runs = session.scalars(
+        select(JobRun)
+        .where(JobRun.job_name == "signals.acceptance", JobRun.result["date"].astext == day.isoformat())
+        .order_by(JobRun.started_at.desc(), JobRun.id.desc())
+    )
+    latest = None
+    for run in runs:
+        result = _acceptance_result(run, day)
+        if result["formal_evaluation"]:
+            return result
+        if latest is None:
+            latest = result
+    return latest or {}
+
+
 def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int = 10) -> list[dict[str, Any]]:
     days = _open_days(session, day, limit=limit)
     out: list[dict[str, Any]] = []
@@ -591,8 +587,7 @@ def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int
             .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
             .limit(1)
         )
-        acceptance = _latest_job(session, "signals.acceptance", current)
-        acceptance_result = (acceptance.result or {}) if acceptance is not None else {}
+        acceptance_result = _quality_sample(session, current)
         window = _latest_job(session, "signals.chain_window")
         window_result = (window.result or {}) if window is not None else {}
         window_row = next(
@@ -607,13 +602,11 @@ def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int
             quality = "failed"
         elif acceptance_result.get("verdict") == "WARN":
             quality = "warn"
-        elif daily and daily["recovery"] in ("natural", "retry", "manual"):
-            quality = f"{daily['recovery']}_recovered" if daily["recovery"] != "natural" else "natural"
+        elif daily and daily["recovery"] in ("retry", "manual"):
+            quality = f"{daily['recovery']}_recovered"
         else:
             quality = "incomplete"
         natural = acceptance_result.get("natural_pass")
-        if natural is None and acceptance_result.get("verdict") == "PASS" and quality == "natural":
-            natural = True
         out.append(
             {
                 "business_date": current.isoformat(),

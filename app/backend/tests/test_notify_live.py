@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
+import threading
 from datetime import date
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -13,6 +17,7 @@ from sqlalchemy.orm import Session
 from qp.jobs import JOBS, run_job
 from qp.jobs.builtin import enqueue
 from qp.models.notify import DeliveryAttempt, Outbox
+from qp.models.ops import Alert
 from qp.notify.render import render_outbox
 from qp.notify.telegram import SendResult, TelegramError, TelegramSender
 
@@ -21,6 +26,7 @@ DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 
 def _clean_outbox(engine) -> None:
     with Session(engine) as s:
+        s.execute(delete(Alert).where(Alert.key.like("notify:outbox:%")))
         s.execute(delete(DeliveryAttempt))
         s.execute(delete(Outbox))
         s.commit()
@@ -307,3 +313,149 @@ def test_render_daily_report_macro_detail_handles_partial_and_missing():
     assert "宏观明细" not in empty and "宏观数据：完整" in empty
     no_macro = json.loads(_daily_payload())
     assert "宏观明细" not in render_outbox(_daily_row(no_macro))
+
+
+@pytest.mark.parametrize("scenario", ["recover", "offline", "lost_receipt", "worker_crash"])
+def test_notification_timer_recovery(engine, monkeypatch, tmp_path, clean_outbox, scenario):
+    _live_env(monkeypatch, tmp_path)
+    calls = []
+    delivered = []
+
+    def simulate(request, *, timeout):
+        calls.append(request)
+        if scenario == "offline" or (scenario == "recover" and len(calls) == 1):
+            raise TelegramError("network_error", retryable=True, detail="connect:gaierror")
+        delivered.append(request.data)
+        if scenario == "lost_receipt":
+            raise TimeoutError()
+        if scenario == "worker_crash":
+            raise RuntimeError("worker stopped before receipt commit")
+        return io.BytesIO(b'{"ok":true,"result":{"message_id":123}}')
+
+    sender = TelegramSender(token="test", chat_id="test", api_base="https://fake.invalid")
+    monkeypatch.setattr(sender._opener, "open", simulate)
+    monkeypatch.setattr(TelegramSender, "from_settings", lambda st: sender)
+    with Session(engine) as s:
+        s.add(_row("watchdog:2030-03-01:daily", mode="live"))
+        s.commit()
+    # Includes empty ticks after a terminal outcome and restart after a crash.
+    for _ in range(7):
+        run_job(engine, "notify.send", trigger="timer")
+    with Session(engine) as s:
+        row = s.scalars(select(Outbox)).one()
+        attempts = s.scalars(
+            select(DeliveryAttempt).where(DeliveryAttempt.outbox_id == row.id).order_by(DeliveryAttempt.id)
+        ).all()
+        alerts = s.scalars(select(Alert).where(Alert.key == f"notify:outbox:{row.id}")).all()
+        assert all(a.detail["send_job_run_id"] for a in attempts)
+        if scenario == "recover":
+            assert len(calls) == 2 and len(delivered) == 1
+            assert [a.ok for a in attempts] == [False, True]
+            assert attempts[-1].detail["message_id"] == 123 and row.status == "sent" and not alerts
+        else:
+            offline = scenario == "offline"
+            assert len(calls) == len(attempts) == (5 if offline else 1)
+            assert len(delivered) == (0 if offline else 1)
+            error = "network_error" if offline else "delivery_unknown"
+            assert row.status == "failed" and row.send_result == f"failed:{error}"
+            assert len(alerts) == 1 and alerts[0].state == "firing"
+            assert alerts[0].detail["error"] == error and alerts[0].detail["attempt_id"] == attempts[-1].id
+            assert attempts[-1].ok is (False if offline else None)
+
+
+def test_pending_legacy_unknown_is_held_without_resend(engine, clean_outbox):
+    with Session(engine) as s:
+        row = _row("legacy-unknown", mode="live")
+        s.add(row)
+        s.flush()
+        s.add(
+            DeliveryAttempt(
+                outbox_id=row.id,
+                mode="live",
+                ok=False,
+                detail={"attempt": 1, "retryable": True, "error": "network_error", "detail": "URLError"},
+            )
+        )
+        s.commit()
+    run = run_job(engine, "notify.send", trigger="timer")
+    assert run.result["failed"] == 1
+    with Session(engine) as s:
+        assert s.scalars(select(Outbox)).one().send_result == "failed:delivery_unknown"
+        assert len(s.scalars(select(DeliveryAttempt)).all()) == 1
+
+
+@pytest.mark.parametrize("drop_receipt", [False, True])
+def test_closed_connection_before_post_and_after_accept(engine, monkeypatch, tmp_path, clean_outbox, drop_receipt):
+    _live_env(monkeypatch, tmp_path)
+    received = []
+
+    class LocalTelegram(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(self.rfile.read(int(self.headers["Content-Length"])))
+            if drop_receipt:
+                return  # accepted the message, then closed before the status line
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok":true,"result":{"message_id":501}}')
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), LocalTelegram) as server:
+        monkeypatch.setenv("QP_TELEGRAM_API_BASE", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+
+            def offline(self):
+                raise ConnectionRefusedError()
+
+            with Session(engine) as s:
+                s.add(_row("watchdog:2030-03-01:daily", mode="live"))
+                s.commit()
+            with monkeypatch.context() as mp:
+                mp.setattr(http.client.HTTPConnection, "connect", offline)
+                assert run_job(engine, "notify.send", trigger="timer").result["retry"] == 1
+            assert not received
+            after_reconnect = run_job(engine, "notify.send", trigger="timer")
+            assert after_reconnect.result["failed" if drop_receipt else "sent"] == 1
+            assert run_job(engine, "notify.send", trigger="timer").result["sent"] == 0
+            assert len(received) == 1
+            with Session(engine) as s:
+                row = s.scalars(select(Outbox)).one()
+                assert row.send_result == ("failed:delivery_unknown" if drop_receipt else "sent")
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_second_worker_cannot_take_committed_sending_claim(engine, monkeypatch, tmp_path, clean_outbox):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _live_env(monkeypatch, tmp_path)
+    claimed, release = threading.Event(), threading.Event()
+    calls = []
+
+    def hold(self, message):
+        calls.append(message)
+        claimed.set()
+        assert release.wait(10)
+        return SendResult(message_id=501, latency_ms=1)
+
+    monkeypatch.setattr(TelegramSender, "send", hold)
+    with Session(engine) as s:
+        s.add(_row("watchdog:2030-03-01:daily", mode="live"))
+        s.commit()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(run_job, engine, "notify.send", trigger="timer")
+        try:
+            assert claimed.wait(10)
+            with Session(engine) as s:
+                assert s.scalars(select(Outbox)).one().status == "sending"
+                assert s.scalars(select(DeliveryAttempt)).one().ok is None
+            assert run_job(engine, "notify.send", trigger="timer").status == "skipped_locked"
+        finally:
+            release.set()
+        assert first.result().result["sent"] == 1
+    assert len(calls) == 1

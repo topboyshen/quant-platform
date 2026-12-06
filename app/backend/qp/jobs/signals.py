@@ -341,7 +341,7 @@ def acceptance_job(ctx: JobContext) -> dict:
         day = acceptance.latest_decision_date(session, today)
         if day is None:
             return {"ok": False, "reason": "no_runs", "upstream_gate": gate}
-        out = acceptance.evaluate(session, day, today=today)
+        out = acceptance.evaluate(session, day, today=today, evaluation_run_id=ctx.run_id)
     out["upstream_gate"] = gate
     out["ok"] = out["verdict"] != "FAIL"
     return out
