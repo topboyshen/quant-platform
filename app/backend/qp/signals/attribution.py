@@ -13,6 +13,7 @@ coverage block and warnings make that limitation explicit.
 from __future__ import annotations
 
 import datetime as dt
+import math
 import statistics
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -52,6 +53,44 @@ STATUS_LABELS = {
 # new result, long enough that a healthy collector with sparse signals should
 # still have produced one for at least one horizon.
 OUTCOME_STALE_DAYS = 14
+SIGNIFICANCE_MIN_CLUSTERS = 5
+# Two-sided 97.5% Student-t quantiles. Values for df between table rows use the
+# next lower (more conservative) row; df > 120 uses the normal 1.96.
+_T975 = {
+    1: 12.706,
+    2: 4.303,
+    3: 3.182,
+    4: 2.776,
+    5: 2.571,
+    6: 2.447,
+    7: 2.365,
+    8: 2.306,
+    9: 2.262,
+    10: 2.228,
+    11: 2.201,
+    12: 2.179,
+    13: 2.160,
+    14: 2.145,
+    15: 2.131,
+    16: 2.120,
+    17: 2.110,
+    18: 2.101,
+    19: 2.093,
+    20: 2.086,
+    21: 2.080,
+    22: 2.074,
+    23: 2.069,
+    24: 2.064,
+    25: 2.060,
+    26: 2.056,
+    27: 2.052,
+    28: 2.048,
+    29: 2.045,
+    30: 2.042,
+    40: 2.021,
+    60: 2.000,
+    120: 1.980,
+}
 
 
 def _now() -> dt.datetime:
@@ -115,6 +154,87 @@ def _stats(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "profit_factor": (gross_win / gross_loss) if gross_loss else None,
         "sample_status": status,
         "sample_status_label": STATUS_LABELS[status],
+    }
+
+
+def _t_critical(df: int) -> float | None:
+    if df <= 0:
+        return None
+    for value in sorted(_T975):
+        if df <= value:
+            return _T975[value]
+    return 1.960
+
+
+def _metric_significance(values: Sequence[tuple[float, str]]) -> dict[str, Any]:
+    if not values:
+        return {
+            "n": 0,
+            "clusters": 0,
+            "avg": None,
+            "standard_error": None,
+            "ci_low": None,
+            "ci_high": None,
+            "crosses_zero": False,
+            "insufficient": True,
+        }
+    numbers = [value for value, _ in values]
+    n = len(numbers)
+    mean = statistics.mean(numbers)
+    clusters: dict[str, list[float]] = defaultdict(list)
+    for value, key in values:
+        clusters[key].append(value)
+    groups = len(clusters)
+    if groups <= 1:
+        standard_error = None
+        ci_low = ci_high = None
+    else:
+        # Cluster-robust variance of the mean: sum_g (sum_i (x_i - mean))^2,
+        # scaled by G/(G-1) to correct the finite number of clusters.
+        residual_sums = [sum(value - mean for value in group) for group in clusters.values()]
+        variance = (groups / (groups - 1)) * sum(residual**2 for residual in residual_sums) / (n * n)
+        standard_error = math.sqrt(variance)
+        critical = _t_critical(groups - 1)
+        if critical is None:
+            ci_low = ci_high = None
+        else:
+            ci_low = mean - critical * standard_error
+            ci_high = mean + critical * standard_error
+    return {
+        "n": n,
+        "clusters": groups,
+        "avg": mean,
+        "standard_error": standard_error,
+        "ci_low": ci_low,
+        "ci_high": ci_high,
+        "crosses_zero": ci_low is not None and ci_high is not None and ci_low <= 0 <= ci_high,
+        "insufficient": n < SAMPLE_THRESHOLD or groups < SIGNIFICANCE_MIN_CLUSTERS,
+    }
+
+
+def _significance(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Cluster-robust 95% CI by entry date (fallback decision date)."""
+    net: list[tuple[float, str]] = []
+    excess: list[tuple[float, str]] = []
+    for index, row in enumerate(rows):
+        day = _as_date(row.get("entry_date")) or _as_date(row.get("trade_date"))
+        key = day.isoformat() if day is not None else f"row:{index}"
+        if row.get("net_return") is not None:
+            net.append((float(row["net_return"]), key))
+        if row.get("excess_return") is not None:
+            excess.append((float(row["excess_return"]), key))
+    net_result = _metric_significance(net)
+    excess_result = _metric_significance(excess)
+    return {
+        "cluster": "entry_date",
+        "method": "cluster-robust 95% t",
+        "min_clusters": SIGNIFICANCE_MIN_CLUSTERS,
+        "n": net_result["n"],
+        "clusters": net_result["clusters"],
+        "insufficient": net_result["insufficient"] or excess_result["insufficient"],
+        "crosses_zero": net_result["crosses_zero"] or excess_result["crosses_zero"],
+        "net": net_result,
+        "excess": excess_result,
     }
 
 
@@ -368,6 +488,43 @@ def _warnings(report: dict[str, Any]) -> list[dict[str, str]]:
                 ),
             }
         )
+    significance = report.get("significance") or {}
+    executable_sig = significance.get("executable") or {}
+    eligible_sig = significance.get("eligible") or {}
+    if executable_sig.get("n"):
+        if executable_sig.get("insufficient"):
+            warnings.append(
+                {
+                    "code": "executable_significance_insufficient",
+                    "message": (
+                        f"可执行样本 {executable_sig.get('n')} 条、"
+                        f"{executable_sig.get('clusters')} 个入场日，显著性不足"
+                        f"（阈值 {SAMPLE_THRESHOLD} 条 / {SIGNIFICANCE_MIN_CLUSTERS} 个入场日）。"
+                    ),
+                }
+            )
+        elif executable_sig.get("crosses_zero"):
+            excess = executable_sig.get("excess") or {}
+            warnings.append(
+                {
+                    "code": "executable_ci_crosses_zero",
+                    "message": (
+                        f"可执行超额 95% CI [{_pct(excess.get('ci_low'))}, {_pct(excess.get('ci_high'))}] "
+                        "跨 0，不能判定为正。"
+                    ),
+                }
+            )
+    if eligible_sig.get("n") and not eligible_sig.get("insufficient") and eligible_sig.get("crosses_zero"):
+        excess = eligible_sig.get("excess") or {}
+        warnings.append(
+            {
+                "code": "eligible_ci_crosses_zero",
+                "message": (
+                    f"合格样本超额 95% CI [{_pct(excess.get('ci_low'))}, {_pct(excess.get('ci_high'))}] "
+                    "跨 0，不能判定为正。"
+                ),
+            }
+        )
     return warnings
 
 
@@ -428,6 +585,7 @@ def build_report(
             "unclassified": "角色无法判定的成熟结果，不计入基线/反事实/可执行",
             "eligible": "当前资格判定为 eligible 的成熟结果",
             "triggered": "当前信号状态为 triggered 的成熟结果",
+            "significance": "按 entry_date 聚类的稳健 95% 置信区间；clusters 是入场日数，不是行数",
             "sample_status": "eligible_n 达到阈值才为 sufficient",
         },
         "fill_validation": "incomplete",
@@ -446,6 +604,14 @@ def build_report(
         },
         "eligible": _stats(eligible),
         "triggered": _stats(triggered),
+        "significance": {
+            "overall": _significance(matured),
+            "baseline": _significance(baseline_rows),
+            "counterfactual": _significance(counterfactual_rows),
+            "executable": _significance(executable_rows),
+            "eligible": _significance(eligible),
+            "unclassified": _significance(unclassified_rows),
+        },
         "sample": {
             "decisions": len(enriched),
             "triggered": sum(1 for row in enriched if row.get("signal_state") == "triggered"),
@@ -544,8 +710,21 @@ def markdown(data: dict[str, Any]) -> str:
         f"平均超额 {_pct(data['executable']['avg_excess_return'])}",
         f"- 合格样本：胜率 {_pct(data['eligible']['win_rate'])}，平均净收益 {_pct(data['eligible']['avg_net_return'])}，"
         f"平均超额 {_pct(data['eligible']['avg_excess_return'])}",
-        "",
     ]
+    for label, key in (("获准记录", "executable"), ("合格样本", "eligible")):
+        block = (data.get("significance") or {}).get(key) or {}
+        if not block.get("n"):
+            continue
+        excess = block.get("excess") or {}
+        if excess.get("ci_low") is None:
+            lines.append(f"- {label}显著性：置信区间不可计算（n={block.get('n')}，G={block.get('clusters')}）")
+        else:
+            lines.append(
+                f"- {label}显著性：平均超额 {_pct(excess.get('avg'))}，"
+                f"95% CI [{_pct(excess.get('ci_low'))}, {_pct(excess.get('ci_high'))}]"
+                f"（n={block.get('n')}，G={block.get('clusters')}）"
+            )
+    lines.append("")
     for warning in data["warnings"]:
         lines.append(f"> 警告：{warning['message']}")
     if data["warnings"]:
