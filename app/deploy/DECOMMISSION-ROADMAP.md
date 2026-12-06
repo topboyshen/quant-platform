@@ -74,9 +74,10 @@ in the freeze baseline above.
   count 12:03, `.126` calendar explicit-closed conflict 16:31.
 - **2026-11-30:** `.127` outcome/backup joint fix 11:00, `.128` research-compare
   report preservation 11:52.
-- **2026-12-06:** `.130` deployed (PR #116 price basis/calendar maturity;
-  PR #117 A8 notification retry and natural-acceptance guard); remains an
-  in-freeze correctness release.
+- **2026-12-06 09:17:** `.129` deployed (PR #116 price basis/calendar maturity);
+  remains an in-freeze correctness release.
+- **2026-12-06 10:34:** `.130` deployed (PR #117 A8 notification retry and
+  natural-acceptance guard); remains an in-freeze correctness release.
 - **2026-12-06 13:07:** `.131` deployed (PR #118–#122: docs refresh, frontend
   dev security updates, legacy terser, Dependabot ignore, `RETIRED_UNITS`);
   remains an in-freeze correctness release.

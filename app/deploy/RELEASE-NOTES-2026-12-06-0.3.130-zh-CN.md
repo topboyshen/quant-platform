@@ -23,9 +23,10 @@
 
 ## 2. 发布内容
 
-- **PR #116**（合并提交 `721fd0436725c52815658480bc00eb7e952e3f23`，
-  2026-12-06 09:14:51 CST）：收益 `price_basis` 冲突门禁与交易日历
-  `calendar_coverage(not_mature)`；生产 `outcomes.py` 已可见 `calendar_coverage`。
+- **PR #116 不在本版本首次发布**：它由同日 `0.3.129-outcomes-calendar-95a6d6b4`
+  （2026-12-06 09:17 激活）发布，见
+  [`RELEASE-NOTES-2026-12-06-0.3.129-zh-CN.md`](RELEASE-NOTES-2026-12-06-0.3.129-zh-CN.md)；
+  `.130` 的主体是 PR #117。
 - **PR #117**（合并提交 `4e7b7a2558011eadda76a03fc4052e61583bb663`，
   2026-12-06 10:20:09 CST）：收紧出站重试范围、隔离正式截止后的回执，
   验证自然 EOD 验收，并验证竞争发送者不能取得持久的 in-flight 认领。
@@ -45,8 +46,9 @@
 
 - 未取得 `ACTIVATE_OK` 激活回执、部署前备份路径与 SHA256、`CONTENT.sha256`
   完整值、内容文件数和发布键。
-- 仓库内暂未发现 `0.3.129` 的任何发布记录；版本序列从 `.128` 直接到 `.130`，
-  原因待核实。
+- `0.3.129` 已事后补录
+  [`RELEASE-NOTES-2026-12-06-0.3.129-zh-CN.md`](RELEASE-NOTES-2026-12-06-0.3.129-zh-CN.md)；
+  本核查版仍缺 `.130` 自身的 `ACTIVATE_OK`、备份与内容清单。
 - 上述缺口补齐后，应把本文从「核查版」更新为正式发布记录，并同步
   [`FREEZE-BASELINE-2026-11-24.md`](FREEZE-BASELINE-2026-11-24.md) 的
   Release record 指向。
