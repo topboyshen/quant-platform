@@ -107,6 +107,7 @@ class TargetDecision(Base):
     risk_level: Mapped[str | None] = mapped_column(String(24))
     reason_code: Mapped[str] = mapped_column(String(64), nullable=False)
     reference_close: Mapped[float | None] = mapped_column(Numeric(18, 4))
+    reference_price_basis: Mapped[str | None] = mapped_column(String(16))
     raw_trigger_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     raw_signals: Mapped[list[Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb"), default=list

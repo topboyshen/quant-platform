@@ -241,14 +241,14 @@ def rejection_map(rejected: Iterable[dict]) -> dict[dt.date, str]:
     return reasons
 
 
-def frame_for(
+def frame_with_basis_for(
     fetcher: Any,
     code: str,
     *,
     as_of: dt.date,
     invalid: list[dict[str, Any]] | None = None,
-) -> tuple[list[DailyBar], dict[dt.date, str]]:
-    """Fetch and normalise one symbol, reporting rejected rows with its identity."""
+) -> tuple[list[DailyBar], dict[dt.date, str], str | None]:
+    """Fetch one symbol with its verified price basis and rejected rows."""
     result = fetcher.get(code)
     if not isinstance(result, KlineResult):
         raise TypeError("outcome fetcher must return KlineResult")
@@ -260,7 +260,19 @@ def frame_for(
     ]
     if invalid is not None:
         invalid.extend(rejected)
-    return bars, rejection_map(rejected)
+    return bars, rejection_map(rejected), result.price_basis
+
+
+def frame_for(
+    fetcher: Any,
+    code: str,
+    *,
+    as_of: dt.date,
+    invalid: list[dict[str, Any]] | None = None,
+) -> tuple[list[DailyBar], dict[dt.date, str]]:
+    """Fetch one symbol for callers that only need prices and rejections."""
+    bars, rejections, _ = frame_with_basis_for(fetcher, code, as_of=as_of, invalid=invalid)
+    return bars, rejections
 
 
 def evaluate_pending(
@@ -347,17 +359,18 @@ def evaluate_pending(
         return summary
     summary["benchmark_ok"] = True
     completed = _completed_horizons(session, [decision.id for decision in decisions])
-    frames: dict[str, tuple[list[DailyBar], dict[dt.date, str]]] = {}
+    frames: dict[str, tuple[list[DailyBar], dict[dt.date, str], str | None]] = {}
     for decision in decisions:
         summary["checked"] += 1
         try:
             if decision.code not in frames:
-                frames[decision.code] = frame_for(fetcher, decision.code, as_of=as_of, invalid=invalid_bars)
-            code_bars, code_rejections = frames[decision.code]
+                frames[decision.code] = frame_with_basis_for(fetcher, decision.code, as_of=as_of, invalid=invalid_bars)
+            code_bars, code_rejections, code_price_basis = frames[decision.code]
             payload = {
                 "decision_id": decision.id,
                 "decision_date": decision.decision_date,
                 "reference_close": (float(decision.reference_close) if decision.reference_close is not None else None),
+                "price_basis": decision.reference_price_basis,
                 "completed_horizons": completed.get(decision.id, set()),
             }
             gaps: list[dict[str, Any]] = []
@@ -371,6 +384,7 @@ def evaluate_pending(
                 code_rejections=code_rejections,
                 benchmark_rejections=benchmark_rejections,
                 data_gaps=gaps,
+                code_price_basis=code_price_basis,
             )
             for gap in gaps:
                 gap["code"] = decision.code

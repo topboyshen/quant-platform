@@ -24,7 +24,7 @@ from qp.signals.outcome_core import (
     evaluate_decision,
     normalise_bars,
 )
-from qp.signals.outcome_pending import calendar_coverage, frame_for, rejection_map
+from qp.signals.outcome_pending import calendar_coverage, frame_with_basis_for, rejection_map
 
 _PUBLISHED_NUMBERS = {
     "entry_price": ChainOutcome.entry_fill.type,
@@ -85,7 +85,7 @@ def reconcile_recorded(
     lists the affected rows (impact assessment before a release).
 
     A published price basis conflict is kept until valid same-day prices match
-    the stored reference close.
+    the stored reference close and its known basis.
     """
     settings = settings or OutcomeSettings()
     as_of = as_of or now_cst().date()
@@ -154,13 +154,13 @@ def reconcile_recorded(
         return summary
     gaps: list[dict[str, Any]] = []
     affected_rows: list[dict[str, Any]] = []
-    frames: dict[str, tuple[list[DailyBar], dict[dt.date, str]]] = {}
+    frames: dict[str, tuple[list[DailyBar], dict[dt.date, str], str | None]] = {}
     for decision in decisions:
         summary["checked"] += 1
         try:
             if decision.code not in frames:
-                frames[decision.code] = frame_for(fetcher, decision.code, as_of=as_of, invalid=invalid_bars)
-            code_bars, code_rejections = frames[decision.code]
+                frames[decision.code] = frame_with_basis_for(fetcher, decision.code, as_of=as_of, invalid=invalid_bars)
+            code_bars, code_rejections, code_price_basis = frames[decision.code]
             recorded = (
                 select(DecisionOutcome)
                 .where(DecisionOutcome.decision_id == decision.id)
@@ -178,6 +178,7 @@ def reconcile_recorded(
                         "decision_id": decision.id,
                         "decision_date": decision.decision_date,
                         "reference_close": reference_close,
+                        "price_basis": decision.reference_price_basis,
                         "completed_horizons": set(),
                     },
                     code_bars=code_bars,
@@ -188,6 +189,7 @@ def reconcile_recorded(
                     code_rejections=code_rejections,
                     benchmark_rejections=benchmark_rejections,
                     data_gaps=decision_gaps,
+                    code_price_basis=code_price_basis,
                 )
             }
             _apply_storage_precision(session, recomputed)
@@ -216,7 +218,13 @@ def reconcile_recorded(
                 if (
                     latest["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
                     and row["fill_reason"] != PRICE_BASIS_CONFLICT_REASON
-                    and not decision_close_matches_reference(code_bars, decision.decision_date, reference_close)
+                    and not decision_close_matches_reference(
+                        code_bars,
+                        decision.decision_date,
+                        reference_close,
+                        reference_price_basis=decision.reference_price_basis,
+                        code_price_basis=code_price_basis,
+                    )
                 ):
                     summary["waiting_data"] += 1
                     continue
@@ -226,6 +234,10 @@ def reconcile_recorded(
                     summary["unchanged"] += 1
                     continue
                 summary["affected"] += 1
+                recomputed_metrics = {**after, "fill_status": row["fill_status"]}
+                for name in ("decision_price_basis", "series_price_basis"):
+                    if name in row["details"]:
+                        recomputed_metrics[name] = row["details"][name]
                 detail = {
                     "decision_id": decision.id,
                     "code": decision.code,
@@ -237,7 +249,7 @@ def reconcile_recorded(
                     },
                     "latest_revision": latest["revision"],
                     "published": before,
-                    "recomputed": {**after, "fill_status": row["fill_status"]},
+                    "recomputed": recomputed_metrics,
                 }
                 affected_rows.append(detail)
                 if dry_run:

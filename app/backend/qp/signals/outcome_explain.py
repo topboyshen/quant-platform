@@ -79,6 +79,8 @@ _EVIDENCE_KEYS = (
     "price_basis",
     "price_basis_source",
     "price_basis_conflict",
+    "decision_price_basis",
+    "series_price_basis",
     "conflict_kind",
     "conflict_kinds",
     "reference_close",

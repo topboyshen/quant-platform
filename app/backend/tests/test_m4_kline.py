@@ -1,18 +1,23 @@
 """K-line source adapters: parsing, normalisation, fallback and publication lag."""
 
 import datetime as dt
+from types import SimpleNamespace
 
 import pytest
 
 from qp.market.http import FetchError
 from qp.market.kline import (
     DEFAULT_SOURCES,
+    EASTMONEY_URL,
+    SINA_URL,
+    TENCENT_URL,
     DailyBar,
     KlineFetcher,
     bar_invalid_reason,
     exchange_prefixed_code,
     fetch_akshare_bars,
     fetch_sina_bars,
+    fetch_tencent_bars,
     normalize_bars,
     parse_eastmoney_klines,
     parse_sina_klines,
@@ -73,6 +78,56 @@ def test_parse_tencent_orders_ohlcv():
     assert bars[-1].date == END
 
 
+@pytest.mark.parametrize(
+    ("symbol", "series_key", "basis", "captured_row"),
+    [
+        # Tencent's qfq request returned qfqday for 510050 and day for 399001.
+        ("sh510050", "qfqday", "qfq", ["2026-12-01", "2.905", "2.913", "2.913", "2.892", "7048783.000"]),
+        ("sz399001", "day", "raw", ["2026-12-04", "11090.490", "10701.060", "11147.610", "10701.060", "710847894.000"]),
+    ],
+)
+def test_fetcher_labels_tencent_prices_from_the_response_field(monkeypatch, symbol, series_key, basis, captured_row):
+    end = dt.date.fromisoformat(captured_row[0])
+    rows = tencent_rows(business_days(29, end - dt.timedelta(days=1))) + [captured_row]
+
+    def fake_fetch(url, **kwargs):
+        if url == EASTMONEY_URL:
+            raise FetchError("eastmoney_kline:http_502")
+        assert url == f"{TENCENT_URL}?param={symbol},day,,,280,qfq"
+        assert kwargs["proxy"] is False
+        return SimpleNamespace(json=lambda: {"code": 0, "data": {symbol: {series_key: rows}}})
+
+    monkeypatch.setattr("qp.market.kline.http.fetch", fake_fetch)
+    result = KlineFetcher(wait_seconds=0).get(symbol[2:], required_date=end)
+    assert result.source == "tencent_kline"
+    assert result.price_basis == basis
+    assert result.bars[-1].close == float(captured_row[2])
+    assert fetch_tencent_bars(symbol[2:]) == result.bars
+
+
+@pytest.mark.parametrize("tencent_error", ["date_mismatch", "FetchError"])
+def test_unusable_tencent_series_does_not_label_winning_source(monkeypatch, tencent_error):
+    prior = business_days(2)[0]
+    adjusted = tencent_rows(business_days(30, prior)) if tencent_error == "date_mismatch" else [["malformed"]]
+
+    def fake_fetch(url, **kwargs):
+        if url == EASTMONEY_URL:
+            raise FetchError("eastmoney_kline:http_502")
+        if url.startswith(TENCENT_URL):
+            # A malformed non-empty qfqday still fails over to the next source.
+            entry = {"qfqday": adjusted, "day": tencent_rows(business_days(30))}
+            return SimpleNamespace(json=lambda: {"code": 0, "data": {"sh510050": entry}})
+        assert url == SINA_URL
+        return SimpleNamespace(json=lambda: sina_rows(business_days(30)))
+
+    monkeypatch.setattr("qp.market.kline.http.fetch", fake_fetch)
+    result = KlineFetcher(wait_seconds=0).get("510050", required_date=END, previous_session=prior)
+    assert result.source == "sina_kline"
+    assert result.bars[-1].date == END
+    assert result.price_basis is None
+    assert result.attempts[1]["error"] == tencent_error
+
+
 def test_parse_sina_orders_ohlcv_and_is_a_default_fallback():
     bars = parse_sina_klines(sina_rows(business_days(30)))
     assert bars[-1].close == 11.0 and bars[-1].high == 12.0
@@ -125,6 +180,7 @@ def test_fetcher_falls_back_to_second_source():
     fetcher = KlineFetcher(wait_seconds=0, sources=[("eastmoney", broken), ("tencent", good)])
     result = fetcher.get("510300", required_date=END, previous_session=business_days(2)[0])
     assert result.source == "tencent" and result.bars[-1].date == END
+    assert result.price_basis is None
     assert [a["source"] for a in result.attempts] == ["eastmoney", "tencent"]
     assert result.publication_lag is False
 

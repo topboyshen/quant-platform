@@ -16,7 +16,7 @@ import json
 import math
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from qp.market import http
@@ -61,6 +61,7 @@ class KlineResult:
     attempts: list[dict] = field(default_factory=list)
     publication_lag: bool = False
     rejected: list[dict] = field(default_factory=list)
+    price_basis: str | None = None
 
 
 def bar_invalid_reason(bar: DailyBar) -> str | None:
@@ -191,7 +192,7 @@ def fetch_eastmoney_bars(code: str, days: int = DEFAULT_HISTORY_DAYS) -> list[Da
         raise FetchError(f"eastmoney_kline:{exc}") from None
 
 
-def fetch_tencent_bars(code: str, days: int = DEFAULT_HISTORY_DAYS) -> list[DailyBar]:
+def _fetch_tencent_series(code: str, days: int) -> KlineResult:
     tencent_code = exchange_prefixed_code(code)
     url = f"{TENCENT_URL}?param={tencent_code},day,,,{days + 30},qfq"
     try:
@@ -201,11 +202,16 @@ def fetch_tencent_bars(code: str, days: int = DEFAULT_HISTORY_DAYS) -> list[Dail
     if payload.get("code") != 0:
         raise FetchError("tencent_kline:bad_code")
     entry = (payload.get("data") or {}).get(tencent_code) or {}
-    items = entry.get("qfqday") or entry.get("day") or []
+    adjusted = entry.get("qfqday")
+    items = adjusted or entry.get("day") or []
     try:
-        return parse_tencent_klines(items)
+        return KlineResult(bars=parse_tencent_klines(items), price_basis="qfq" if adjusted else "raw")
     except ValueError as exc:
         raise FetchError(f"tencent_kline:{exc}") from None
+
+
+def fetch_tencent_bars(code: str, days: int = DEFAULT_HISTORY_DAYS) -> list[DailyBar]:
+    return _fetch_tencent_series(code, days).bars
 
 
 def fetch_sina_bars(code: str, days: int = DEFAULT_HISTORY_DAYS) -> list[DailyBar]:
@@ -232,9 +238,11 @@ def fetch_akshare_bars(code: str, days: int = DEFAULT_HISTORY_DAYS) -> list[Dail
     raise FetchError("akshare_unavailable")
 
 
-DEFAULT_SOURCES: list[tuple[str, Callable[[str, int], list[DailyBar]]]] = [
+type KlineSource = Callable[[str, int], list[DailyBar] | KlineResult]
+
+DEFAULT_SOURCES: list[tuple[str, KlineSource]] = [
     ("eastmoney_push2his", fetch_eastmoney_bars),
-    ("tencent_kline", fetch_tencent_bars),
+    ("tencent_kline", _fetch_tencent_series),
     ("sina_kline", fetch_sina_bars),
     ("akshare_kline", fetch_akshare_bars),
 ]
@@ -249,7 +257,7 @@ class KlineFetcher:
         *,
         wait_seconds: int | None = None,
         sleep: Callable[[float], None] = time.sleep,
-        sources: list[tuple[str, Callable[[str, int], list[DailyBar]]]] | None = None,
+        sources: Sequence[tuple[str, KlineSource]] | None = None,
     ):
         self.days = days
         self.wait_seconds = int(os.getenv("QP_EOD_STALE_RETRY_SECONDS", "45")) if wait_seconds is None else wait_seconds
@@ -279,7 +287,8 @@ class KlineFetcher:
             attempt = {"source": name, "rows": 0, "latest_date": None, "error": "", "rejected": 0}
             rejected: list[dict] = []
             try:
-                bars = normalize_bars(fetch(code, self.days), rejected=rejected)
+                fetched = fetch(code, self.days)
+                bars = normalize_bars(fetched.bars if isinstance(fetched, KlineResult) else fetched, rejected=rejected)
             except Exception as exc:  # source isolation: one adapter never kills the run
                 attempt["error"] = type(exc).__name__
                 out.attempts.append(attempt)
@@ -297,5 +306,7 @@ class KlineFetcher:
                 attempt["error"] = "date_mismatch"
                 continue
             out.bars, out.source = bars, name
+            if isinstance(fetched, KlineResult):
+                out.price_basis = fetched.price_basis
             return out
         return out
