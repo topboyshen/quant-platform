@@ -70,7 +70,7 @@ def test_health_public(client):
 
 
 def test_unauth_401(client):
-    for p in ("/api/auth/me", "/api/ops/job-runs", "/api/ops/health", "/api/ops/jobs"):
+    for p in ("/api/auth/me", "/api/ops/job-runs", "/api/ops/health", "/api/ops/jobs", "/api/ops/deliveries"):
         assert client.get(p).status_code == 401
 
 

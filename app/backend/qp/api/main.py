@@ -236,6 +236,8 @@ def ops_job_runs(
 def ops_health(p: Principal = Depends(require_auth), db: Session = Depends(get_db)) -> dict[str, Any]:
     # healthcheck and inventory write different checks in alternating runs; show the
     # latest observation per check instead of only the most recent run's rows.
+    from qp.notify import delivery_state
+
     checks = [
         {"check": h.check, "ok": h.ok, "value": h.value, "at": h.at, "detail": h.detail}
         for h in db.execute(
@@ -251,11 +253,28 @@ def ops_health(p: Principal = Depends(require_auth), db: Session = Depends(get_d
             "shadowed": counts.get("shadowed", 0),
             "sent": counts.get("sent", 0),
             "failed": counts.get("failed", 0),
+            "states": delivery_state.counts(db),
             "mode": st.notify_mode,
             "signals_mode": st.signals_notify_mode,
             "kill_switch": st.notify_kill_switch,
         },
     }
+
+
+@app.get("/api/ops/deliveries", dependencies=[Depends(require_scope("ops:read"))])
+def ops_deliveries(
+    limit: int = 50,
+    state: str | None = None,
+    p: Principal = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Delivery states and the original attempts for the ops page; read-only."""
+    from qp.notify import delivery_state
+
+    try:
+        return delivery_state.report(db, limit=limit, state=state)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 from qp.api.ops_m2 import router as _m2_router  # noqa: E402
