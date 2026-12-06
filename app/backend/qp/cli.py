@@ -182,6 +182,31 @@ def cmd_research_etf_score(a) -> int:
     return 0 if out.get("ok") else 1
 
 
+def cmd_research_etf_master_rehearsal(a) -> int:
+    """Read-only corporate-action rehearsal; never writes the master or score runs."""
+    from qp.research.etf_master_rehearsal import MasterRehearsalError, markdown, rehearse
+
+    if a.out and Path(a.out).resolve() == Path(a.master).resolve():
+        print(json.dumps({"ok": False, "error": "refusing_to_overwrite_master_with_report"}, ensure_ascii=False))
+        return 2
+    engine = None
+    url = a.score_db_url or os.getenv("QP_DATABASE_URL")
+    if not a.no_score_runs and url:
+        from qp.db import get_engine
+
+        engine = get_engine(url)
+    try:
+        report = rehearse(a.master, score_engine=engine, require_score_runs=a.require_score_runs)
+    except MasterRehearsalError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 2
+    text = markdown(report) if a.markdown else json.dumps(report, ensure_ascii=False, indent=2, default=str)
+    if a.out:
+        Path(a.out).write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    print(text, end="" if text.endswith("\n") else "\n")
+    return 0 if report["verdict"] == "READY" else 1
+
+
 def cmd_research_compare(a) -> int:
     from sqlalchemy.orm import Session
 
@@ -512,6 +537,14 @@ def main(argv: list[str] | None = None) -> int:
     re = rs.add_parser("etf-score")
     re.add_argument("--import", dest="import_path", required=True)
     re.set_defaults(fn=cmd_research_etf_score)
+    em = rs.add_parser("etf-master-rehearsal")
+    em.add_argument("--master", required=True, help="path to etf_master.sqlite (opened read-only)")
+    em.add_argument("--score-db-url", default=None, help="QP database URL; defaults to QP_DATABASE_URL")
+    em.add_argument("--no-score-runs", action="store_true", help="skip score-run impact lookup")
+    em.add_argument("--require-score-runs", action="store_true", help="block when score runs cannot be read")
+    em.add_argument("--markdown", action="store_true")
+    em.add_argument("--out", default=None)
+    em.set_defaults(fn=cmd_research_etf_master_rehearsal)
     rp = sub.add_parser("reports").add_subparsers(dest="sub", required=True)
     rpc = rp.add_parser("compare")
     rpc.add_argument("--date", required=True)
