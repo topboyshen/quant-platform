@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
-import socket
-import urllib.error
+import threading
 from datetime import date
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -323,7 +324,7 @@ def test_notification_timer_recovery(engine, monkeypatch, tmp_path, clean_outbox
     def simulate(request, *, timeout):
         calls.append(request)
         if scenario == "offline" or (scenario == "recover" and len(calls) == 1):
-            raise urllib.error.URLError(socket.gaierror())
+            raise TelegramError("network_error", retryable=True, detail="connect:gaierror")
         delivered.append(request.data)
         if scenario == "lost_receipt":
             raise TimeoutError()
@@ -381,3 +382,49 @@ def test_pending_legacy_unknown_is_held_without_resend(engine, clean_outbox):
     with Session(engine) as s:
         assert s.scalars(select(Outbox)).one().send_result == "failed:delivery_unknown"
         assert len(s.scalars(select(DeliveryAttempt)).all()) == 1
+
+
+@pytest.mark.parametrize("drop_receipt", [False, True])
+def test_closed_connection_before_post_and_after_accept(engine, monkeypatch, tmp_path, clean_outbox, drop_receipt):
+    _live_env(monkeypatch, tmp_path)
+    received = []
+
+    class LocalTelegram(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append(self.rfile.read(int(self.headers["Content-Length"])))
+            if drop_receipt:
+                return  # accepted the message, then closed before the status line
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ok":true,"result":{"message_id":501}}')
+
+        def log_message(self, *args):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), LocalTelegram) as server:
+        monkeypatch.setenv("QP_TELEGRAM_API_BASE", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+
+            def offline(self):
+                raise ConnectionRefusedError()
+
+            with Session(engine) as s:
+                s.add(_row("watchdog:2030-03-01:daily", mode="live"))
+                s.commit()
+            with monkeypatch.context() as mp:
+                mp.setattr(http.client.HTTPConnection, "connect", offline)
+                assert run_job(engine, "notify.send", trigger="timer").result["retry"] == 1
+            assert not received
+            after_reconnect = run_job(engine, "notify.send", trigger="timer")
+            assert after_reconnect.result["failed" if drop_receipt else "sent"] == 1
+            assert run_job(engine, "notify.send", trigger="timer").result["sent"] == 0
+            assert len(received) == 1
+            with Session(engine) as s:
+                row = s.scalars(select(Outbox)).one()
+                assert row.send_result == ("failed:delivery_unknown" if drop_receipt else "sent")
+        finally:
+            server.shutdown()
+            thread.join()

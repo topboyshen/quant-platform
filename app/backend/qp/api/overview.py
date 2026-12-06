@@ -300,7 +300,13 @@ def _acceptance_result(run: JobRun | None, day: dt.date) -> dict:
             )
         except (ValueError, TypeError):
             original_evaluation = False
-    if run.trigger != "timer" or _job_day(run) != day or not original_evaluation:
+    result["formal_evaluation"] = (
+        run.trigger == "timer"
+        and _job_day(run) == day
+        and original_evaluation
+        and result.get("formal_evaluation", True)
+    )
+    if not result["formal_evaluation"]:
         result["natural_pass"] = False
         if result.get("run_quality") == "natural":
             result["run_quality"] = "reassessed"
@@ -553,6 +559,24 @@ def _ops_module(session: Session, day: dt.date, now: dt.datetime) -> dict[str, A
     )
 
 
+def _quality_sample(session: Session, day: dt.date) -> dict:
+    # A later CLI/manual review can explain a failure but must never replace
+    # the trading day's official sample (including a previously earned PASS).
+    runs = session.scalars(
+        select(JobRun)
+        .where(JobRun.job_name == "signals.acceptance", JobRun.result["date"].astext == day.isoformat())
+        .order_by(JobRun.started_at.desc(), JobRun.id.desc())
+    )
+    latest = None
+    for run in runs:
+        result = _acceptance_result(run, day)
+        if result["formal_evaluation"]:
+            return result
+        if latest is None:
+            latest = result
+    return latest or {}
+
+
 def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int = 10) -> list[dict[str, Any]]:
     days = _open_days(session, day, limit=limit)
     out: list[dict[str, Any]] = []
@@ -563,8 +587,7 @@ def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int
             .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
             .limit(1)
         )
-        acceptance = _latest_job(session, "signals.acceptance", current)
-        acceptance_result = _acceptance_result(acceptance, current)
+        acceptance_result = _quality_sample(session, current)
         window = _latest_job(session, "signals.chain_window")
         window_result = (window.result or {}) if window is not None else {}
         window_row = next(

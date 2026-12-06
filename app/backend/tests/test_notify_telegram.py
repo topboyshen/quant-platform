@@ -116,21 +116,25 @@ def test_http_error_with_unreadable_body_is_tolerated():
     assert mapped.code == "delivery_unknown" and not mapped.retryable and mapped.status_code == 500
 
 
-@pytest.mark.parametrize("error", [ConnectionRefusedError(), socket.gaierror(), OSError(101, "down")])
-def test_preconnect_network_failure_is_safe_to_retry(error):
-    with pytest.raises(TelegramError) as caught:
-        sender(Opener(error=urllib.error.URLError(error))).send("test")
-    assert caught.value.code == "network_error" and caught.value.retryable
-
-
-def test_timeout_in_https_connect_is_retryable(monkeypatch):
+@pytest.mark.parametrize("error", [TimeoutError(), ConnectionRefusedError(), socket.gaierror(), OSError(101, "down")])
+def test_network_failure_in_https_connect_is_retryable(monkeypatch, error):
     def offline(self):
-        raise TimeoutError()
+        raise error
 
     monkeypatch.setattr(http.client.HTTPSConnection, "connect", offline)
     with pytest.raises(TelegramError) as caught:
         _HTTPSConnection("fake.invalid").connect()
-    assert caught.value.code == "network_error" and caught.value.detail == "connect:TimeoutError"
+    assert caught.value.code == "network_error" and caught.value.detail == f"connect:{type(error).__name__}"
+
+
+def test_network_unreachable_while_reading_receipt_cannot_be_retried(monkeypatch):
+    def lost(self):
+        raise OSError(101, "network unreachable")
+
+    monkeypatch.setattr(Response, "read", lost)
+    with pytest.raises(TelegramError) as caught:
+        sender(Opener(body=b"")).send("test")
+    assert caught.value.code == "delivery_unknown" and not caught.value.retryable
 
 
 @pytest.mark.parametrize(

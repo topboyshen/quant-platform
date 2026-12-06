@@ -1,20 +1,20 @@
 """Minimal Telegram Bot API sender used by ``notify.send`` in live mode.
 
 Only ``sendMessage`` is called.  The bot token is read from a root:qp 0640 file and is
-never logged, embedded in an exception message, or written to the database. Only confirmed pre-send failures and explicit rate limits are retryable.
+never logged, embedded in an exception message, or written to the database. Only confirmed
+pre-send failures and explicit rate limits are retryable.
 """
 
 from __future__ import annotations
 
-import errno
 import http.client
 import json
-import socket
 import ssl
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -59,16 +59,38 @@ def _read_secret(path: str, label: str) -> str:
     return value
 
 
+@contextmanager
+def _before_request():
+    # Includes TCP, proxy CONNECT and TLS. No sendMessage body has been written.
+    try:
+        yield
+    except ssl.SSLCertVerificationError:
+        raise TelegramError("tls_verification", detail="certificate_verification") from None
+    except OSError as exc:
+        raise TelegramError("network_error", retryable=True, detail=f"connect:{type(exc).__name__}") from None
+
+
+class _HTTPConnection(http.client.HTTPConnection):
+    def connect(self):
+        with _before_request():
+            super().connect()
+
+
 class _HTTPSConnection(http.client.HTTPSConnection):
     def connect(self):
-        # Includes TCP, proxy CONNECT and TLS. No sendMessage body has been
-        # written at this point, even if establishing the connection timed out.
-        try:
+        with _before_request():
             super().connect()
-        except ssl.SSLCertVerificationError:
-            raise TelegramError("tls_verification", detail="certificate_verification") from None
-        except OSError as exc:
-            raise TelegramError("network_error", retryable=True, detail=f"connect:{type(exc).__name__}") from None
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # A subsequent hop cannot establish whether the original POST was accepted.
+        return None
 
 
 class _HTTPSHandler(urllib.request.HTTPSHandler):
@@ -91,7 +113,7 @@ class TelegramSender:
         self._api_base = api_base.rstrip("/")
         self._timeout = timeout
         handlers = [urllib.request.ProxyHandler({"http": proxy, "https": proxy})] if proxy else []
-        self._opener = urllib.request.build_opener(*handlers, _HTTPSHandler())
+        self._opener = urllib.request.build_opener(*handlers, _HTTPHandler(), _HTTPSHandler(), _NoRedirect())
 
     @classmethod
     def from_settings(cls, st: Settings) -> TelegramSender:
@@ -129,11 +151,7 @@ class TelegramSender:
             # urllib can wrap connect *and write* errors in URLError. A timeout
             # or disconnect alone cannot prove the POST was never accepted.
             reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-            safe = isinstance(reason, (socket.gaierror, ConnectionRefusedError)) or (
-                isinstance(reason, OSError) and reason.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH)
-            )
-            code = "network_error" if safe else "delivery_unknown"
-            raise TelegramError(code, retryable=safe, detail=type(reason).__name__) from None
+            raise TelegramError("delivery_unknown", detail=type(reason).__name__) from None
         latency = int((time.monotonic() - started) * 1000)
         try:
             payload = json.loads(raw)

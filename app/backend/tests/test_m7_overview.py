@@ -432,5 +432,18 @@ def test_overview_keeps_posthoc_result_out_of_natural_count(engine):
             run.trigger = "timer"
             run.result = {**run.result, "generated_at": (NOW + dt.timedelta(days=1)).isoformat()}
             assert _acceptance_result(run, DAY)["natural_pass"] is False
+            # Keep a formal failure in the window even if a later manual run passes.
+            run.result = {"date": DAY.isoformat(), "verdict": "FAIL", "run_quality": "failed", "natural_pass": False}
+            review = _add_job(
+                session,
+                "signals.acceptance",
+                {"date": DAY.isoformat(), "verdict": "PASS", "run_quality": "natural", "natural_pass": True},
+            )
+            review.trigger = "manual"
+            review.started_at = NOW + dt.timedelta(minutes=1)
+            sample = _recent_quality(session, DAY, NOW)[-1]
+            assert sample["acceptance"] == "FAIL" and sample["run_quality"] == "failed" and not sample["natural_pass"]
+            run.result = {"date": DAY.isoformat(), "verdict": "PASS", "run_quality": "natural", "natural_pass": True}
+            assert _recent_quality(session, DAY, NOW)[-1]["natural_pass"] is True
     finally:
         cleanup(engine)
