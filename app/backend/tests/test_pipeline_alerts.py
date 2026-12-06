@@ -171,11 +171,14 @@ def test_stale_pipeline_emits_all_alerts(engine):
         assert keys == {
             "signal_macro_unavailable",
             "signal_acceptance_failed",
+            "signal_first_allowed",
             "signal_no_allowed",
             "signal_no_trigger",
             "signal_outcomes_stale",
         }
         by_key = {alert.key: alert for alert in alerts}
+        assert "首个 live allowed 决策" in by_key["signal_first_allowed"].body
+        assert by_key["signal_first_allowed"].bucket == "once"
         assert "A8_notify=FAIL" in by_key["signal_acceptance_failed"].body
         assert "vix" in by_key["signal_macro_unavailable"].body
         assert by_key["signal_no_allowed"].bucket == "week"
@@ -184,7 +187,7 @@ def test_stale_pipeline_emits_all_alerts(engine):
         _clean(engine)
 
 
-def test_fresh_pipeline_emits_no_alerts(engine):
+def test_fresh_pipeline_emits_only_first_allowed_alert(engine):
     _clean(engine)
     try:
         _seed(
@@ -196,7 +199,8 @@ def test_fresh_pipeline_emits_no_alerts(engine):
             acceptance_status="succeeded",
         )
         with Session(engine) as session:
-            assert pipeline_alerts.evaluate(session, now=NOW) == []
+            alerts = pipeline_alerts.evaluate(session, now=NOW)
+        assert {alert.key for alert in alerts} == {"signal_first_allowed"}
     finally:
         _clean(engine)
 
@@ -218,16 +222,18 @@ def test_alert_rules_enqueue_pipeline_alerts_with_bucket_dedup(engine):
             rows = list(session.scalars(select(Outbox).where(Outbox.dedup_key.like("ops.rule:%"))))
         assert "signal_no_allowed" in first["enqueued"]
         assert "signal_macro_unavailable" in first["enqueued"]
-        assert len(rows) == 5
+        assert "signal_first_allowed" in first["enqueued"]
+        assert len(rows) == 6
         keys = {row.dedup_key for row in rows}
         assert f"ops.rule:signal_macro_unavailable:{NOW:%Y%m%d}" in keys
         assert f"ops.rule:signal_no_allowed:{NOW:%G-W%V}" in keys
+        assert "ops.rule:signal_first_allowed:once" in keys
 
         with Session(engine) as session:
             second = evaluate_alerts(session, 0, now=NOW)
             session.commit()
             rows_again = list(session.scalars(select(Outbox).where(Outbox.dedup_key.like("ops.rule:%"))))
         assert not second["enqueued"]
-        assert len(rows_again) == 5
+        assert len(rows_again) == 6
     finally:
         _clean(engine)
