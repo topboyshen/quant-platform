@@ -14,7 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from qp.models.ops import JobRun
-from qp.models.signals import DecisionOutcome, RiskSnapshot, TargetDecision
+from qp.models.signals import DecisionOutcome, EodRun, RiskSnapshot, TargetDecision
 
 CST = dt.timezone(dt.timedelta(hours=8))
 MACRO_FIELDS = frozenset({"vix", "us_10y", "crude_oil"})
@@ -28,7 +28,7 @@ class PipelineAlert:
     key: str
     subject: str
     body: str
-    bucket: str = "day"  # hour|day|week
+    bucket: str = "day"  # hour|day|week|once
 
 
 def _today(now: dt.datetime) -> dt.date:
@@ -73,6 +73,42 @@ def evaluate(session: Session, *, now: dt.datetime) -> list[PipelineAlert]:
                 key="signal_acceptance_failed",
                 subject="信号验收失败",
                 body=f"signals.acceptance run {acceptance.id} failed: {detail}"[:500],
+            )
+        )
+
+    live_allowed_filter = (
+        EodRun.legacy_run_id.is_(None),
+        EodRun.status == "success",
+        TargetDecision.decision_state == "allowed",
+        TargetDecision.raw_trigger_count > 0,
+    )
+    first_allowed = session.execute(
+        select(TargetDecision.decision_date, TargetDecision.code)
+        .join(EodRun, EodRun.run_id == TargetDecision.run_id)
+        .where(*live_allowed_filter)
+        .order_by(TargetDecision.decision_date, TargetDecision.id)
+        .limit(1)
+    ).first()
+    if first_allowed is not None:
+        live_allowed_count = (
+            session.scalar(
+                select(func.count())
+                .select_from(TargetDecision)
+                .join(EodRun, EodRun.run_id == TargetDecision.run_id)
+                .where(*live_allowed_filter)
+            )
+            or 0
+        )
+        alerts.append(
+            PipelineAlert(
+                key="signal_first_allowed",
+                subject="信号管道出现首个 live allowed",
+                body=(
+                    f"首个 live allowed 决策 {first_allowed.decision_date.isoformat()} "
+                    f"{first_allowed.code}；当前累计 {live_allowed_count} 条。"
+                    "可以开始观察 E3 负贡献信号样本。"
+                ),
+                bucket="once",
             )
         )
 

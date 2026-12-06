@@ -44,11 +44,12 @@ def _enqueue(
 ) -> bool:
     from qp.jobs.builtin import enqueue
 
+    stamp = "once" if bucket == "once" else now.strftime(BUCKET_FORMATS.get(bucket, BUCKET_FORMATS["hour"]))
     return enqueue(
         session,
         channel="telegram",
         recipient="ops",
-        dedup_key=f"ops.rule:{key}:{now.strftime(BUCKET_FORMATS.get(bucket, BUCKET_FORMATS['hour']))}",
+        dedup_key=f"ops.rule:{key}:{stamp}",
         subject=f"[warning] {subject}",
         body=body,
         source_job_run_id=run_id,
