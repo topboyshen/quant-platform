@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from qp.models.base import Base
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.ops import JobRun
 from qp.models.research import Forecast, LlmCall
-from qp.research.compare import compare_research
+from qp.research.compare import compare_research, write_report
 from qp.research.importer import (
     import_ai,
     import_backtests,
@@ -179,6 +180,9 @@ def test_compare_fails_on_live_notification(engine):
             result = compare_research(session, ledger=reader, phase2=reader, qd=reader)
         r10 = next(c for c in result["checks"] if c["id"] == "R10")
         assert r10["status"] == "FAIL"
+        assert result["overall"] == "FAIL"
+        assert result["business_overall"] == "PASS"
+        assert result["notification_overall"] == "FAIL"
     finally:
         cleanup(engine)
 
@@ -233,6 +237,130 @@ def test_compare_fails_on_live_research_import(engine):
             r10 = next(c for c in result["checks"] if c["id"] == "R10")
             assert r10["status"] == "FAIL"
             assert any("research.import_ledger" in item for item in r10["diffs"])
+    finally:
+        cleanup(engine)
+
+
+PRODUCTION_OPS_ALERTS = [
+    ("ops.healthcheck", "ops.rule:market_source_failure:20261206T10"),
+    ("ops.healthcheck", "ops.rule:market_source_failure:20261206T11"),
+    ("ops.healthcheck", "ops.rule:signal_no_allowed:2026-W49"),
+    ("ops.healthcheck", "ops.rule:signal_outcomes_stale:2026-W49"),
+    ("ops.inventory", "alert:egress:telegram_api:20261206T1730"),
+    ("ops.inventory", "alert:egress:telegram_api:20261207T0910"),
+    ("ops.healthcheck", "ops.rule:signal_no_allowed:2026-W50"),
+    ("ops.healthcheck", "ops.rule:signal_outcomes_stale:2026-W50"),
+]
+
+
+def test_compare_allows_documented_ops_alerts(engine):
+    cleanup(engine)
+    try:
+        reader = StubReader(source_tables())
+        seed(engine, reader)
+        with Session(engine) as session:
+            runs = {
+                name: JobRun(job_name=name, status="succeeded", trigger="timer", result={})
+                for name in ("ops.healthcheck", "ops.inventory")
+            }
+            session.add_all(runs.values())
+            session.flush()
+            for name, key in PRODUCTION_OPS_ALERTS:
+                session.add(
+                    Outbox(
+                        channel="telegram",
+                        recipient="ops",
+                        dedup_key=key,
+                        body="x",
+                        mode="live",
+                        status="sent",
+                        source_job_run_id=runs[name].id,
+                    )
+                )
+            session.commit()
+            result = compare_research(session, ledger=reader, phase2=reader, qd=reader)
+        r10 = next(c for c in result["checks"] if c["id"] == "R10")
+        assert r10["status"] == "PASS", r10
+        assert sorted(r10["details"]["approved_ops_alerts"]) == sorted(key for _, key in PRODUCTION_OPS_ALERTS)
+        assert r10["details"]["unexpected_live"] == []
+        assert result["business_overall"] == result["notification_overall"] == "PASS"
+    finally:
+        cleanup(engine)
+
+
+def test_compare_allows_direct_healthcheck_alert(engine):
+    cleanup(engine)
+    try:
+        reader = StubReader(source_tables())
+        seed(engine, reader)
+        with Session(engine) as session:
+            run = JobRun(job_name="ops.healthcheck", status="failed", trigger="timer", result={})
+            session.add(run)
+            session.flush()
+            session.add(
+                Outbox(
+                    channel="telegram",
+                    recipient="ops",
+                    dedup_key="ops.healthcheck:db,api:20261207T10",
+                    body="x",
+                    mode="live",
+                    status="sent",
+                    source_job_run_id=run.id,
+                )
+            )
+            session.commit()
+            result = compare_research(session, ledger=reader, phase2=reader, qd=reader)
+        r10 = next(c for c in result["checks"] if c["id"] == "R10")
+        assert r10["status"] == "PASS", r10
+        assert r10["details"]["approved_ops_alerts"] == ["ops.healthcheck:db,api:20261207T10"]
+    finally:
+        cleanup(engine)
+
+
+@pytest.mark.parametrize(
+    ("job_name", "key", "source"),
+    [
+        ("research.import_ledger", "ops.rule:signal_no_allowed:2026-W50", True),
+        ("ops.healthcheck", "ops.rule:unexpected_rule:20261207T10", True),
+        ("ops.healthcheck", "ops.healthcheck:db", True),
+        ("ops.healthcheck", "ops.healthcheck:db:notatime", True),
+        ("ops.healthcheck", "alert:egress:telegram_api:20261207T0910", True),
+        ("ops.inventory", "ops.rule:market_source_failure:20261207T10", True),
+        (None, "ops.rule:signal_no_allowed:2026-W50", False),
+        (None, "alert:egress:telegram_api:20261207T0910", False),
+    ],
+)
+def test_compare_fails_on_unapproved_ops_alert(engine, job_name, key, source):
+    cleanup(engine)
+    try:
+        reader = StubReader(source_tables())
+        seed(engine, reader)
+        with Session(engine) as session:
+            run_id = None
+            if source:
+                run = JobRun(job_name=job_name, status="succeeded", trigger="timer", result={})
+                session.add(run)
+                session.flush()
+                run_id = run.id
+            session.add(
+                Outbox(
+                    channel="telegram",
+                    recipient="ops",
+                    dedup_key=key,
+                    body="x",
+                    mode="live",
+                    status="sent",
+                    source_job_run_id=run_id,
+                )
+            )
+            session.commit()
+            result = compare_research(session, ledger=reader, phase2=reader, qd=reader)
+        r10 = next(c for c in result["checks"] if c["id"] == "R10")
+        assert r10["status"] == "FAIL", r10
+        assert any(key in item for item in r10["diffs"])
+        assert r10["details"]["approved_ops_alerts"] == []
+        assert result["business_overall"] == "PASS"
+        assert result["notification_overall"] == "FAIL"
     finally:
         cleanup(engine)
 
@@ -345,11 +473,15 @@ def test_source_read_failure_reports(configured_sources, tmp_path, monkeypatch, 
     fail_read(configured_sources, operation, table, monkeypatch)
     assert main(["research", "compare", "--out", str(tmp_path)]) == 2
     cli = json.loads(capsys.readouterr().out)
-    jpath, mpath = map(Path, cli["files"])
+    files = [Path(p) for p in cli["files"]]
+    jpath = next(p for p in files if p.name.endswith(".research-compare.json"))
+    mpath = next(p for p in files if p.name.endswith(".research-compare.md"))
     report = json.loads(jpath.read_text(encoding="utf-8"))
     markdown = mpath.read_text(encoding="utf-8")
     assert report["overall"] == cli["overall"] == "BLOCKED"
     assert report["gate_ok"] is False
+    assert report["business_overall"] == "BLOCKED"
+    assert report["notification_overall"] == "PASS"
     assert report["counts"] == cli["counts"] == {"PASS": 10, "BLOCKED": 1, "FAIL": 0, "WARN": 0}
     checks = {c["id"]: c for c in report["checks"]}
     assert set(checks) == {"R1", "R2", "R2P", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10"}
@@ -370,12 +502,23 @@ def test_job_persists_blocked_report(configured_sources, tmp_path, monkeypatch, 
     assert job["status"] == "succeeded"
     result = job["result"]
     assert set(result) == {"counts", "overall", "files"}
-    jpath, mpath = map(Path, result["files"])
-    assert jpath.parent == mpath.parent == tmp_path
+    files = [Path(p) for p in result["files"]]
+    assert {p.parent for p in files} == {tmp_path}
+    jpath = next(p for p in files if p.name.endswith(".research-compare.json"))
+    mpath = next(p for p in files if p.name.endswith(".research-compare.md"))
     report = json.loads(jpath.read_text(encoding="utf-8"))
     assert report["overall"] == result["overall"] == "BLOCKED"
     assert report["counts"] == result["counts"] == {"PASS": 10, "BLOCKED": 1, "FAIL": 0, "WARN": 0}
+    assert report["run_id"] == job["id"]
+    assert report["trigger"] == "timer"
+    assert f"作业：{job['id']}" in mpath.read_text(encoding="utf-8")
     assert "audit_event: source_error PermissionError" in mpath.read_text(encoding="utf-8")
+    index = json.loads(next(tmp_path.glob("*.research-compare.index.json")).read_text(encoding="utf-8"))
+    assert index["first_run"]["run_id"] == job["id"]
+    assert index["first_scheduled"]["run_id"] == job["id"]
+    assert index["latest_run"]["run_id"] == job["id"]
+    assert index["first_run"]["trigger"] == "timer"
+    assert index["first_run"]["overall"] == "BLOCKED"
 
 
 def test_independent_failure_outranks_blocked_source(configured_sources, engine, monkeypatch, capsys):
@@ -389,3 +532,71 @@ def test_independent_failure_outranks_blocked_source(configured_sources, engine,
     states = {c["id"]: c["status"] for c in cli["checks"]}
     assert states["R2P"] == "BLOCKED"
     assert states["R1"] == states["R2"] == "FAIL"
+
+
+def report_result(run_id, overall, generated_at, trigger="timer"):
+    if overall == "FAIL":
+        counts = {"PASS": 10, "WARN": 0, "BLOCKED": 0, "FAIL": 1}
+        checks = [{"id": "R10", "status": "FAIL", "summary": "live notifications", "diffs": ["x-1"]}]
+    else:
+        counts = {"PASS": 11, "WARN": 0, "BLOCKED": 0, "FAIL": 0}
+        checks = [{"id": "R10", "status": "PASS", "summary": "live notifications", "diffs": []}]
+    return {
+        "schema_version": 1,
+        "generated_at": generated_at,
+        "overall": overall,
+        "gate_ok": overall in ("PASS", "WARN"),
+        "counts": counts,
+        "checks": checks,
+        "run_id": run_id,
+        "trigger": trigger,
+    }
+
+
+def test_write_report_keeps_first_run_separate_from_latest(tmp_path):
+    first = report_result(13934, "FAIL", "2026-11-24T10:10:02+00:00")
+    rerun = report_result(13971, "PASS", "2026-11-24T10:52:16+00:00")
+    write_report(first, tmp_path)
+    write_report(rerun, tmp_path)
+
+    first_json = tmp_path / "2026-11-24.research-compare.run-13934.json"
+    first_md = tmp_path / "2026-11-24.research-compare.run-13934.md"
+    assert json.loads(first_json.read_text(encoding="utf-8"))["overall"] == "FAIL"
+    assert "FAIL" in first_md.read_text(encoding="utf-8")
+    assert json.loads((tmp_path / "2026-11-24.research-compare.run-13971.json").read_text())["overall"] == "PASS"
+    assert json.loads((tmp_path / "2026-11-24.research-compare.json").read_text())["run_id"] == 13971
+
+    index = json.loads((tmp_path / "2026-11-24.research-compare.index.json").read_text(encoding="utf-8"))
+    assert [run["run_id"] for run in index["runs"]] == [13934, 13971]
+    assert index["first_run"]["run_id"] == 13934
+    assert index["first_run"]["overall"] == "FAIL"
+    assert index["first_scheduled"]["run_id"] == 13934
+    assert index["latest_run"]["run_id"] == 13971
+    assert index["latest_run"]["overall"] == "PASS"
+    assert index["latest_run"]["files"] == [
+        str(tmp_path / "2026-11-24.research-compare.run-13971.json"),
+        str(tmp_path / "2026-11-24.research-compare.run-13971.md"),
+    ]
+
+
+def test_write_report_concurrent_runs_keep_both_and_latest_wins(tmp_path):
+    older = report_result(1, "FAIL", "2026-11-24T10:10:02+00:00")
+    newer = report_result(2, "PASS", "2026-11-24T10:52:16+00:00")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda result: write_report(result, tmp_path), (newer, older)))
+
+    assert (tmp_path / "2026-11-24.research-compare.run-1.json").exists()
+    assert (tmp_path / "2026-11-24.research-compare.run-2.json").exists()
+    index = json.loads((tmp_path / "2026-11-24.research-compare.index.json").read_text(encoding="utf-8"))
+    assert [run["run_id"] for run in index["runs"]] == [1, 2]
+    assert index["latest_run"]["run_id"] == 2
+    assert json.loads((tmp_path / "2026-11-24.research-compare.json").read_text())["run_id"] == 2
+
+
+def test_write_report_rebuilds_index_from_archives(tmp_path):
+    write_report(report_result(1, "FAIL", "2026-11-24T10:10:02+00:00"), tmp_path)
+    (tmp_path / "2026-11-24.research-compare.index.json").write_text("{broken", encoding="utf-8")
+    write_report(report_result(2, "PASS", "2026-11-24T10:52:16+00:00"), tmp_path)
+    index = json.loads((tmp_path / "2026-11-24.research-compare.index.json").read_text(encoding="utf-8"))
+    assert [run["run_id"] for run in index["runs"]] == [1, 2]
+    assert index["first_run"]["overall"] == "FAIL"

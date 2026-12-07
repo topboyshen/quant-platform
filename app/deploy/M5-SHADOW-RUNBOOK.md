@@ -139,11 +139,24 @@ sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
 
 ## 6. 每日对账
 
-`research.compare`（18:10）输出 `<date>.research-compare.json/.md`：
+`research.compare`（18:10）每次运行都保留独立文件，并维护当日索引：
 
+- `<date>.research-compare.run-<job_run_id>.json/.md` — 该次作业的不可变报告，
+  JSON/Markdown 内均记录作业 ID、触发方式（`timer`/`manual`/`api`）和结论摘要；
+  手工 CLI 运行使用 `<date>.research-compare.manual-<time>-<pid>.json/.md`。
+- `<date>.research-compare.json/.md` — 当日最新一次运行的入口副本；同一天重跑
+  不会覆盖任何一次运行的历史文件。
+- `<date>.research-compare.index.json` — 当日运行清单，分别给出 `first_run`、
+  `first_scheduled`（首个定时首跑）和 `latest_run`，以及每次运行的作业 ID、
+  触发方式、结论、计数和文件路径。索引缺失或损坏时由归档文件重建。
+
+报告内容：
+
+- 顶层同时给出 `business_overall`（R1–R9/R2P）与 `notification_overall`（R10），
+  通知策略失败不会掩盖业务结论；`overall` 仍包含 R10，供门禁使用
 - R1 台账行数、R2 状态分布、R2P phase2 血缘行数
 - R3 回测计数与权益/盈亏汇总、R4 盈利研究、R5 AI 记录、R6 项目结构
-- R7 LLM 仅回放、R8 源只读与导入状态、R9 自然键唯一、R10 live 通知仅限已批准的信号/报告生产者，研究导入保持 shadow
+- R7 LLM 仅回放、R8 源只读与导入状态、R9 自然键唯一、R10 live 通知仅限已批准的信号/报告生产者；`ops.healthcheck` 的已登记告警族与 `ops.inventory` 的 `alert:<family>:<stamp>` 按“来源作业 + 键族”窄范围放行，未知来源、未知键族和冒用前缀仍判 FAIL；研究导入保持 shadow
 
 判定：全 PASS 记通过；WARN 只允许来源/文本差异；FAIL 需人工裁决；BLOCKED（源未配置/不可达）
 最多 2 天，连续 2 天视为未通过。

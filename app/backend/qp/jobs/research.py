@@ -348,7 +348,9 @@ def compare_job(ctx: JobContext) -> dict:
     phase2 = Phase2Reader(path) if path and Path(path).is_file() else None
     try:
         with Session(ctx.engine) as session:
-            result = compare_research(session, ledger=ledger, phase2=phase2, qd=qd)
+            result = compare_research(
+                session, ledger=ledger, phase2=phase2, qd=qd, run_id=ctx.run_id, trigger=ctx.trigger
+            )
     finally:
         for reader in (ledger, qd):
             if reader is not None:

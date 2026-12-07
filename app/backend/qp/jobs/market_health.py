@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -31,15 +32,17 @@ def _m():
 
 def health(s: Session, now: dt.datetime | None = None) -> list[tuple[str, str, str, dict]]:
     now = now or now_cst()
-    out = []
+    out: list[tuple[str, str, str, dict[str, Any]]] = []
     days, cal_meta = calendar_for_expectation(s, now.date())
+    days = days or []
     qp_open = open_days(s, "qp")
     upd = s.scalar(select(func.max(TradingDay.updated_at)).where(TradingDay.origin == "qp"))
-    cal_sources = dict(
-        s.execute(
+    cal_sources: dict[str, int] = {
+        str(source): int(count)
+        for source, count in s.execute(
             select(TradingDay.source, func.count()).where(TradingDay.origin == "qp").group_by(TradingDay.source)
         ).all()
-    )
+    }
     if not qp_open:
         out.append(("calendar.qp", "warning", "qp calendar empty (Dolt not fetched yet)", {"sources": cal_sources}))
     else:
