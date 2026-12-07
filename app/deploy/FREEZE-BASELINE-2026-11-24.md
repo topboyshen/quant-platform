@@ -7,12 +7,12 @@ Phase 2 review.
 
 ## 1. Freeze window
 
-- Current production release: `0.3.141-tencent-price-basis-provenance-1870e3f9`
-- Current production deploy commit: `82f4051dddb51fe17602cf3021a97ca6820097ad`
-- Release record: [`RELEASE-NOTES-2026-12-07-0.3.141-zh-CN.md`](RELEASE-NOTES-2026-12-07-0.3.141-zh-CN.md)
-- Database head: Alembic `0018` (`0017 → 0018` applied with `.141`)
-- Previous release / rollback target: `0.3.140-outcome-reconcile-basis-07cefac1`
-  (source `16e47039087e481866b2e8dd2fe84acd0a5e5e02`, 2026-12-06 21:17:39 CST)
+- Current production release: `0.3.142-research-run-retention-b3ac60de`
+- Current production deploy commit: `f4ce4db400da3284e18399e353c9af89443923d0`
+- Release record: [`RELEASE-NOTES-2026-12-07-0.3.142-zh-CN.md`](RELEASE-NOTES-2026-12-07-0.3.142-zh-CN.md)
+- Database head: Alembic `0018` (`0017 → 0018` applied with `.141`; `.142` keeps `0018`)
+- Previous release / rollback target: `0.3.141-tencent-price-basis-provenance-1870e3f9`
+  (source `82f4051dddb51fe17602cf3021a97ca6820097ad`, 2026-12-07 09:07:26 CST)
 - Freeze start: **2026-11-25 11:03 CST** (unchanged since the `.115` re-baseline;
   the freeze-start production release was `0.3.116-health-inventory-8375f5c8`,
   deploy commit `0a48377e5e5b677480484fa39f6289abec06da18`)
@@ -45,11 +45,12 @@ documents in the release bundle), `0.3.119-acceptance-after-daily-report-6e5e111
 `0.3.137-attribution-significance-50ee93c6` (2026-12-06 18:13 CST; PR #138),
 `0.3.138-outcome-rotation-split-605160fa` (2026-12-06 18:36 CST; PR #140),
 `0.3.139-first-allowed-alert-03f557b6` (2026-12-06 19:31 CST; PR #142),
-`0.3.140-outcome-reconcile-basis-07cefac1` (2026-12-06 21:17 CST; PR #144) and
-`0.3.141-tencent-price-basis-provenance-1870e3f9` (2026-12-07 09:07 CST; PR #145)
+`0.3.140-outcome-reconcile-basis-07cefac1` (2026-12-06 21:17 CST; PR #144),
+`0.3.141-tencent-price-basis-provenance-1870e3f9` (2026-12-07 09:07 CST; PR #145) and
+`0.3.142-research-run-retention-b3ac60de` (2026-12-07 20:57 CST; PR #148)
 are also in-freeze correctness fixes. They do not
 change the freeze start or the earliest review date. `.129` has a retrospective
-record, `.130` has a verification record and `.131`–`.141` have full release
+record, `.130` has a verification record and `.131`–`.142` have full release
 records.
 
 The 2026-11-24 business day is a **mixed-version day**: `.105` 09:02, `.106`
@@ -66,15 +67,16 @@ report preservation; 2026-12-06 added `.129`–`.140`, including `.132` attribut
 freshness, `.133` notify states, `.134` legacy import fidelity, `.135` pipeline
 alerts, `.136` go-live gate, `.137` attribution significance, `.138` outcome
 rotation split, `.139` first-allowed alert and `.140` outcome reconcile basis;
-2026-12-07 added `.141` Tencent price-basis provenance. None of
+2026-12-07 added `.141` Tencent price-basis provenance and `.142` research-run
+retention / ops-alert approval. None of
 these days is a clean single-release baseline. `.107/.108` were the user-authorized C4
 exception. No cosmetic or feature release is allowed before the 2026-12-09
 review. The 10-trading-day observation window (2026-11-18 → 2026-12-01)
 continues separately.
 
-### 1.1 Current release chain (replay `.139` → `.141`)
+### 1.1 Current release chain (replay `.139` → `.142`)
 
-All three releases were activated on nnG8 with `DB_CHECK_OK` → `ACTIVATE_OK`;
+All four releases were activated on nnG8 with `DB_CHECK_OK` → `ACTIVATE_OK`;
 each record below carries the full source SHA, content SHA256, backup, previous
 release and activation receipt in its linked release note.
 
@@ -83,6 +85,7 @@ release and activation receipt in its linked release note.
 | `0.3.139-first-allowed-alert-03f557b6` | `1b9ae1977ed45500b3e8aa63cf98dd9c355655ef` | 2026-12-06 19:31:31 | `0017` (no migration) | `0.3.138-outcome-rotation-split-605160fa` |
 | `0.3.140-outcome-reconcile-basis-07cefac1` | `16e47039087e481866b2e8dd2fe84acd0a5e5e02` | 2026-12-06 21:17:39 | `0017` (no migration) | `0.3.139-first-allowed-alert-03f557b6` |
 | `0.3.141-tencent-price-basis-provenance-1870e3f9` | `82f4051dddb51fe17602cf3021a97ca6820097ad` | 2026-12-07 09:07:26 | `0018` (`0017 → 0018`) | `0.3.140-outcome-reconcile-basis-07cefac1` |
+| `0.3.142-research-run-retention-b3ac60de` | `f4ce4db400da3284e18399e353c9af89443923d0` | 2026-12-07 20:57:41 | `0018` (no migration) | `0.3.141-tencent-price-basis-provenance-1870e3f9` |
 
 Release keys are `production/<source-sha>`; the production audit stores at most
 one activated record per key, and duplicate activation attempts are rejected by
