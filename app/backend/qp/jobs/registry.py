@@ -34,6 +34,7 @@ class JobContext:
     engine: Engine
     run_id: int
     name: str
+    trigger: str = "manual"
 
 
 JOBS: dict[str, JobSpec] = {}
@@ -108,7 +109,7 @@ def run_job(engine: Engine, name: str, trigger: str = "manual", dedup_key: str |
             t0 = time.monotonic()
             status, result, error = "succeeded", {}, None
             try:
-                result = spec.func(JobContext(engine, run_id, name)) or {}
+                result = spec.func(JobContext(engine, run_id, name, trigger)) or {}
                 if result.get("ok") is False:
                     status = "blocked" if result.get("blocked") else "failed"
             except Exception as e:  # record, don't crash the timer silently

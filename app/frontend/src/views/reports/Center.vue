@@ -2,10 +2,19 @@
   <n-space vertical>
     <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !rows.length" emptyText="暂无报告">
     <n-space>
-      <n-select v-model:value="kind" :options="kindOptions" clearable placeholder="全部类型" style="width: 260px" @update:value="load" />
+      <n-select v-model:value="kind" :options="kindOptions" clearable placeholder="全部类型" style="width: 260px" @update:value="applyKind" />
       <n-text depth="3">共 {{ total }} 份</n-text>
     </n-space>
     <n-data-table :columns="columns" :data="rows" :loading="loading" :row-props="rowProps" size="small" />
+    <n-pagination
+      v-model:page="page"
+      v-model:page-size="pageSize"
+      :item-count="total"
+      :page-sizes="[20, 50, 100, 200]"
+      show-size-picker
+      @update:page="load"
+      @update:page-size="applyPageSize"
+    />
     <n-drawer v-model:show="show" :width="720">
       <n-drawer-content :title="detail ? `${detail.report.kind} ${detail.report.business_date} v${detail.report.version}` : '报告'">
         <template v-if="detail">
@@ -29,7 +38,7 @@
 </template>
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { NCard, NDataTable, NDescriptions, NDescriptionsItem, NDrawer, NDrawerContent, NH4, NSelect, NSpace, NText } from 'naive-ui'
+import { NCard, NDataTable, NDescriptions, NDescriptionsItem, NDrawer, NDrawerContent, NH4, NPagination, NSelect, NSpace, NText } from 'naive-ui'
 import AsyncState from '../../components/AsyncState.vue'
 import { api } from '../../api/client'
 import { fmt } from '../../util'
@@ -47,6 +56,8 @@ const loading = ref(false)
 const error = ref('')
 const show = ref(false)
 const detail = ref<Detail | null>(null)
+const page = ref(1)
+const pageSize = ref(50)
 
 const columns = [
   { title: '类型', key: 'kind' },
@@ -68,16 +79,35 @@ const deliveryColumns = [
 ]
 
 const kindOptions = ref<{ label: string; value: string }[]>([])
+let loadSeq = 0
+function query() {
+  const params = new URLSearchParams({ limit: String(pageSize.value), offset: String((page.value - 1) * pageSize.value) })
+  if (kind.value) params.set('kind', kind.value)
+  return `/reports?${params}`
+}
 async function load() {
+  const seq = ++loadSeq
   loading.value = true
   try {
-    const q = kind.value ? `?kind=${encodeURIComponent(kind.value)}&limit=200` : '?limit=200'
-    const data = await api<{ total: number; counts: Record<string, number>; rows: Report[] }>(`/reports${q}`)
+    const data = await api<{ total: number; counts: Record<string, number>; rows: Report[] }>(query())
+    if (seq !== loadSeq) return
     rows.value = data.rows
     total.value = data.total
     counts.value = data.counts
     kindOptions.value = Object.entries(data.counts).map(([value, n]) => ({ label: `${value} (${n})`, value }))
-  } catch (e) { error.value = (e as Error).message } finally { loading.value = false }
+  } catch (e) {
+    if (seq === loadSeq) error.value = (e as Error).message
+  } finally {
+    if (seq === loadSeq) loading.value = false
+  }
+}
+function applyKind() {
+  page.value = 1
+  load()
+}
+function applyPageSize() {
+  page.value = 1
+  load()
 }
 function rowProps(row: Report) { return { style: 'cursor: pointer', onClick: async () => {
   detail.value = await api<Detail>(`/reports/${row.id}`)

@@ -1,4 +1,4 @@
-# Freeze baseline — 2026-11-24 (re-baselined 2026-12-06)
+# Freeze baseline — 2026-11-24 (re-baselined 2026-12-07)
 
 Status: **feature freeze active**. This document is the reference point for the
 two-week stability window before any M9 Phase 2 stop is considered, and the
@@ -7,9 +7,12 @@ Phase 2 review.
 
 ## 1. Freeze window
 
-- Current production release: `0.3.131-retired-unit-alerts-da89860b`
-- Current production deploy commit: `4df1cdb40fa1f5f8217bc92c296b71b8024c0243`
-- Release record: [`RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md`](RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md)
+- Current production release: `0.3.141-tencent-price-basis-provenance-1870e3f9`
+- Current production deploy commit: `82f4051dddb51fe17602cf3021a97ca6820097ad`
+- Release record: [`RELEASE-NOTES-2026-12-07-0.3.141-zh-CN.md`](RELEASE-NOTES-2026-12-07-0.3.141-zh-CN.md)
+- Database head: Alembic `0018` (`0017 → 0018` applied with `.141`)
+- Previous release / rollback target: `0.3.140-outcome-reconcile-basis-07cefac1`
+  (source `16e47039087e481866b2e8dd2fe84acd0a5e5e02`, 2026-12-06 21:17:39 CST)
 - Freeze start: **2026-11-25 11:03 CST** (unchanged since the `.115` re-baseline;
   the freeze-start production release was `0.3.116-health-inventory-8375f5c8`,
   deploy commit `0a48377e5e5b677480484fa39f6289abec06da18`)
@@ -32,11 +35,22 @@ documents in the release bundle), `0.3.119-acceptance-after-daily-report-6e5e111
 `0.3.127-outcome-backup-joint-4d8ba9e8` (2026-11-30 11:00 CST; PR #107/#108),
 `0.3.128-research-compare-report-5b69089f` (2026-11-30 11:52 CST; PR #109),
 `0.3.129-outcomes-calendar-95a6d6b4` (2026-12-06 09:17 CST; PR #116),
-`0.3.130-t21-eod-natural-e5cbf999` (2026-12-06 10:34 CST; PR #117) and
-`0.3.131-retired-unit-alerts-da89860b` (2026-12-06 13:07 CST; PR #118–#122)
+`0.3.130-t21-eod-natural-e5cbf999` (2026-12-06 10:34 CST; PR #117),
+`0.3.131-retired-unit-alerts-da89860b` (2026-12-06 13:07 CST; PR #118–#122),
+`0.3.132-attribution-freshness-ed5c76f3` (2026-12-06 15:27 CST; PR #127),
+`0.3.133-outcome-explain-notify-states-e33c7f3a` (2026-12-06 16:16 CST; PR #130),
+`0.3.134-legacy-import-fidelity-61ea5c3a` (2026-12-06 16:23 CST; PR #131),
+`0.3.135-pipeline-alerts-14b4876f` (2026-12-06 16:49 CST; PR #134),
+`0.3.136-go-live-gate-5b74baeb` (2026-12-06 17:33 CST; PR #136),
+`0.3.137-attribution-significance-50ee93c6` (2026-12-06 18:13 CST; PR #138),
+`0.3.138-outcome-rotation-split-605160fa` (2026-12-06 18:36 CST; PR #140),
+`0.3.139-first-allowed-alert-03f557b6` (2026-12-06 19:31 CST; PR #142),
+`0.3.140-outcome-reconcile-basis-07cefac1` (2026-12-06 21:17 CST; PR #144) and
+`0.3.141-tencent-price-basis-provenance-1870e3f9` (2026-12-07 09:07 CST; PR #145)
 are also in-freeze correctness fixes. They do not
 change the freeze start or the earliest review date. `.129` has a retrospective
-record, `.130` has a verification record and `.131` has a full release record.
+record, `.130` has a verification record and `.131`–`.141` have full release
+records.
 
 The 2026-11-24 business day is a **mixed-version day**: `.105` 09:02, `.106`
 09:43, `.107` 15:12, `.108` 15:20, `.109` 16:50, `.110` 18:51 and `.111`
@@ -48,12 +62,31 @@ added `.121` backtest latest-trades selection, `.122` backtest search recovery
 and `.123` index-close origin union. 2026-11-29 added `.124` signals run-detail
 guard, `.125` monitor running count and `.126` calendar explicit-closed conflict;
 2026-11-30 added `.127` outcome/backup joint fix and `.128` research-compare
-report preservation; 2026-12-06 added `.129` (PR #116), `.130` (PR #117) and
-`.131` (PR #118–#122). None of
+report preservation; 2026-12-06 added `.129`–`.140`, including `.132` attribution
+freshness, `.133` notify states, `.134` legacy import fidelity, `.135` pipeline
+alerts, `.136` go-live gate, `.137` attribution significance, `.138` outcome
+rotation split, `.139` first-allowed alert and `.140` outcome reconcile basis;
+2026-12-07 added `.141` Tencent price-basis provenance. None of
 these days is a clean single-release baseline. `.107/.108` were the user-authorized C4
 exception. No cosmetic or feature release is allowed before the 2026-12-09
 review. The 10-trading-day observation window (2026-11-18 → 2026-12-01)
 continues separately.
+
+### 1.1 Current release chain (replay `.139` → `.141`)
+
+All three releases were activated on nnG8 with `DB_CHECK_OK` → `ACTIVATE_OK`;
+each record below carries the full source SHA, content SHA256, backup, previous
+release and activation receipt in its linked release note.
+
+| Version | Source SHA | Activated (CST) | DB head | Previous / rollback target |
+|---|---|---|---|---|
+| `0.3.139-first-allowed-alert-03f557b6` | `1b9ae1977ed45500b3e8aa63cf98dd9c355655ef` | 2026-12-06 19:31:31 | `0017` (no migration) | `0.3.138-outcome-rotation-split-605160fa` |
+| `0.3.140-outcome-reconcile-basis-07cefac1` | `16e47039087e481866b2e8dd2fe84acd0a5e5e02` | 2026-12-06 21:17:39 | `0017` (no migration) | `0.3.139-first-allowed-alert-03f557b6` |
+| `0.3.141-tencent-price-basis-provenance-1870e3f9` | `82f4051dddb51fe17602cf3021a97ca6820097ad` | 2026-12-07 09:07:26 | `0018` (`0017 → 0018`) | `0.3.140-outcome-reconcile-basis-07cefac1` |
+
+Release keys are `production/<source-sha>`; the production audit stores at most
+one activated record per key, and duplicate activation attempts are rejected by
+key rather than appended.
 
 ## 2. Inventory snapshot
 

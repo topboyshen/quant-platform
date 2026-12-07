@@ -9,10 +9,13 @@ Exit-code convention (CLI): 0 PASS/WARN, 1 FAIL, 2 BLOCKED.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
+import os
+import time
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -372,13 +375,67 @@ ALLOWED_LIVE_JOBS = frozenset(
     {"signals.watchdog", "signals.eod", "signals.eod_retry", "research.etf_shadow_report", "signals.attribution_weekly"}
 )
 
+# Narrow approval for operational alerts that are intentionally live.  The
+# source job must match and the dedup key must belong to one of the documented
+# producer branches.  Unknown families, unknown sources and research jobs still
+# fail R10; only the alert families below are exempt from the job allowlist.
+APPROVED_OPS_ALERT_RULES: dict[str, tuple[str, ...]] = {
+    "ops.healthcheck": (
+        "backup_failure",
+        "job_consecutive:",
+        "market_source_failure",
+        "signal_macro_unavailable",
+        "signal_acceptance_failed",
+        "signal_first_allowed",
+        "signal_no_allowed",
+        "signal_no_trigger",
+        "signal_outcomes_stale",
+    ),
+    "ops.inventory": (
+        "collector:",
+        "unit:",
+        "container:",
+        "cert:",
+        "egress:",
+        "host:",
+        "logs:",
+    ),
+}
+
+
+def _alert_family(dedup_key: str) -> str | None:
+    """Return the alert family (without its bucket stamp) for ops alert keys."""
+    for prefix in ("ops.rule:", "alert:"):
+        if dedup_key.startswith(prefix):
+            family, sep, stamp = dedup_key[len(prefix) :].rpartition(":")
+            if sep and family and stamp:
+                return family
+            return None
+    return None
+
+
+def _hour_stamp(value: str) -> bool:
+    return len(value) == 11 and value[8] == "T" and value[:8].isdigit() and value[9:].isdigit()
+
+
+def _approved_ops_alert(job_name: str, dedup_key: str) -> bool:
+    if job_name == "ops.healthcheck" and dedup_key.startswith("ops.healthcheck:"):
+        failed, sep, stamp = dedup_key[len("ops.healthcheck:") :].rpartition(":")
+        return bool(sep and failed and _hour_stamp(stamp))
+    rules = APPROVED_OPS_ALERT_RULES.get(job_name)
+    family = _alert_family(dedup_key)
+    if rules is None or family is None:
+        return False
+    return any(family.startswith(rule) if rule.endswith(":") else family == rule for rule in rules)
+
 
 def _check_notify(session: Session) -> dict[str, Any]:
     """R10: live delivery is allowed only for approved signal/report producers.
 
-    Research imports must stay shadow-only.  The previous rule failed every live
-    row and every delivery attempt, which made the check permanently red after
-    M4/M6 intentionally switched signal and ETF reports to live delivery.
+    Research imports must stay shadow-only.  Operational alerts produced by
+    ``ops.healthcheck``/``ops.inventory`` are approved through a narrow,
+    source-bound key-family allowlist.  A live row from any other source, with
+    an unknown key family or a spoofed prefix still fails the check.
     """
     rows = session.execute(
         select(Outbox, JobRun.job_name)
@@ -387,9 +444,15 @@ def _check_notify(session: Session) -> dict[str, Any]:
     ).all()
     unexpected: list[str] = []
     allowed: list[str] = []
+    approved_ops: list[str] = []
     for outbox, job_name in rows:
+        ok = False
         if job_name is not None:
-            ok = job_name in ALLOWED_LIVE_JOBS
+            if job_name in ALLOWED_LIVE_JOBS:
+                ok = True
+            elif _approved_ops_alert(job_name, outbox.dedup_key):
+                ok = True
+                approved_ops.append(outbox.dedup_key)
         else:
             ok = any(outbox.dedup_key.startswith(prefix) for prefix in ALLOWED_LIVE_PREFIXES)
         target = f"{outbox.dedup_key} ({outbox.mode}/{outbox.status}, source={job_name or 'none'})"
@@ -403,6 +466,7 @@ def _check_notify(session: Session) -> dict[str, Any]:
         details={
             "live_rows": len(rows),
             "allowed_live": allowed,
+            "approved_ops_alerts": approved_ops,
             "unexpected_live": unexpected,
             "delivery_attempt": attempts,
         },
@@ -411,7 +475,14 @@ def _check_notify(session: Session) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- orchestration
 def compare_research(
-    session: Session, *, ledger: Any = None, phase2: Any = None, qd: Any = None, now: dt.datetime | None = None
+    session: Session,
+    *,
+    ledger: Any = None,
+    phase2: Any = None,
+    qd: Any = None,
+    now: dt.datetime | None = None,
+    run_id: int | None = None,
+    trigger: str | None = None,
 ) -> dict[str, Any]:
     now = now or dt.datetime.now(UTC)
     checks: list[dict[str, Any]] = []
@@ -436,30 +507,139 @@ def compare_research(
     checks.append(_check_notify(session))
     overall = _worst(checks)
     counts = Counter(c["status"] for c in checks)
-    return {
+    # Keep notification-policy failures (R10) visible without hiding the business
+    # verdict of R1-R9/R2P.  The overall verdict still includes R10 for gates.
+    business = [c for c in checks if c["id"] != "R10"]
+    business_counts = Counter(c["status"] for c in business)
+    notification = next(c for c in checks if c["id"] == "R10")
+    report = {
         "schema_version": 1,
         "generated_at": now.isoformat(timespec="seconds"),
         "overall": overall,
         "gate_ok": overall in ("PASS", "WARN"),
+        "business_overall": _worst(business),
+        "business_counts": {k: business_counts.get(k, 0) for k in ("PASS", "WARN", "BLOCKED", "FAIL")},
+        "notification_overall": notification["status"],
         "counts": {k: counts.get(k, 0) for k in ("PASS", "WARN", "BLOCKED", "FAIL")},
         "checks": checks,
     }
+    if run_id is not None:
+        report["run_id"] = run_id
+    if trigger is not None:
+        report["trigger"] = trigger
+    return report
 
 
-def write_report(result: dict[str, Any], out_dir: str | Path) -> list[str]:
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    stamp = str(result["generated_at"])[:10]
-    jpath = out / f"{stamp}.research-compare.json"
-    mpath = out / f"{stamp}.research-compare.md"
-    jpath.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+def _atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _read_json(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+@contextlib.contextmanager
+def _report_lock(path: Path, *, timeout: float = 5.0) -> Iterator[None]:
+    """Cross-process lock for the per-date index and canonical report."""
+    deadline = time.monotonic() + timeout
+    fd: int | None = None
+    while fd is None:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                stale = time.time() - path.stat().st_mtime > 30
+            except FileNotFoundError:
+                continue
+            if stale:
+                path.unlink(missing_ok=True)
+                continue
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"report index is locked: {path}") from None
+            time.sleep(0.01)
+    try:
+        os.write(fd, f"{os.getpid()}\n".encode())
+        yield
+    finally:
+        os.close(fd)
+        path.unlink(missing_ok=True)
+
+
+def _run_token(result: dict[str, Any]) -> str:
+    run_id = result.get("run_id")
+    if run_id is not None:
+        return f"run-{int(run_id)}"
+    digits = "".join(ch for ch in str(result.get("generated_at") or "") if ch.isdigit())[:14]
+    return f"manual-{digits or 'unknown'}-{os.getpid()}"
+
+
+def _run_order(entry: dict[str, Any]) -> tuple[str, int, str]:
+    return (str(entry.get("generated_at") or ""), int(entry.get("run_id") or 0), str(entry.get("token") or ""))
+
+
+def _summary_text(result: dict[str, Any]) -> str:
+    counts = result.get("counts") or {}
+    return (
+        f"{result.get('overall', 'UNKNOWN')} (PASS {counts.get('PASS', 0)} / WARN {counts.get('WARN', 0)} / "
+        f"BLOCKED {counts.get('BLOCKED', 0)} / FAIL {counts.get('FAIL', 0)})"
+    )
+
+
+def _run_entry(result: dict[str, Any], token: str, json_path: Path, md_path: Path) -> dict[str, Any]:
+    return {
+        "token": token,
+        "run_id": result.get("run_id"),
+        "trigger": result.get("trigger"),
+        "generated_at": result.get("generated_at"),
+        "overall": result.get("overall"),
+        "gate_ok": result.get("gate_ok"),
+        "counts": result.get("counts") or {},
+        "summary": _summary_text(result),
+        "files": [str(json_path), str(md_path)],
+    }
+
+
+def _rebuild_index(out: Path, stamp: str) -> list[dict[str, Any]]:
+    """Rebuild run entries from archived reports if the index is missing/corrupt."""
+    entries: list[dict[str, Any]] = []
+    prefix = f"{stamp}.research-compare."
+    for path in sorted(out.glob(f"{prefix}*.json")):
+        if path.name in (f"{stamp}.research-compare.json", f"{stamp}.research-compare.index.json"):
+            continue
+        result = _read_json(path)
+        if result is None:
+            continue
+        token = path.name[len(prefix) : -len(".json")]
+        if not token.startswith(("run-", "manual-")):
+            continue
+        entries.append(_run_entry(result, token, path, path.with_suffix(".md")))
+    return entries
+
+
+def _render_markdown(result: dict[str, Any], stamp: str) -> str:
     lines = [
         f"# qp M5 研究影子对比（{stamp}）",
         "",
         f"- 生成时间：{result['generated_at']}",
+    ]
+    if result.get("run_id") is not None or result.get("trigger") is not None:
+        lines.append(f"- 触发方式：{result.get('trigger') or 'unknown'}；作业：{result.get('run_id') or '—'}")
+    lines += [
         f"- **结论：{result['overall']}**（PASS {result['counts']['PASS']} / "
         f"WARN {result['counts']['WARN']} / BLOCKED {result['counts']['BLOCKED']} / "
         f"FAIL {result['counts']['FAIL']}）",
+        f"- 业务检查（R1–R9/R2P）：{result.get('business_overall', '—')}；"
+        f"通知策略（R10）：{result.get('notification_overall', '—')}",
+        f"- 当日运行索引：`{stamp}.research-compare.index.json`",
         "",
         "| 检查 | 状态 | 摘要 |",
         "|---|---|---|",
@@ -470,5 +650,63 @@ def write_report(result: dict[str, Any], out_dir: str | Path) -> list[str]:
     if diffs:
         lines += ["", "## 差异", ""]
         lines += [f"- {cid}: {d}" for cid, d in diffs]
-    mpath.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return [str(jpath), str(mpath)]
+    return "\n".join(lines) + "\n"
+
+
+def write_report(result: dict[str, Any], out_dir: str | Path) -> list[str]:
+    """Write one immutable report pair per run plus the daily index.
+
+    Layout for a date ``YYYY-MM-DD`` and a job run:
+
+    - ``YYYY-MM-DD.research-compare.run-<id>.json/.md`` (or ``manual-...``):
+      immutable artefacts for that run, including trigger and summary.
+    - ``YYYY-MM-DD.research-compare.json/.md``: the latest run for the date.
+    - ``YYYY-MM-DD.research-compare.index.json``: first scheduled run, first
+      run and latest run for the date, with per-run summaries and file paths.
+    """
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = str(result["generated_at"])[:10]
+    token = _run_token(result)
+    archive_json = out / f"{stamp}.research-compare.{token}.json"
+    archive_md = out / f"{stamp}.research-compare.{token}.md"
+    canonical_json = out / f"{stamp}.research-compare.json"
+    canonical_md = out / f"{stamp}.research-compare.md"
+    index_path = out / f"{stamp}.research-compare.index.json"
+    lock_path = out / f".{stamp}.research-compare.lock"
+
+    payload = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+    _atomic_write(archive_json, payload)
+    _atomic_write(archive_md, _render_markdown(result, stamp))
+    entry = _run_entry(result, token, archive_json, archive_md)
+
+    with _report_lock(lock_path):
+        index = _read_json(index_path) or {}
+        runs = [r for r in index.get("runs", []) if isinstance(r, dict) and r.get("token") != token]
+        if not runs and not index:
+            runs = _rebuild_index(out, stamp)
+            runs = [r for r in runs if r.get("token") != token]
+        runs.append(entry)
+        runs.sort(key=_run_order)
+        scheduled = [r for r in runs if r.get("trigger") == "timer"]
+        daily = {
+            "schema_version": 1,
+            "date": stamp,
+            "first_run": runs[0] if runs else None,
+            "first_scheduled": scheduled[0] if scheduled else None,
+            "latest_run": runs[-1] if runs else None,
+            "runs": runs,
+        }
+        _atomic_write(index_path, json.dumps(daily, ensure_ascii=False, indent=2) + "\n")
+
+        previous = _read_json(canonical_json)
+        if previous is None or _run_order(entry) >= _run_order(previous):
+            _atomic_write(canonical_json, payload)
+            _atomic_write(canonical_md, _render_markdown(result, stamp))
+    return [
+        str(canonical_json),
+        str(canonical_md),
+        str(archive_json),
+        str(archive_md),
+        str(index_path),
+    ]

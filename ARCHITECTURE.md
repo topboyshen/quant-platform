@@ -1,14 +1,14 @@
-# quant-platform architecture (2026-11-25; version status refreshed 2026-12-06)
+# quant-platform architecture (2026-11-25; version status refreshed 2026-12-07)
 
 This repository is a monorepo that imports the nnG8 trading-radar / QuantDinger /
 research stacks as historical snapshots **and** carries the new unified kernel in
 `app/`. Runtime paths on nnG8 are unchanged: services still run from their
 original locations, and nothing in this repository writes to them.
 
-- New kernel status: `0.3.131-retired-unit-alerts-da89860b` deployed; ETF research scores are a read-only shadow.
+- New kernel status: `0.3.141-tencent-price-basis-provenance-1870e3f9` deployed (source `82f4051`, DB `0018`); ETF research scores are a read-only shadow.
 - Freeze/observation baseline: [`app/deploy/FREEZE-BASELINE-2026-11-24.md`](app/deploy/FREEZE-BASELINE-2026-11-24.md) (single source for the current release, freeze start and review date).
 - Legacy module status: see [`app/deploy/DECOMMISSION-ROADMAP.md`](app/deploy/DECOMMISSION-ROADMAP.md).
-- Feature freeze started at 2026-11-25 11:03 CST; `.117`–`.131` are in-freeze correctness fixes; no M9 Phase 2 stop has been executed.
+- Feature freeze started at 2026-11-25 11:03 CST; `.117`–`.141` are in-freeze correctness fixes; no M9 Phase 2 stop has been executed.
 - No strategy in `app/` is promoted to a trade signal; execution stays outside.
 
 ## 1. Repository map
@@ -49,7 +49,8 @@ FastAPI application with a single PostgreSQL 16 database, split by schema:
 | `execution` | reserved execution mirror |
 | `archive` | reserved |
 
-Migrations are Alembic (`qp db upgrade`); the current production head is `0017`.
+Migrations are Alembic (`qp db upgrade`); the current production head is `0018`
+(`0018_target_decision_reference_price_basis`, applied with `.141`).
 
 ### 2.2 Jobs and timers
 
