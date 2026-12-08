@@ -391,6 +391,7 @@ APPROVED_OPS_ALERT_RULES: dict[str, tuple[str, ...]] = {
         "market:health:compare.latest",
         "market:health:legacy.data_health",
         "market:health:snapshot.legacy_core_current",
+        "market:health:macro.data",
     ),
     "ops.healthcheck": (
         "backup_failure",

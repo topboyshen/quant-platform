@@ -22,6 +22,70 @@ from qp.jobs.market_common import (
 from qp.jobs.market_compare import RETIRED_HEALTH_CHECKS, SOURCE_OPTIONAL, SOURCE_ROLES, compare_latest, source_verdict
 from qp.jobs.registry import JobContext, job
 from qp.models.market import HealthResult, IndexClose, MarketSummary, QlibStatus, SourceStatus, TradingDay
+from qp.models.signals import EodRun, RiskSnapshot
+
+MACRO_FIELDS = ("vix", "us_10y", "crude_oil")
+
+
+def _macro_data_check(s: Session) -> tuple[str, str, str, dict[str, Any]]:
+    """Surface missing macro inputs as a data-quality alert, not a market-risk level.
+
+    The macro gate is fail-closed: all-missing or partially-missing inputs block
+    entries.  The risk snapshot only stores ``level=warning`` for those cases, so
+    operators cannot tell a data gap from a market warning by level alone.  This
+    check carries the distinction into ``ops.alert`` (and the overview), while a
+    complete input set stays ``ok`` even when the market risk level itself is
+    ``critical`` or ``growth_blocked``.
+    """
+    row = s.execute(
+        select(RiskSnapshot, EodRun.decision_date, EodRun.details)
+        .join(EodRun, EodRun.run_id == RiskSnapshot.run_id, isouter=True)
+        .order_by(RiskSnapshot.decision_at.desc(), RiskSnapshot.id.desc())
+        .limit(1)
+    ).first()
+    if row is None:
+        return ("macro.data", "unknown", "no risk snapshot yet", {})
+    snapshot, decision_date, run_details = row
+    missing = [field for field in MACRO_FIELDS if field in set(snapshot.missing_fields or [])]
+    level = str(snapshot.level or "").lower()
+    risk_message = ""
+    if isinstance(run_details, dict):
+        risk_state = run_details.get("risk_state")
+        if isinstance(risk_state, dict):
+            risk_message = str(risk_state.get("message") or "")
+    detail = {
+        "decision_date": decision_date.isoformat() if decision_date else None,
+        "run_id": snapshot.run_id,
+        "level": level,
+        "missing_fields": missing,
+        "values": snapshot.values or {},
+        "message": risk_message[:200],
+    }
+    if len(missing) == len(MACRO_FIELDS):
+        return (
+            "macro.data",
+            "warning",
+            f"宏观输入全缺（非市场风险）：{','.join(missing)}；level={level}；fail-closed 拦截全部入场",
+            detail,
+        )
+    if missing:
+        return (
+            "macro.data",
+            "warning",
+            f"宏观输入部分缺失（非市场风险）：{','.join(missing)}；level={level}；缺失字段 fail-closed",
+            detail,
+        )
+    if level in {"warning", "unavailable"}:
+        why = risk_message or f"level={level}"
+        label = "不可用" if level == "unavailable" else "异常"
+        return (
+            "macro.data",
+            "warning",
+            f"宏观风控状态{label}（非市场风险）：{why}；fail-closed",
+            detail,
+        )
+    suffix = "" if level == "ok" else f"；risk level={level} 属市场风险档，不是输入缺失"
+    return ("macro.data", "ok", f"宏观输入完整{suffix}", detail)
 
 
 def _m():
@@ -280,6 +344,7 @@ def health(s: Session, now: dt.datetime | None = None) -> list[tuple[str, str, s
         out.append(("sources.reachable", "unknown", "no probe in 26h", {}))
     c_status, c_summary, c_detail = compare_latest(s, now)
     out.append(("compare.latest", c_status, c_summary, c_detail))
+    out.append(_macro_data_check(s))
     return out
 
 

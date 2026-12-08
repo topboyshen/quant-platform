@@ -20,6 +20,24 @@ Signal rules live in `qp/signals/pipeline_alerts.py`; they only read the signal
 tables and return alert descriptors. The existing fail-closed macro gate means
 `signal_macro_unavailable` is a data-quality alert, not a trading instruction.
 
+## Macro input availability (`market.health`)
+
+`market.health` also evaluates `macro.data` from the latest
+`signals.risk_snapshot` and writes the state to `ops.alert` (key
+`market:health:macro.data`, severity `warning`), so a data gap appears in the
+overview instead of only as `risk level=warning`:
+
+| Snapshot state | `macro.data` | Meaning |
+|---|---|---|
+| VIX / US10Y / crude all missing | `warning` | 宏观输入全缺（非市场风险），fail-closed |
+| one or two fields missing | `warning` | 宏观输入部分缺失（非市场风险），缺失字段 fail-closed |
+| `level=warning`/`unavailable` with no missing fields | `warning` | 宏观风控状态异常（非市场风险） |
+| inputs complete | `ok` | 数据完整；若 `level=critical`/`growth_blocked`，那是市场风险档，不是输入缺失 |
+
+`signal_macro_unavailable` above remains the fast per-day outbox notification
+for the all-missing case. Both are data-quality alerts, not trading
+instructions.
+
 ## Delivery controls
 
 `enqueue()` uses the normal notification mode. In the default `shadow` mode the

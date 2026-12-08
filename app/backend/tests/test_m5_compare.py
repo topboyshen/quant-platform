@@ -291,6 +291,7 @@ def test_compare_allows_documented_ops_alerts(engine):
 PRODUCTION_MARKET_HEALTH_ALERTS = [
     "alert:market:health:qlib.current:20261207T1550",
     "alert:market:health:snapshot.qp_current:20261207T1550",
+    "alert:market:health:macro.data:20261208T1720",
 ]
 
 
