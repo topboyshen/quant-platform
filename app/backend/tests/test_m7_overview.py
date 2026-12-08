@@ -423,6 +423,50 @@ def test_overview_hides_only_explicitly_acknowledged_same_day_failures(engine, c
         cleanup(engine)
 
 
+def test_overview_ops_module_hides_acknowledged_failed_run(engine, client, monkeypatch):
+    monkeypatch.setattr("qp.api.overview._now", lambda: NOW)
+    cleanup(engine)
+    try:
+        with Session(engine) as session:
+            failed = JobRun(
+                job_name="market.ingest_legacy",
+                status="failed",
+                trigger="timer",
+                started_at=NOW - dt.timedelta(hours=2),
+                finished_at=NOW - dt.timedelta(hours=2),
+                result={},
+                error="DataError: value too long for type character varying(64)",
+            )
+            session.add(failed)
+            session.commit()
+            failed_id = failed.id
+        data = _get(client, engine, ["ops:read"])
+        assert data["modules"]["ops"]["status"] == "failed"
+        assert data["modules"]["ops"]["summary"] == "firing 告警 0；今日失败 1；阻断 0"
+        assert [row["id"] for row in data["modules"]["ops"]["metrics"]["failed_jobs"]] == [failed_id]
+        with Session(engine) as session:
+            append_review(
+                session,
+                original_run_id=failed_id,
+                reviewer="test",
+                reason="pre-fix ingestion failure; later runs succeeded",
+                fields={"same_day_failure": "acknowledged"},
+                now=NOW,
+            )
+            session.commit()
+        data = _get(client, engine, ["ops:read"])
+        assert data["modules"]["ops"]["status"] == "ok"
+        assert data["modules"]["ops"]["summary"] == "firing 告警 0；今日失败 0；阻断 0"
+        assert data["modules"]["ops"]["metrics"]["failed_jobs"] == []
+        with Session(engine) as session:
+            original = session.get(JobRun, failed_id)
+            assert original is not None
+            assert original.status == "failed"
+            assert original.error.startswith("DataError")
+    finally:
+        cleanup(engine)
+
+
 def test_overview_same_day_failures_survive_newer_runs_after_holiday(engine, client, monkeypatch):
     """The business day can be an earlier open day (holiday/weekend).  Later
     runs must not push that day's recovered failure out of the same-day query.
