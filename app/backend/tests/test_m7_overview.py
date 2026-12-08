@@ -7,6 +7,7 @@ import datetime as dt
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from qp.jobs.reviews import append_review
 from qp.models.market import HealthResult, QlibStatus, TradingDay
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.ops import Alert, JobRun
@@ -353,6 +354,71 @@ def test_overview_marks_same_day_recovered_failures(engine, client, monkeypatch)
         assert matched and matched[0]["result_failed"] is True
         assert matched[0]["status"] == "succeeded"
         assert matched[0]["recovered_by_run_id"]
+    finally:
+        cleanup(engine)
+
+
+def test_overview_hides_only_explicitly_acknowledged_same_day_failures(engine, client, monkeypatch):
+    monkeypatch.setattr("qp.api.overview._now", lambda: NOW)
+    monkeypatch.setattr("qp.research.etf_score.expected_session", lambda _: DAY)
+    cleanup(engine)
+    try:
+        with Session(engine) as session:
+            acknowledged = JobRun(
+                job_name="research.compare",
+                status="succeeded",
+                trigger="timer",
+                started_at=NOW - dt.timedelta(hours=2),
+                result={"overall": "FAIL"},
+            )
+            reviewed_only = JobRun(
+                job_name="research.compare",
+                status="succeeded",
+                trigger="timer",
+                started_at=NOW - dt.timedelta(hours=1),
+                result={"overall": "FAIL"},
+            )
+            session.add_all([acknowledged, reviewed_only])
+            session.flush()
+            session.add(
+                JobRun(
+                    job_name="research.compare",
+                    status="succeeded",
+                    trigger="manual",
+                    started_at=NOW - dt.timedelta(minutes=30),
+                    result={"overall": "PASS"},
+                )
+            )
+            session.flush()
+            append_review(
+                session,
+                original_run_id=acknowledged.id,
+                reviewer="test",
+                reason="pre-fix false failure",
+                fields={"same_day_failure": "acknowledged"},
+                now=NOW,
+            )
+            append_review(
+                session,
+                original_run_id=reviewed_only.id,
+                reviewer="test",
+                reason="reviewed without acknowledgement",
+                fields={"same_day_failure": "reviewed"},
+                now=NOW,
+            )
+            session.commit()
+            acknowledged_id, reviewed_only_id = acknowledged.id, reviewed_only.id
+        seed(engine)
+        data = _get(client, engine, ["signals:read", "research:read"])
+        visible = {item["run_id"] for item in data["same_day_failures"]}
+        assert acknowledged_id not in visible
+        assert reviewed_only_id in visible
+        with Session(engine) as session:
+            for run_id in (acknowledged_id, reviewed_only_id):
+                original = session.get(JobRun, run_id)
+                assert original is not None
+                assert original.status == "succeeded"
+                assert original.result["overall"] == "FAIL"
     finally:
         cleanup(engine)
 

@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from qp.api.main import Principal, get_db, require_auth
+from qp.jobs.reviews import REVIEW_JOB
 from qp.models.market import HealthResult, QlibStatus, TradingDay
 from qp.models.notify import Outbox
 from qp.models.ops import Alert, JobRun
@@ -37,6 +38,8 @@ MODULE_SCOPES = {
 }
 DEADLINES = {"market": "07:05", "signals": "17:50", "research": "18:10", "reports": "17:40"}
 DAILY_PREFIXES = ("watchdog:", "daily-combined:")
+SAME_DAY_ACK_FIELD = "same_day_failure"
+SAME_DAY_ACK_VALUE = "acknowledged"
 
 
 def _allowed(principal: Principal, module: str) -> bool:
@@ -123,6 +126,34 @@ def _result_failed(run: JobRun) -> bool:
     return result.get("overall") == "FAIL" or result.get("verdict") == "FAIL"
 
 
+def _acknowledged_run_ids(session: Session, run_ids: list[int]) -> set[int]:
+    """Run ids explicitly acknowledged by an append-only job review.
+
+    The review row is the only place that can acknowledge a failure; the
+    original ``ops.job_run`` is never edited.  Only the documented field/value
+    pair counts, so a free-form review cannot silently hide a failure.
+    """
+    if not run_ids:
+        return set()
+    results = session.scalars(
+        select(JobRun.result).where(
+            JobRun.job_name == REVIEW_JOB,
+            JobRun.result["review_of_run_id"].astext.in_([str(run_id) for run_id in run_ids]),
+        )
+    )
+    acknowledged: set[int] = set()
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        fields = result.get("fields")
+        if isinstance(fields, dict) and fields.get(SAME_DAY_ACK_FIELD) == SAME_DAY_ACK_VALUE:
+            try:
+                acknowledged.add(int(result["review_of_run_id"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+    return acknowledged
+
+
 def _same_day_failures(session: Session, day: dt.date) -> list[dict[str, Any]]:
     """Failures earlier today that a later success for the same job superseded.
 
@@ -130,6 +161,11 @@ def _same_day_failures(session: Session, day: dt.date) -> list[dict[str, Any]]:
     failure visible instead of letting a later PASS erase it.  A run can exit
     ``succeeded`` while its own verdict is FAIL (research.compare), so the job
     status alone is not enough.
+
+    A failure can be explicitly acknowledged by an append-only
+    ``ops.job_run_review`` row with ``fields.same_day_failure=acknowledged``.
+    The original run and verdict stay unchanged; only this card stops repeating
+    the acknowledged failure.
     """
     start = dt.datetime.combine(day, dt.time.min, tzinfo=CST)
     end = start + dt.timedelta(days=1)
@@ -140,13 +176,17 @@ def _same_day_failures(session: Session, day: dt.date) -> list[dict[str, Any]]:
                 JobRun.started_at >= start,
                 JobRun.started_at < end,
                 JobRun.status.in_(("failed", "blocked", "succeeded")),
+                JobRun.job_name != REVIEW_JOB,
             )
             .order_by(JobRun.started_at.desc(), JobRun.id.desc())
             .limit(500)
         )
     )
+    acknowledged = _acknowledged_run_ids(session, [run.id for run in rows])
     out: list[dict[str, Any]] = []
     for run in rows:
+        if run.id in acknowledged:
+            continue
         if _job_day(run) != day:
             continue
         internal_failure = _result_failed(run)
