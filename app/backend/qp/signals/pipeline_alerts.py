@@ -51,10 +51,11 @@ def evaluate(session: Session, *, now: dt.datetime) -> list[PipelineAlert]:
         alerts.append(
             PipelineAlert(
                 key="signal_macro_unavailable",
-                subject="宏观风控数据全缺",
+                subject="宏观风控数据全缺（非市场风险）",
                 body=(
                     f"最新风控快照 {snapshot.decision_at.isoformat()} level={snapshot.level} "
-                    f"missing={','.join(sorted(MACRO_FIELDS))}；fail-closed 会拦截全部入场信号。"
+                    f"missing={','.join(sorted(MACRO_FIELDS))}；这是输入缺失，不是市场 warning；"
+                    "fail-closed 会拦截全部入场信号。"
                 ),
             )
         )
