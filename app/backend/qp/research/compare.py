@@ -380,6 +380,18 @@ ALLOWED_LIVE_JOBS = frozenset(
 # producer branches.  Unknown families, unknown sources and research jobs still
 # fail R10; only the alert families below are exempt from the job allowlist.
 APPROVED_OPS_ALERT_RULES: dict[str, tuple[str, ...]] = {
+    "market.health": (
+        "market:health:calendar.qp",
+        "market:health:index_close.qp_current",
+        "market:health:qlib.current",
+        "market:health:qlib.source_dolt",
+        "market:health:snapshot.qp_current",
+        "market:health:collector.market_reader",
+        "market:health:sources.reachable",
+        "market:health:compare.latest",
+        "market:health:legacy.data_health",
+        "market:health:snapshot.legacy_core_current",
+    ),
     "ops.healthcheck": (
         "backup_failure",
         "job_consecutive:",
