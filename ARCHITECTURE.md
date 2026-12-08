@@ -5,10 +5,10 @@ research stacks as historical snapshots **and** carries the new unified kernel i
 `app/`. Runtime paths on nnG8 are unchanged: services still run from their
 original locations, and nothing in this repository writes to them.
 
-- New kernel status: `0.3.142-research-run-retention-b3ac60de` deployed (source `f4ce4db`, DB `0018`); ETF research scores are a read-only shadow.
+- New kernel status: `0.3.143-r10-market-health-f402429a` deployed (source `38bb369`, DB `0018`); ETF research scores are a read-only shadow.
 - Freeze/observation baseline: [`app/deploy/FREEZE-BASELINE-2026-11-24.md`](app/deploy/FREEZE-BASELINE-2026-11-24.md) (single source for the current release, freeze start and review date).
 - Legacy module status: see [`app/deploy/DECOMMISSION-ROADMAP.md`](app/deploy/DECOMMISSION-ROADMAP.md).
-- Feature freeze started at 2026-11-25 11:03 CST; `.117`–`.142` are in-freeze correctness fixes; no M9 Phase 2 stop has been executed.
+- Feature freeze started at 2026-11-25 11:03 CST; `.117`–`.143` are in-freeze correctness fixes; no M9 Phase 2 stop has been executed.
 - No strategy in `app/` is promoted to a trade signal; execution stays outside.
 
 ## 1. Repository map
@@ -50,7 +50,7 @@ FastAPI application with a single PostgreSQL 16 database, split by schema:
 | `archive` | reserved |
 
 Migrations are Alembic (`qp db upgrade`); the current production head is `0018`
-(`0018_target_decision_reference_price_basis`, applied with `.141`; `.142` keeps `0018`).
+(`0018_target_decision_reference_price_basis`, applied with `.141`; `.142` and `.143` keep `0018`).
 
 ### 2.2 Jobs and timers
 
