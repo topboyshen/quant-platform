@@ -1,0 +1,3415 @@
+{
+  "rules": {
+    "notional": 1000000.0,
+    "commission": 0.0003,
+    "min_commission": 5.0,
+    "slippage": 0.0005,
+    "stamp_duty": 0.0,
+    "lot": 100,
+    "top_fraction": 0.2,
+    "min_eligible": 10,
+    "min_periods": 12,
+    "entry": "next trading session open + slippage",
+    "exit": "H-th trading session counting entry as 1, close - slippage",
+    "rank_ic": "Spearman(score, adjusted open-to-close gross return)",
+    "cost_tier": "primary 1x; sensitivity 2x commission/slippage/min commission"
+  },
+  "horizons": {
+    "5d": {
+      "horizon_sessions": 5,
+      "archive_dates": [
+        "2026-11-16",
+        "2026-11-17",
+        "2026-11-18",
+        "2026-11-19",
+        "2026-11-20",
+        "2026-11-23",
+        "2026-11-24",
+        "2026-11-25",
+        "2026-11-26",
+        "2026-11-27",
+        "2026-11-30",
+        "2026-12-01",
+        "2026-12-03",
+        "2026-12-04",
+        "2026-12-07",
+        "2026-12-08"
+      ],
+      "fixed_schedule": [
+        "2026-11-16",
+        "2026-11-23",
+        "2026-11-30",
+        "2026-12-07"
+      ],
+      "n_schedule": 4,
+      "n_complete_nonoverlap": 3,
+      "periods": [
+        {
+          "horizon": "5d",
+          "score_date": "2026-11-16",
+          "entry_date": "2026-11-17",
+          "exit_date": "2026-11-23",
+          "complete": true,
+          "missing": [],
+          "n_eligible": 40,
+          "status": "complete",
+          "n_high": 8,
+          "top_codes": [
+            "515050",
+            "515880",
+            "159949",
+            "588000",
+            "159915",
+            "512480",
+            "159819",
+            "512400"
+          ],
+          "ic": 0.23733583489681054,
+          "mean_gross": -0.023579447741975627,
+          "high_net": -0.004524067769585249,
+          "base_net": -0.02501664161829653,
+          "net_excess": 0.020492573848711282,
+          "high_net_2x": -0.006116117088434514,
+          "base_net_2x": -0.026570649947277314,
+          "net_excess_2x": 0.0204545328588428,
+          "high": {
+            "score_date": "2026-11-16",
+            "entry_date": "2026-11-17",
+            "exit_date": "2026-11-23",
+            "n_codes": 8,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 998800.4386670025,
+            "sell_amount": 994874.4733710287,
+            "buy_fee": 299.64013160010074,
+            "sell_fee": 298.4623420113086,
+            "fees": 598.1024736114093,
+            "slippage": 996.8367237368725,
+            "cash": 995475.9322304147,
+            "retained_value": 0.0,
+            "final_value": 995475.9322304147,
+            "net_return": -0.004524067769585249,
+            "turnover": 1.993674912038031,
+            "fee_pct": 0.0005981024736114093,
+            "slippage_pct": 0.0009968367237368726,
+            "per_code": [
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 72700,
+                "buy_amount": 124877.49070050746,
+                "sell_amount": 126217.89160614292,
+                "buy_fee": 37.46324721015223,
+                "sell_fee": 37.865367481842874
+              },
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 54300,
+                "buy_amount": 124868.46513319908,
+                "sell_amount": 125733.68811134373,
+                "buy_fee": 37.46053953995972,
+                "sell_fee": 37.72010643340312
+              },
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 122000,
+                "buy_amount": 124868.40299999999,
+                "sell_amount": 124133.90200000002,
+                "buy_fee": 37.46052089999999,
+                "sell_fee": 37.2401706
+              },
+              {
+                "code": "588000",
+                "status": "sold",
+                "shares": 97800,
+                "buy_amount": 124855.1964,
+                "sell_amount": 126880.92780000002,
+                "buy_fee": 37.45655892,
+                "sell_fee": 38.06427834
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 54000,
+                "buy_amount": 124856.39699999998,
+                "sell_amount": 123868.03499999999,
+                "buy_fee": 37.45691909999999,
+                "sell_fee": 37.16041049999999
+              },
+              {
+                "code": "512480",
+                "status": "sold",
+                "shares": 42500,
+                "buy_amount": 124753.15594014242,
+                "sell_amount": 126146.26781724826,
+                "buy_fee": 37.42594678204272,
+                "sell_fee": 37.843880345174476
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 95000,
+                "buy_amount": 124892.415,
+                "sell_amount": 120779.58000000002,
+                "buy_fee": 37.467724499999996,
+                "sell_fee": 36.233874
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 88700,
+                "buy_amount": 124828.91549315352,
+                "sell_amount": 121114.18103629374,
+                "buy_fee": 37.44867464794605,
+                "sell_fee": 36.33425431088812
+              }
+            ]
+          },
+          "base": {
+            "score_date": "2026-11-16",
+            "entry_date": "2026-11-17",
+            "exit_date": "2026-11-23",
+            "n_codes": 40,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 994637.8835929071,
+            "sell_amount": 970210.6965486525,
+            "buy_fee": 298.3913650778721,
+            "sell_fee": 291.0632089645958,
+            "fees": 589.4545740424678,
+            "slippage": 982.4184288786263,
+            "cash": 974983.3583817035,
+            "retained_value": 0.0,
+            "final_value": 974983.3583817035,
+            "net_return": -0.02501664161829653,
+            "turnover": 1.9648485801415596,
+            "fee_pct": 0.0005894545740424679,
+            "slippage_pct": 0.0009824184288786263,
+            "per_code": [
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 14500,
+                "buy_amount": 24906.78975457164,
+                "sell_amount": 25174.132438639233,
+                "buy_fee": 7.472036926371492,
+                "sell_fee": 7.5522397315917695
+              },
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 10800,
+                "buy_amount": 24835.716822072744,
+                "sell_amount": 25007.805370212012,
+                "buy_fee": 7.450715046621823,
+                "sell_fee": 7.502341611063603
+              },
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 24400,
+                "buy_amount": 24973.680599999996,
+                "sell_amount": 24826.780400000003,
+                "buy_fee": 7.492104179999998,
+                "sell_fee": 7.44803412
+              },
+              {
+                "code": "588000",
+                "status": "sold",
+                "shares": 19500,
+                "buy_amount": 24894.441,
+                "sell_amount": 25298.344500000003,
+                "buy_fee": 7.468332299999999,
+                "sell_fee": 7.58950335
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 10800,
+                "buy_amount": 24971.2794,
+                "sell_amount": 24773.607,
+                "buy_fee": 7.491383819999999,
+                "sell_fee": 7.4320821
+              },
+              {
+                "code": "512480",
+                "status": "sold",
+                "shares": 8500,
+                "buy_amount": 24950.631188028485,
+                "sell_amount": 25229.25356344965,
+                "buy_fee": 7.4851893564085445,
+                "sell_fee": 7.568776069034894
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 19000,
+                "buy_amount": 24978.483,
+                "sell_amount": 24155.916000000005,
+                "buy_fee": 7.493544899999999,
+                "sell_fee": 7.246774800000001
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 17700,
+                "buy_amount": 24909.49046481192,
+                "sell_amount": 24168.218763724908,
+                "buy_fee": 7.472847139443575,
+                "sell_fee": 7.250465629117472
+              },
+              {
+                "code": "159755",
+                "status": "sold",
+                "shares": 34600,
+                "buy_amount": 24959.0733,
+                "sell_amount": 24311.6381,
+                "buy_fee": 7.487721989999999,
+                "sell_fee": 7.2934914299999996
+              },
+              {
+                "code": "513180",
+                "status": "sold",
+                "shares": 53000,
+                "buy_amount": 24975.481499999998,
+                "sell_amount": 23308.34,
+                "buy_fee": 7.4926444499999985,
+                "sell_fee": 6.992501999999999
+              },
+              {
+                "code": "562500",
+                "status": "sold",
+                "shares": 30400,
+                "buy_amount": 24940.463999999996,
+                "sell_amount": 24763.611999999997,
+                "buy_fee": 7.482139199999998,
+                "sell_fee": 7.4290835999999985
+              },
+              {
+                "code": "159901",
+                "status": "sold",
+                "shares": 6200,
+                "buy_amount": 24647.000911676947,
+                "sell_amount": 24486.631022880447,
+                "buy_fee": 7.394100273503083,
+                "sell_fee": 7.3459893068641335
+              },
+              {
+                "code": "513050",
+                "status": "sold",
+                "shares": 26800,
+                "buy_amount": 24909.6486,
+                "sell_amount": 23116.8358,
+                "buy_fee": 7.472894579999999,
+                "sell_fee": 6.935050739999999
+              },
+              {
+                "code": "512660",
+                "status": "sold",
+                "shares": 26000,
+                "buy_amount": 24972.479999999996,
+                "sell_amount": 23622.183000000005,
+                "buy_fee": 7.491743999999998,
+                "sell_fee": 7.086654900000001
+              },
+              {
+                "code": "159611",
+                "status": "sold",
+                "shares": 24000,
+                "buy_amount": 24924.456,
+                "sell_amount": 24731.628,
+                "buy_fee": 7.477336799999999,
+                "sell_fee": 7.4194884
+              },
+              {
+                "code": "159869",
+                "status": "sold",
+                "shares": 25400,
+                "buy_amount": 24929.858699999997,
+                "sell_amount": 23178.604900000002,
+                "buy_fee": 7.478957609999998,
+                "sell_fee": 6.95358147
+              },
+              {
+                "code": "159870",
+                "status": "sold",
+                "shares": 38200,
+                "buy_amount": 24957.0723,
+                "sell_amount": 24435.776,
+                "buy_fee": 7.4871216899999995,
+                "sell_fee": 7.3307328
+              },
+              {
+                "code": "512890",
+                "status": "sold",
+                "shares": 9600,
+                "buy_amount": 24822.076750005024,
+                "sell_amount": 24659.831710278915,
+                "buy_fee": 7.446623025001506,
+                "sell_fee": 7.397949513083674
+              },
+              {
+                "code": "512980",
+                "status": "sold",
+                "shares": 31600,
+                "buy_amount": 24976.482,
+                "sell_amount": 23340.723800000003,
+                "buy_fee": 7.4929445999999995,
+                "sell_fee": 7.002217140000001
+              },
+              {
+                "code": "510050",
+                "status": "sold",
+                "shares": 6000,
+                "buy_amount": 24926.401179583743,
+                "sell_amount": 24875.53016042625,
+                "buy_fee": 7.477920353875122,
+                "sell_fee": 7.4626590481278745
+              },
+              {
+                "code": "512170",
+                "status": "sold",
+                "shares": 23600,
+                "buy_amount": 24941.565791976678,
+                "sell_amount": 24399.080438998986,
+                "buy_fee": 7.482469737593003,
+                "sell_fee": 7.3197241316996955
+              },
+              {
+                "code": "515080",
+                "status": "sold",
+                "shares": 11700,
+                "buy_amount": 24832.147968907928,
+                "sell_amount": 24429.071637708075,
+                "buy_fee": 7.449644390672377,
+                "sell_fee": 7.328721491312422
+              },
+              {
+                "code": "512010",
+                "status": "sold",
+                "shares": 17000,
+                "buy_amount": 24851.249560782853,
+                "sell_amount": 24696.088364597057,
+                "buy_fee": 7.4553748682348555,
+                "sell_fee": 7.408826509379116
+              },
+              {
+                "code": "510880",
+                "status": "sold",
+                "shares": 4100,
+                "buy_amount": 24540.770185626327,
+                "sell_amount": 24365.482946085012,
+                "buy_fee": 7.362231055687897,
+                "sell_fee": 7.309644883825503
+              },
+              {
+                "code": "510500",
+                "status": "sold",
+                "shares": 13000,
+                "buy_amount": 24881.79084363277,
+                "sell_amount": 24323.8500973468,
+                "buy_fee": 7.464537253089831,
+                "sell_fee": 7.297155029204039
+              },
+              {
+                "code": "512200",
+                "status": "sold",
+                "shares": 62000,
+                "buy_amount": 24989.89941383424,
+                "sell_amount": 23358.722977189358,
+                "buy_fee": 7.496969824150271,
+                "sell_fee": 7.007616893156807
+              },
+              {
+                "code": "512100",
+                "status": "sold",
+                "shares": 26900,
+                "buy_amount": 24941.129528868132,
+                "sell_amount": 23644.863977498175,
+                "buy_fee": 7.482338858660439,
+                "sell_fee": 7.093459193249452
+              },
+              {
+                "code": "512690",
+                "status": "sold",
+                "shares": 21300,
+                "buy_amount": 24944.278652857243,
+                "sell_amount": 24245.850979567225,
+                "buy_fee": 7.483283595857173,
+                "sell_fee": 7.273755293870167
+              },
+              {
+                "code": "159928",
+                "status": "sold",
+                "shares": 8900,
+                "buy_amount": 24732.339350957638,
+                "sell_amount": 24463.6795470531,
+                "buy_fee": 7.419701805287291,
+                "sell_fee": 7.33910386411593
+              },
+              {
+                "code": "159920",
+                "status": "sold",
+                "shares": 17200,
+                "buy_amount": 24902.423420831805,
+                "sell_amount": 23666.20005530658,
+                "buy_fee": 7.47072702624954,
+                "sell_fee": 7.099860016591974
+              },
+              {
+                "code": "512800",
+                "status": "sold",
+                "shares": 13700,
+                "buy_amount": 24901.973406671175,
+                "sell_amount": 24931.519510147053,
+                "buy_fee": 7.470592022001352,
+                "sell_fee": 7.479455853044115
+              },
+              {
+                "code": "512050",
+                "status": "sold",
+                "shares": 24600,
+                "buy_amount": 24981.484499999995,
+                "sell_amount": 24784.401600000005,
+                "buy_fee": 7.494445349999998,
+                "sell_fee": 7.435320480000001
+              },
+              {
+                "code": "518880",
+                "status": "sold",
+                "shares": 3100,
+                "buy_amount": 24337.86285,
+                "sell_amount": 22916.1362,
+                "buy_fee": 7.301358855,
+                "sell_fee": 6.87484086
+              },
+              {
+                "code": "159985",
+                "status": "sold",
+                "shares": 11500,
+                "buy_amount": 24829.408499999998,
+                "sell_amount": 24425.281250000004,
+                "buy_fee": 7.448822549999998,
+                "sell_fee": 7.327584375000001
+              },
+              {
+                "code": "515220",
+                "status": "sold",
+                "shares": 8900,
+                "buy_amount": 24830.766670005632,
+                "sell_amount": 24031.416593051898,
+                "buy_fee": 7.449230001001689,
+                "sell_fee": 7.209424977915568
+              },
+              {
+                "code": "513500",
+                "status": "sold",
+                "shares": 4900,
+                "buy_amount": 24887.163991113903,
+                "sell_amount": 23657.720986167977,
+                "buy_fee": 7.46614919733417,
+                "sell_fee": 7.097316295850392
+              },
+              {
+                "code": "513520",
+                "status": "sold",
+                "shares": 12300,
+                "buy_amount": 24932.259899999997,
+                "sell_amount": 23628.7797,
+                "buy_fee": 7.479677969999998,
+                "sell_fee": 7.0886339099999995
+              },
+              {
+                "code": "512000",
+                "status": "sold",
+                "shares": 26700,
+                "buy_amount": 24978.850322579503,
+                "sell_amount": 25006.977325558455,
+                "buy_fee": 7.493655096773851,
+                "sell_fee": 7.502093197667536
+              },
+              {
+                "code": "159941",
+                "status": "sold",
+                "shares": 3900,
+                "buy_amount": 24487.707948976935,
+                "sell_amount": 23340.07778005256,
+                "buy_fee": 7.34631238469308,
+                "sell_fee": 7.002023334015767
+              },
+              {
+                "code": "510300",
+                "status": "sold",
+                "shares": 4800,
+                "buy_amount": 24551.803314533878,
+                "sell_amount": 24430.102052712842,
+                "buy_fee": 7.365540994360162,
+                "sell_fee": 7.329030615813852
+              }
+            ]
+          },
+          "high_2x": {
+            "score_date": "2026-11-16",
+            "entry_date": "2026-11-17",
+            "exit_date": "2026-11-23",
+            "n_codes": 8,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 998663.7235409743,
+            "sell_amount": 993743.0505169746,
+            "buy_fee": 599.1982341245846,
+            "sell_fee": 596.2458303101848,
+            "fees": 1195.4440644347694,
+            "slippage": 1992.403845788771,
+            "cash": 993883.8829115655,
+            "retained_value": 0.0,
+            "final_value": 993883.8829115655,
+            "net_return": -0.006116117088434514,
+            "turnover": 1.992406774057949,
+            "fee_pct": 0.0011954440644347695,
+            "slippage_pct": 0.001992403845788771,
+            "per_code": [
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 72600,
+                "buy_amount": 124768.04143570164,
+                "sell_amount": 125981.22323438704,
+                "buy_fee": 74.86082486142098,
+                "sell_fee": 75.58873394063222
+              },
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 54200,
+                "buy_amount": 124700.7929005959,
+                "sell_amount": 125439.35189950767,
+                "buy_fee": 74.82047574035754,
+                "sell_fee": 75.2636111397046
+              },
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 121900,
+                "buy_amount": 124828.4037,
+                "sell_amount": 123970.1058,
+                "buy_fee": 74.89704221999999,
+                "sell_fee": 74.38206348
+              },
+              {
+                "code": "588000",
+                "status": "sold",
+                "shares": 97800,
+                "buy_amount": 124917.59279999998,
+                "sell_amount": 126817.4556,
+                "buy_fee": 74.95055567999998,
+                "sell_fee": 76.09047335999999
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 54000,
+                "buy_amount": 124918.79399999998,
+                "sell_amount": 123806.06999999999,
+                "buy_fee": 74.95127639999998,
+                "sell_fee": 74.28364199999999
+              },
+              {
+                "code": "512480",
+                "status": "sold",
+                "shares": 42500,
+                "buy_amount": 124815.50134540984,
+                "sell_amount": 126083.16313099649,
+                "buy_fee": 74.8893008072459,
+                "sell_fee": 75.64989787859788
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 94900,
+                "buy_amount": 124823.2986,
+                "sell_amount": 120592.08720000001,
+                "buy_fee": 74.89397915999999,
+                "sell_fee": 72.35525232
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 88700,
+                "buy_amount": 124891.29875926703,
+                "sell_amount": 121053.5936520835,
+                "buy_fee": 74.93477925556022,
+                "sell_fee": 72.63215619125009
+              }
+            ]
+          },
+          "base_2x": {
+            "score_date": "2026-11-16",
+            "entry_date": "2026-11-17",
+            "exit_date": "2026-11-23",
+            "n_codes": 40,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 994539.265767027,
+            "sell_amount": 969146.8274756949,
+            "buy_fee": 596.7235594602162,
+            "sell_fee": 581.488096485417,
+            "fees": 1178.211655945633,
+            "slippage": 1963.6626644670953,
+            "cash": 973429.3500527227,
+            "retained_value": 0.0,
+            "final_value": 973429.3500527227,
+            "net_return": -0.026570649947277314,
+            "turnover": 1.963686093242722,
+            "fee_pct": 0.001178211655945633,
+            "slippage_pct": 0.001963662664467095,
+            "per_code": [
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 14500,
+                "buy_amount": 24919.236925863275,
+                "sell_amount": 25161.53907573846,
+                "buy_fee": 14.951542155517965,
+                "sell_fee": 15.096923445443075
+              },
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 10800,
+                "buy_amount": 24848.128474657486,
+                "sell_amount": 24995.295212448025,
+                "buy_fee": 14.90887708479449,
+                "sell_fee": 14.997177127468813
+              },
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 24300,
+                "buy_amount": 24883.758899999997,
+                "sell_amount": 24712.6626,
+                "buy_fee": 14.930255339999997,
+                "sell_fee": 14.82759756
+              },
+              {
+                "code": "588000",
+                "status": "sold",
+                "shares": 19500,
+                "buy_amount": 24906.881999999998,
+                "sell_amount": 25285.689000000002,
+                "buy_fee": 14.944129199999997,
+                "sell_fee": 15.1714134
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 10800,
+                "buy_amount": 24983.758799999996,
+                "sell_amount": 24761.213999999996,
+                "buy_fee": 14.990255279999996,
+                "sell_fee": 14.856728399999996
+              },
+              {
+                "code": "512480",
+                "status": "sold",
+                "shares": 8500,
+                "buy_amount": 24963.100269081966,
+                "sell_amount": 25216.632626199298,
+                "buy_fee": 14.977860161449179,
+                "sell_fee": 15.129979575719577
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 18900,
+                "buy_amount": 24859.434599999997,
+                "sell_amount": 24016.7592,
+                "buy_fee": 14.915660759999996,
+                "sell_fee": 14.410055519999998
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 17700,
+                "buy_amount": 24921.938985783836,
+                "sell_amount": 24156.128609265816,
+                "buy_fee": 14.9531633914703,
+                "sell_fee": 14.493677165559488
+              },
+              {
+                "code": "159755",
+                "status": "sold",
+                "shares": 34600,
+                "buy_amount": 24971.546599999998,
+                "sell_amount": 24299.476199999997,
+                "buy_fee": 14.982927959999998,
+                "sell_fee": 14.579685719999997
+              },
+              {
+                "code": "513180",
+                "status": "sold",
+                "shares": 52900,
+                "buy_amount": 24940.815899999994,
+                "sell_amount": 23252.724000000002,
+                "buy_fee": 14.964489539999995,
+                "sell_fee": 13.9516344
+              },
+              {
+                "code": "562500",
+                "status": "sold",
+                "shares": 30400,
+                "buy_amount": 24952.927999999996,
+                "sell_amount": 24751.224,
+                "buy_fee": 14.971756799999996,
+                "sell_fee": 14.850734399999999
+              },
+              {
+                "code": "159901",
+                "status": "sold",
+                "shares": 6200,
+                "buy_amount": 24659.31825346189,
+                "sell_amount": 24474.381582648886,
+                "buy_fee": 14.795590952077132,
+                "sell_fee": 14.68462894958933
+              },
+              {
+                "code": "513050",
+                "status": "sold",
+                "shares": 26800,
+                "buy_amount": 24922.097199999997,
+                "sell_amount": 23105.2716,
+                "buy_fee": 14.953258319999996,
+                "sell_fee": 13.863162959999999
+              },
+              {
+                "code": "512660",
+                "status": "sold",
+                "shares": 26000,
+                "buy_amount": 24984.959999999995,
+                "sell_amount": 23610.365999999998,
+                "buy_fee": 14.990975999999996,
+                "sell_fee": 14.166219599999998
+              },
+              {
+                "code": "159611",
+                "status": "sold",
+                "shares": 24000,
+                "buy_amount": 24936.911999999997,
+                "sell_amount": 24719.255999999998,
+                "buy_fee": 14.962147199999997,
+                "sell_fee": 14.831553599999998
+              },
+              {
+                "code": "159869",
+                "status": "sold",
+                "shares": 25400,
+                "buy_amount": 24942.317399999996,
+                "sell_amount": 23167.0098,
+                "buy_fee": 14.965390439999997,
+                "sell_fee": 13.900205879999998
+              },
+              {
+                "code": "159870",
+                "status": "sold",
+                "shares": 38200,
+                "buy_amount": 24969.544599999997,
+                "sell_amount": 24423.552000000003,
+                "buy_fee": 14.981726759999997,
+                "sell_fee": 14.6541312
+              },
+              {
+                "code": "512890",
+                "status": "sold",
+                "shares": 9600,
+                "buy_amount": 24834.481585962043,
+                "sell_amount": 24647.495626381824,
+                "buy_fee": 14.900688951577225,
+                "sell_fee": 14.788497375829094
+              },
+              {
+                "code": "512980",
+                "status": "sold",
+                "shares": 31500,
+                "buy_amount": 24909.885,
+                "sell_amount": 23255.2215,
+                "buy_fee": 14.945930999999998,
+                "sell_fee": 13.953132899999998
+              },
+              {
+                "code": "510050",
+                "status": "sold",
+                "shares": 6000,
+                "buy_amount": 24938.858151687476,
+                "sell_amount": 24863.0861733525,
+                "buy_fee": 14.963314891012484,
+                "sell_fee": 14.9178517040115
+              },
+              {
+                "code": "512170",
+                "status": "sold",
+                "shares": 23600,
+                "buy_amount": 24954.03034259735,
+                "sell_amount": 24386.874795957963,
+                "buy_fee": 14.972418205558409,
+                "sell_fee": 14.632124877574777
+              },
+              {
+                "code": "515080",
+                "status": "sold",
+                "shares": 11700,
+                "buy_amount": 24844.55783795786,
+                "sell_amount": 24416.85099156615,
+                "buy_fee": 14.906734702774713,
+                "sell_fee": 14.650110594939688
+              },
+              {
+                "code": "512010",
+                "status": "sold",
+                "shares": 17000,
+                "buy_amount": 24863.668975855708,
+                "sell_amount": 24683.73414330411,
+                "buy_fee": 14.918201385513424,
+                "sell_fee": 14.810240485982465
+              },
+              {
+                "code": "510880",
+                "status": "sold",
+                "shares": 4100,
+                "buy_amount": 24553.03443859266,
+                "sell_amount": 24353.294110194027,
+                "buy_fee": 14.731820663155593,
+                "sell_fee": 14.611976466116415
+              },
+              {
+                "code": "510500",
+                "status": "sold",
+                "shares": 13000,
+                "buy_amount": 24894.225521715543,
+                "sell_amount": 24311.682088293597,
+                "buy_fee": 14.936535313029324,
+                "sell_fee": 14.587009252976157
+              },
+              {
+                "code": "512200",
+                "status": "sold",
+                "shares": 61900,
+                "buy_amount": 24962.061686738176,
+                "sell_amount": 23309.381260561462,
+                "buy_fee": 14.977237012042904,
+                "sell_fee": 13.985628756336876
+              },
+              {
+                "code": "512100",
+                "status": "sold",
+                "shares": 26900,
+                "buy_amount": 24953.593861466266,
+                "sell_amount": 23633.035631336345,
+                "buy_fee": 14.972156316879758,
+                "sell_fee": 14.179821378801805
+              },
+              {
+                "code": "512690",
+                "status": "sold",
+                "shares": 21300,
+                "buy_amount": 24956.744559230483,
+                "sell_amount": 24233.72198958245,
+                "buy_fee": 14.97404673553829,
+                "sell_fee": 14.540233193749469
+              },
+              {
+                "code": "159928",
+                "status": "sold",
+                "shares": 8900,
+                "buy_amount": 24744.69934063827,
+                "sell_amount": 24451.441588300197,
+                "buy_fee": 14.846819604382961,
+                "sell_fee": 14.670864952980116
+              },
+              {
+                "code": "159920",
+                "status": "sold",
+                "shares": 17200,
+                "buy_amount": 24914.868410047613,
+                "sell_amount": 23654.361035769154,
+                "buy_fee": 14.948921046028566,
+                "sell_fee": 14.192616621461491
+              },
+              {
+                "code": "512800",
+                "status": "sold",
+                "shares": 13700,
+                "buy_amount": 24914.41817099235,
+                "sell_amount": 24919.0475143941,
+                "buy_fee": 14.948650902595409,
+                "sell_fee": 14.95142850863646
+              },
+              {
+                "code": "512050",
+                "status": "sold",
+                "shares": 24500,
+                "buy_amount": 24892.367499999997,
+                "sell_amount": 24671.304000000004,
+                "buy_fee": 14.935420499999998,
+                "sell_fee": 14.802782400000002
+              },
+              {
+                "code": "518880",
+                "status": "sold",
+                "shares": 3100,
+                "buy_amount": 24350.0257,
+                "sell_amount": 22904.6724,
+                "buy_fee": 14.610015419999998,
+                "sell_fee": 13.742803439999998
+              },
+              {
+                "code": "159985",
+                "status": "sold",
+                "shares": 11500,
+                "buy_amount": 24841.816999999995,
+                "sell_amount": 24413.0625,
+                "buy_fee": 14.905090199999997,
+                "sell_fee": 14.647837499999998
+              },
+              {
+                "code": "515220",
+                "status": "sold",
+                "shares": 8900,
+                "buy_amount": 24843.17584875126,
+                "sell_amount": 24019.39487389579,
+                "buy_fee": 14.905905509250754,
+                "sell_fee": 14.411636924337474
+              },
+              {
+                "code": "513500",
+                "status": "sold",
+                "shares": 4900,
+                "buy_amount": 24899.6013544278,
+                "sell_amount": 23645.886208285952,
+                "buy_fee": 14.939760812656678,
+                "sell_fee": 14.18753172497157
+              },
+              {
+                "code": "513520",
+                "status": "sold",
+                "shares": 12300,
+                "buy_amount": 24944.719799999995,
+                "sell_amount": 23616.9594,
+                "buy_fee": 14.966831879999996,
+                "sell_fee": 14.170175639999998
+              },
+              {
+                "code": "512000",
+                "status": "sold",
+                "shares": 26600,
+                "buy_amount": 24897.733006125978,
+                "sell_amount": 24900.855343888983,
+                "buy_fee": 14.938639803675585,
+                "sell_fee": 14.940513206333389
+              },
+              {
+                "code": "159941",
+                "status": "sold",
+                "shares": 3900,
+                "buy_amount": 24499.94568408387,
+                "sell_amount": 23328.40190322412,
+                "buy_fee": 14.69996741045032,
+                "sell_fee": 13.99704114193447
+              },
+              {
+                "code": "510300",
+                "status": "sold",
+                "shares": 4800,
+                "buy_amount": 24564.073081307757,
+                "sell_amount": 24417.880891105677,
+                "buy_fee": 14.738443848784653,
+                "sell_fee": 14.650728534663404
+              }
+            ]
+          }
+        },
+        {
+          "horizon": "5d",
+          "score_date": "2026-11-23",
+          "entry_date": "2026-11-24",
+          "exit_date": "2026-11-30",
+          "complete": true,
+          "missing": [],
+          "n_eligible": 40,
+          "status": "complete",
+          "n_high": 8,
+          "top_codes": [
+            "515880",
+            "515050",
+            "159819",
+            "159949",
+            "512400",
+            "159915",
+            "512480",
+            "588000"
+          ],
+          "ic": 0.629080675422139,
+          "mean_gross": 0.033169450900862305,
+          "high_net": 0.08341588752577156,
+          "base_net": 0.03140965860768263,
+          "net_excess": 0.052006228918088926,
+          "high_net_2x": 0.08167937685389215,
+          "base_net_2x": 0.029765349448918732,
+          "net_excess_2x": 0.05191402740497342,
+          "high": {
+            "score_date": "2026-11-23",
+            "entry_date": "2026-11-24",
+            "exit_date": "2026-11-30",
+            "n_codes": 8,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 999250.5005058197,
+            "sell_amount": 1083291.1505269008,
+            "buy_fee": 299.77515015174583,
+            "sell_fee": 324.98734515807024,
+            "fees": 624.7624953098161,
+            "slippage": 1041.2920960018896,
+            "cash": 1083415.8875257715,
+            "retained_value": 0.0,
+            "final_value": 1083415.8875257715,
+            "net_return": 0.08341588752577156,
+            "turnover": 2.0825416510327206,
+            "fee_pct": 0.0006247624953098161,
+            "slippage_pct": 0.0010412920960018897,
+            "per_code": [
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 50300,
+                "buy_amount": 124850.21431248913,
+                "sell_amount": 139704.70565412674,
+                "buy_fee": 37.45506429374674,
+                "sell_fee": 41.91141169623802
+              },
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 66900,
+                "buy_amount": 124940.8960898387,
+                "sell_amount": 136950.90823618343,
+                "buy_fee": 37.482268826951604,
+                "sell_fee": 41.085272470855024
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 93100,
+                "buy_amount": 124909.52355,
+                "sell_amount": 134927.5025,
+                "buy_fee": 37.472857065,
+                "sell_fee": 40.478250749999994
+              },
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 118500,
+                "buy_amount": 124961.4495,
+                "sell_amount": 135496.218,
+                "buy_fee": 37.48843485,
+                "sell_fee": 40.64886539999999
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 89800,
+                "buy_amount": 124845.12094834377,
+                "sell_amount": 126824.51570404606,
+                "buy_fee": 37.45353628450313,
+                "sell_fee": 38.04735471121381
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 52800,
+                "buy_amount": 124934.43600000002,
+                "sell_amount": 134942.0952,
+                "buy_fee": 37.480330800000004,
+                "sell_fee": 40.48262856
+              },
+              {
+                "code": "512480",
+                "status": "sold",
+                "shares": 40300,
+                "buy_amount": 124858.41610514805,
+                "sell_amount": 134808.25863254463,
+                "buy_fee": 37.45752483154441,
+                "sell_fee": 40.442477589763385
+              },
+              {
+                "code": "588000",
+                "status": "sold",
+                "shares": 93200,
+                "buy_amount": 124950.444,
+                "sell_amount": 139636.94660000002,
+                "buy_fee": 37.4851332,
+                "sell_fee": 41.891083980000005
+              }
+            ]
+          },
+          "base": {
+            "score_date": "2026-11-23",
+            "entry_date": "2026-11-24",
+            "exit_date": "2026-11-30",
+            "n_codes": 40,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 996319.6288097902,
+            "sell_amount": 1028336.6843114091,
+            "buy_fee": 298.89588864293705,
+            "sell_fee": 308.50100529342274,
+            "fees": 607.3968939363598,
+            "slippage": 1012.3364139085782,
+            "cash": 1031409.6586076826,
+            "retained_value": 0.0,
+            "final_value": 1031409.6586076826,
+            "net_return": 0.03140965860768263,
+            "turnover": 2.0246563131211994,
+            "fee_pct": 0.0006073968939363598,
+            "slippage_pct": 0.0010123364139085782,
+            "per_code": [
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 10000,
+                "buy_amount": 24821.116165504798,
+                "sell_amount": 27774.295358673306,
+                "buy_fee": 7.446334849651439,
+                "sell_fee": 8.33228860760199
+              },
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 13300,
+                "buy_amount": 24838.773064198125,
+                "sell_amount": 27226.413745011057,
+                "buy_fee": 7.451631919259437,
+                "sell_fee": 8.167924123503317
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 18600,
+                "buy_amount": 24955.0713,
+                "sell_amount": 26956.515000000003,
+                "buy_fee": 7.486521389999999,
+                "sell_fee": 8.086954500000001
+              },
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 23700,
+                "buy_amount": 24992.2899,
+                "sell_amount": 27099.243599999998,
+                "buy_fee": 7.497686969999999,
+                "sell_fee": 8.129773079999998
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 17900,
+                "buy_amount": 24885.608741373646,
+                "sell_amount": 25280.16515704259,
+                "buy_fee": 7.465682622412093,
+                "sell_fee": 7.584049547112776
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 10500,
+                "buy_amount": 24844.916250000002,
+                "sell_amount": 26835.075750000004,
+                "buy_fee": 7.453474875,
+                "sell_fee": 8.050522725
+              },
+              {
+                "code": "512480",
+                "status": "sold",
+                "shares": 8000,
+                "buy_amount": 24785.789797547997,
+                "sell_amount": 26760.944641696202,
+                "buy_fee": 7.435736939264398,
+                "sell_fee": 8.02828339250886
+              },
+              {
+                "code": "588000",
+                "status": "sold",
+                "shares": 18600,
+                "buy_amount": 24936.462,
+                "sell_amount": 27867.459300000002,
+                "buy_fee": 7.480938599999999,
+                "sell_fee": 8.36023779
+              },
+              {
+                "code": "512100",
+                "status": "sold",
+                "shares": 27700,
+                "buy_amount": 24939.937494108613,
+                "sell_amount": 26265.389131921944,
+                "buy_fee": 7.481981248232583,
+                "sell_fee": 7.879616739576583
+              },
+              {
+                "code": "513180",
+                "status": "sold",
+                "shares": 55500,
+                "buy_amount": 24987.4875,
+                "sell_amount": 25406.290500000003,
+                "buy_fee": 7.4962462499999996,
+                "sell_fee": 7.62188715
+              },
+              {
+                "code": "159755",
+                "status": "sold",
+                "shares": 34900,
+                "buy_amount": 24931.059299999997,
+                "sell_amount": 24906.1407,
+                "buy_fee": 7.479317789999999,
+                "sell_fee": 7.471842209999999
+              },
+              {
+                "code": "159869",
+                "status": "sold",
+                "shares": 26800,
+                "buy_amount": 24909.6486,
+                "sell_amount": 25420.4834,
+                "buy_fee": 7.472894579999999,
+                "sell_fee": 7.62614502
+              },
+              {
+                "code": "159901",
+                "status": "sold",
+                "shares": 6200,
+                "buy_amount": 24945.917130010403,
+                "sell_amount": 25880.179129873643,
+                "buy_fee": 7.48377513900312,
+                "sell_fee": 7.764053738962092
+              },
+              {
+                "code": "512200",
+                "status": "sold",
+                "shares": 65600,
+                "buy_amount": 24958.484217702044,
+                "sell_amount": 25491.932927764803,
+                "buy_fee": 7.4875452653106125,
+                "sell_fee": 7.647579878329441
+              },
+              {
+                "code": "513050",
+                "status": "sold",
+                "shares": 28200,
+                "buy_amount": 24941.2644,
+                "sell_amount": 25423.681800000002,
+                "buy_fee": 7.48237932,
+                "sell_fee": 7.62710454
+              },
+              {
+                "code": "512660",
+                "status": "sold",
+                "shares": 27100,
+                "buy_amount": 24971.579550000002,
+                "sell_amount": 26707.239700000002,
+                "buy_fee": 7.491473865,
+                "sell_fee": 8.01217191
+              },
+              {
+                "code": "562500",
+                "status": "sold",
+                "shares": 30100,
+                "buy_amount": 24965.37645,
+                "sell_amount": 26715.4356,
+                "buy_fee": 7.489612934999999,
+                "sell_fee": 8.01463068
+              },
+              {
+                "code": "510050",
+                "status": "sold",
+                "shares": 6000,
+                "buy_amount": 24943.723209590396,
+                "sell_amount": 25706.156558826577,
+                "buy_fee": 7.483116962877118,
+                "sell_fee": 7.711846967647972
+              },
+              {
+                "code": "518880",
+                "status": "sold",
+                "shares": 3300,
+                "buy_amount": 24729.3585,
+                "sell_amount": 24546.3207,
+                "buy_fee": 7.418807549999999,
+                "sell_fee": 7.363896209999999
+              },
+              {
+                "code": "513520",
+                "status": "sold",
+                "shares": 12400,
+                "buy_amount": 24948.868199999997,
+                "sell_amount": 25295.745799999997,
+                "buy_fee": 7.484660459999999,
+                "sell_fee": 7.588723739999998
+              },
+              {
+                "code": "159870",
+                "status": "sold",
+                "shares": 38400,
+                "buy_amount": 24934.0608,
+                "sell_amount": 25062.6624,
+                "buy_fee": 7.480218239999999,
+                "sell_fee": 7.5187987199999995
+              },
+              {
+                "code": "159611",
+                "status": "sold",
+                "shares": 24200,
+                "buy_amount": 24938.463000000003,
+                "sell_amount": 24865.161200000002,
+                "buy_fee": 7.4815389,
+                "sell_fee": 7.45954836
+              },
+              {
+                "code": "512980",
+                "status": "sold",
+                "shares": 33200,
+                "buy_amount": 24945.6666,
+                "sell_amount": 25717.135000000002,
+                "buy_fee": 7.48369998,
+                "sell_fee": 7.7151404999999995
+              },
+              {
+                "code": "510500",
+                "status": "sold",
+                "shares": 13000,
+                "buy_amount": 24858.0750779359,
+                "sell_amount": 26041.524576623724,
+                "buy_fee": 7.457422523380769,
+                "sell_fee": 7.812457372987117
+              },
+              {
+                "code": "159985",
+                "status": "sold",
+                "shares": 11700,
+                "buy_amount": 24991.989749999997,
+                "sell_amount": 26346.919950000003,
+                "buy_fee": 7.497596924999998,
+                "sell_fee": 7.904075985
+              },
+              {
+                "code": "512890",
+                "status": "sold",
+                "shares": 9700,
+                "buy_amount": 24802.628204121796,
+                "sell_amount": 24619.1328439179,
+                "buy_fee": 7.440788461236538,
+                "sell_fee": 7.3857398531753695
+              },
+              {
+                "code": "515080",
+                "status": "sold",
+                "shares": 11900,
+                "buy_amount": 24807.33712590204,
+                "sell_amount": 24750.481976431933,
+                "buy_fee": 7.442201137770611,
+                "sell_fee": 7.425144592929579
+              },
+              {
+                "code": "510880",
+                "status": "sold",
+                "shares": 4200,
+                "buy_amount": 24881.67507446712,
+                "sell_amount": 24805.327242048952,
+                "buy_fee": 7.464502522340135,
+                "sell_fee": 7.441598172614685
+              },
+              {
+                "code": "512010",
+                "status": "sold",
+                "shares": 17000,
+                "buy_amount": 24981.702314382765,
+                "sell_amount": 25217.37782875742,
+                "buy_fee": 7.494510694314829,
+                "sell_fee": 7.565213348627226
+              },
+              {
+                "code": "512050",
+                "status": "sold",
+                "shares": 24400,
+                "buy_amount": 24949.268399999997,
+                "sell_amount": 25826.680200000003,
+                "buy_fee": 7.484780519999998,
+                "sell_fee": 7.74800406
+              },
+              {
+                "code": "512690",
+                "status": "sold",
+                "shares": 22000,
+                "buy_amount": 24893.636797959934,
+                "sell_amount": 25274.53949269788,
+                "buy_fee": 7.468091039387979,
+                "sell_fee": 7.582361847809364
+              },
+              {
+                "code": "512170",
+                "status": "sold",
+                "shares": 24000,
+                "buy_amount": 24987.97920717072,
+                "sell_amount": 25338.952566849483,
+                "buy_fee": 7.496393762151215,
+                "sell_fee": 7.601685770054844
+              },
+              {
+                "code": "159920",
+                "status": "sold",
+                "shares": 18000,
+                "buy_amount": 24981.12733476663,
+                "sell_amount": 25277.807439107284,
+                "buy_fee": 7.494338200429988,
+                "sell_fee": 7.583342231732185
+              },
+              {
+                "code": "513500",
+                "status": "sold",
+                "shares": 5000,
+                "buy_amount": 24883.226771687998,
+                "sell_amount": 25153.352293369502,
+                "buy_fee": 7.464968031506399,
+                "sell_fee": 7.54600568801085
+              },
+              {
+                "code": "515220",
+                "status": "sold",
+                "shares": 9300,
+                "buy_amount": 24983.33232498277,
+                "sell_amount": 25089.60614843048,
+                "buy_fee": 7.494999697494831,
+                "sell_fee": 7.526881844529144
+              },
+              {
+                "code": "159941",
+                "status": "sold",
+                "shares": 4000,
+                "buy_amount": 24720.6985583931,
+                "sell_amount": 25248.296704416003,
+                "buy_fee": 7.416209567517929,
+                "sell_fee": 7.5744890113248005
+              },
+              {
+                "code": "159928",
+                "status": "sold",
+                "shares": 9100,
+                "buy_amount": 24967.116474477447,
+                "sell_amount": 24764.003536498814,
+                "buy_fee": 7.490134942343233,
+                "sell_fee": 7.4292010609496435
+              },
+              {
+                "code": "512800",
+                "status": "sold",
+                "shares": 13800,
+                "buy_amount": 24919.0761372129,
+                "sell_amount": 24729.670596891152,
+                "buy_fee": 7.47572284116387,
+                "sell_fee": 7.418901179067345
+              },
+              {
+                "code": "512000",
+                "status": "sold",
+                "shares": 26500,
+                "buy_amount": 24949.98799652345,
+                "sell_amount": 25241.224479112592,
+                "buy_fee": 7.484996398957034,
+                "sell_fee": 7.572367343733777
+              },
+              {
+                "code": "510300",
+                "status": "sold",
+                "shares": 4800,
+                "buy_amount": 24709.8490897698,
+                "sell_amount": 25401.71933544564,
+                "buy_fee": 7.4129547269309395,
+                "sell_fee": 7.620515800633691
+              }
+            ]
+          },
+          "high_2x": {
+            "score_date": "2026-11-23",
+            "entry_date": "2026-11-24",
+            "exit_date": "2026-11-30",
+            "n_codes": 8,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 998952.4150438992,
+            "sell_amount": 1081880.2915217306,
+            "buy_fee": 599.3714490263396,
+            "sell_fee": 649.1281749130382,
+            "fees": 1248.4996239393777,
+            "slippage": 2080.917715359823,
+            "cash": 1081679.376853892,
+            "retained_value": 0.0,
+            "final_value": 1081679.376853892,
+            "net_return": 0.08167937685389215,
+            "turnover": 2.0808327065656296,
+            "fee_pct": 0.0012484996239393777,
+            "slippage_pct": 0.002080917715359823,
+            "per_code": [
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 50300,
+                "buy_amount": 124912.60822269027,
+                "sell_amount": 139634.8183576514,
+                "buy_fee": 74.94756493361415,
+                "sell_fee": 83.78089101459084
+              },
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 66800,
+                "buy_amount": 124816.48429387737,
+                "sell_amount": 136677.79105557076,
+                "buy_fee": 74.88989057632641,
+                "sell_fee": 82.00667463334246
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 93000,
+                "buy_amount": 124837.71299999997,
+                "sell_amount": 134715.15,
+                "buy_fee": 74.90262779999998,
+                "sell_fee": 80.82909
+              },
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 118400,
+                "buy_amount": 124918.3936,
+                "sell_amount": 135314.15039999998,
+                "buy_fee": 74.95103615999999,
+                "sell_fee": 81.18849023999998
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 89800,
+                "buy_amount": 124907.51231313554,
+                "sell_amount": 126761.07172420411,
+                "buy_fee": 74.94450738788132,
+                "sell_fee": 76.05664303452247
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 52700,
+                "buy_amount": 124760.1355,
+                "sell_amount": 134619.1461,
+                "buy_fee": 74.8560813,
+                "sell_fee": 80.77148766
+              },
+              {
+                "code": "512480",
+                "status": "sold",
+                "shares": 40300,
+                "buy_amount": 124920.8141141961,
+                "sell_amount": 134740.8207843042,
+                "buy_fee": 74.95248846851766,
+                "sell_fee": 80.84449247058251
+              },
+              {
+                "code": "588000",
+                "status": "sold",
+                "shares": 93100,
+                "buy_amount": 124878.754,
+                "sell_amount": 139417.34310000003,
+                "buy_fee": 74.9272524,
+                "sell_fee": 83.65040586
+              }
+            ]
+          },
+          "base_2x": {
+            "score_date": "2026-11-23",
+            "entry_date": "2026-11-24",
+            "exit_date": "2026-11-30",
+            "n_codes": 40,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 995794.4568955572,
+            "sell_amount": 1026773.3470268289,
+            "buy_fee": 597.4766741373342,
+            "sell_fee": 616.0640082160972,
+            "fees": 1213.5406823534313,
+            "slippage": 2022.6008054133226,
+            "cash": 1029765.3494489188,
+            "retained_value": 0.0,
+            "final_value": 1029765.3494489188,
+            "net_return": 0.029765349448918732,
+            "turnover": 2.022567803922386,
+            "fee_pct": 0.0012135406823534313,
+            "slippage_pct": 0.0020226008054133227,
+            "per_code": [
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 10000,
+                "buy_amount": 24833.520521409595,
+                "sell_amount": 27760.401263946602,
+                "buy_fee": 14.900112312845756,
+                "sell_fee": 16.65624075836796
+              },
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 13300,
+                "buy_amount": 24851.186244140255,
+                "sell_amount": 27212.79372813011,
+                "buy_fee": 14.910711746484152,
+                "sell_fee": 16.327676236878062
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 18600,
+                "buy_amount": 24967.542599999997,
+                "sell_amount": 26943.03,
+                "buy_fee": 14.980525559999997,
+                "sell_fee": 16.165817999999998
+              },
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 23600,
+                "buy_amount": 24899.2744,
+                "sell_amount": 26971.401599999997,
+                "buy_fee": 14.939564639999999,
+                "sell_fee": 16.182840959999996
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 17900,
+                "buy_amount": 24898.045327451295,
+                "sell_amount": 25267.518751261177,
+                "buy_fee": 14.938827196470776,
+                "sell_fee": 15.160511250756706
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 10500,
+                "buy_amount": 24857.3325,
+                "sell_amount": 26821.6515,
+                "buy_fee": 14.914399499999998,
+                "sell_fee": 16.0929909
+              },
+              {
+                "code": "512480",
+                "status": "sold",
+                "shares": 8000,
+                "buy_amount": 24798.176499095996,
+                "sell_amount": 26747.557475792397,
+                "buy_fee": 14.878905899457596,
+                "sell_fee": 16.048534485475436
+              },
+              {
+                "code": "588000",
+                "status": "sold",
+                "shares": 18600,
+                "buy_amount": 24948.924,
+                "sell_amount": 27853.518600000003,
+                "buy_fee": 14.969354399999999,
+                "sell_fee": 16.71211116
+              },
+              {
+                "code": "512100",
+                "status": "sold",
+                "shares": 27700,
+                "buy_amount": 24952.401230987223,
+                "sell_amount": 26252.24986772388,
+                "buy_fee": 14.971440738592333,
+                "sell_fee": 15.751349920634327
+              },
+              {
+                "code": "513180",
+                "status": "sold",
+                "shares": 55400,
+                "buy_amount": 24954.929999999997,
+                "sell_amount": 25347.8268,
+                "buy_fee": 14.972957999999997,
+                "sell_fee": 15.208696079999998
+              },
+              {
+                "code": "159755",
+                "status": "sold",
+                "shares": 34900,
+                "buy_amount": 24943.518599999996,
+                "sell_amount": 24893.681399999998,
+                "buy_fee": 14.966111159999997,
+                "sell_fee": 14.936208839999997
+              },
+              {
+                "code": "159869",
+                "status": "sold",
+                "shares": 26800,
+                "buy_amount": 24922.097199999997,
+                "sell_amount": 25407.766799999998,
+                "buy_fee": 14.953258319999996,
+                "sell_fee": 15.244660079999997
+              },
+              {
+                "code": "159901",
+                "status": "sold",
+                "shares": 6200,
+                "buy_amount": 24958.383855212807,
+                "sell_amount": 25867.23256702728,
+                "buy_fee": 14.975030313127682,
+                "sell_fee": 15.520339540216368
+              },
+              {
+                "code": "512200",
+                "status": "sold",
+                "shares": 65600,
+                "buy_amount": 24970.95722330809,
+                "sell_amount": 25479.180585129598,
+                "buy_fee": 14.982574333984854,
+                "sell_fee": 15.287508351077758
+              },
+              {
+                "code": "513050",
+                "status": "sold",
+                "shares": 28200,
+                "buy_amount": 24953.728799999997,
+                "sell_amount": 25410.963600000003,
+                "buy_fee": 14.972237279999996,
+                "sell_fee": 15.24657816
+              },
+              {
+                "code": "512660",
+                "status": "sold",
+                "shares": 27100,
+                "buy_amount": 24984.0591,
+                "sell_amount": 26693.879399999998,
+                "buy_fee": 14.990435459999999,
+                "sell_fee": 16.016327639999997
+              },
+              {
+                "code": "562500",
+                "status": "sold",
+                "shares": 30100,
+                "buy_amount": 24977.852899999994,
+                "sell_amount": 26702.071200000002,
+                "buy_fee": 14.986711739999995,
+                "sell_fee": 16.02124272
+              },
+              {
+                "code": "510050",
+                "status": "sold",
+                "shares": 6000,
+                "buy_amount": 24956.188838380796,
+                "sell_amount": 25693.297050793142,
+                "buy_fee": 14.973713303028477,
+                "sell_fee": 15.415978230475885
+              },
+              {
+                "code": "518880",
+                "status": "sold",
+                "shares": 3300,
+                "buy_amount": 24741.716999999997,
+                "sell_amount": 24534.0414,
+                "buy_fee": 14.845030199999997,
+                "sell_fee": 14.720424839999998
+              },
+              {
+                "code": "513520",
+                "status": "sold",
+                "shares": 12400,
+                "buy_amount": 24961.3364,
+                "sell_amount": 25283.091599999996,
+                "buy_fee": 14.976801839999998,
+                "sell_fee": 15.169854959999997
+              },
+              {
+                "code": "159870",
+                "status": "sold",
+                "shares": 38400,
+                "buy_amount": 24946.521599999996,
+                "sell_amount": 25050.1248,
+                "buy_fee": 14.967912959999996,
+                "sell_fee": 15.030074879999999
+              },
+              {
+                "code": "159611",
+                "status": "sold",
+                "shares": 24200,
+                "buy_amount": 24950.925999999996,
+                "sell_amount": 24852.7224,
+                "buy_fee": 14.970555599999996,
+                "sell_fee": 14.911633439999997
+              },
+              {
+                "code": "512980",
+                "status": "sold",
+                "shares": 33200,
+                "buy_amount": 24958.133199999997,
+                "sell_amount": 25704.27,
+                "buy_fee": 14.974879919999996,
+                "sell_fee": 15.422562
+              },
+              {
+                "code": "510500",
+                "status": "sold",
+                "shares": 13000,
+                "buy_amount": 24870.497904061805,
+                "sell_amount": 26028.497300697447,
+                "buy_fee": 14.922298742437082,
+                "sell_fee": 15.617098380418467
+              },
+              {
+                "code": "159985",
+                "status": "sold",
+                "shares": 11600,
+                "buy_amount": 24790.765999999992,
+                "sell_amount": 26108.6652,
+                "buy_fee": 14.874459599999994,
+                "sell_fee": 15.665199119999999
+              },
+              {
+                "code": "512890",
+                "status": "sold",
+                "shares": 9700,
+                "buy_amount": 24815.023320665583,
+                "sell_amount": 24606.8171196338,
+                "buy_fee": 14.889013992399349,
+                "sell_fee": 14.76409027178028
+              },
+              {
+                "code": "515080",
+                "status": "sold",
+                "shares": 11900,
+                "buy_amount": 24819.734595730075,
+                "sell_amount": 24738.100544727866,
+                "buy_fee": 14.891840757438043,
+                "sell_fee": 14.842860326836718
+              },
+              {
+                "code": "510880",
+                "status": "sold",
+                "shares": 4200,
+                "buy_amount": 24894.109694694238,
+                "sell_amount": 24792.918373993896,
+                "buy_fee": 14.936465816816542,
+                "sell_fee": 14.875751024396337
+              },
+              {
+                "code": "512010",
+                "status": "sold",
+                "shares": 16900,
+                "buy_amount": 24847.162294275317,
+                "sell_amount": 25056.499521566333,
+                "buy_fee": 14.908297376565189,
+                "sell_fee": 15.033899712939798
+              },
+              {
+                "code": "512050",
+                "status": "sold",
+                "shares": 24400,
+                "buy_amount": 24961.7368,
+                "sell_amount": 25813.7604,
+                "buy_fee": 14.977042079999999,
+                "sell_fee": 15.488256239999998
+              },
+              {
+                "code": "512690",
+                "status": "sold",
+                "shares": 22000,
+                "buy_amount": 24906.07739605986,
+                "sell_amount": 25261.89590115576,
+                "buy_fee": 14.943646437635914,
+                "sell_fee": 15.157137540693455
+              },
+              {
+                "code": "512170",
+                "status": "sold",
+                "shares": 23900,
+                "buy_amount": 24896.29834059768,
+                "sell_amount": 25220.750599522882,
+                "buy_fee": 14.937779004358607,
+                "sell_fee": 15.132450359713728
+              },
+              {
+                "code": "159920",
+                "status": "sold",
+                "shares": 17900,
+                "buy_amount": 24854.75825818285,
+                "sell_amount": 25124.800200481368,
+                "buy_fee": 14.912854954909708,
+                "sell_fee": 15.07488012028882
+              },
+              {
+                "code": "513500",
+                "status": "sold",
+                "shares": 5000,
+                "buy_amount": 24895.662167376,
+                "sell_amount": 25140.769325739002,
+                "buy_fee": 14.937397300425598,
+                "sell_fee": 15.0844615954434
+              },
+              {
+                "code": "515220",
+                "status": "sold",
+                "shares": 9200,
+                "buy_amount": 24727.04551457941,
+                "sell_amount": 24807.409316378067,
+                "buy_fee": 14.836227308747645,
+                "sell_fee": 14.88444558982684
+              },
+              {
+                "code": "159941",
+                "status": "sold",
+                "shares": 4000,
+                "buy_amount": 24733.052730586198,
+                "sell_amount": 25235.666240832004,
+                "buy_fee": 14.839831638351717,
+                "sell_fee": 15.141399744499202
+              },
+              {
+                "code": "159928",
+                "status": "sold",
+                "shares": 9100,
+                "buy_amount": 24979.593794054897,
+                "sell_amount": 24751.615340632634,
+                "buy_fee": 14.987756276432938,
+                "sell_fee": 14.85096920437958
+              },
+              {
+                "code": "512800",
+                "status": "sold",
+                "shares": 13800,
+                "buy_amount": 24931.529448625803,
+                "sell_amount": 24717.299576082303,
+                "buy_fee": 14.95891766917548,
+                "sell_fee": 14.830379745649381
+              },
+              {
+                "code": "512000",
+                "status": "sold",
+                "shares": 26500,
+                "buy_amount": 24962.4567561419,
+                "sell_amount": 25228.597553410185,
+                "buy_fee": 14.977474053685137,
+                "sell_fee": 15.13715853204611
+              },
+              {
+                "code": "510300",
+                "status": "sold",
+                "shares": 4800,
+                "buy_amount": 24722.1978399396,
+                "sell_amount": 25389.01212217128,
+                "buy_fee": 14.833318703963759,
+                "sell_fee": 15.233407273302767
+              }
+            ]
+          }
+        },
+        {
+          "horizon": "5d",
+          "score_date": "2026-11-30",
+          "entry_date": "2026-12-01",
+          "exit_date": "2026-12-07",
+          "complete": true,
+          "missing": [],
+          "n_eligible": 40,
+          "status": "complete",
+          "n_high": 8,
+          "top_codes": [
+            "159949",
+            "159915",
+            "515050",
+            "515880",
+            "512400",
+            "159755",
+            "562500",
+            "159819"
+          ],
+          "ic": -0.4643527204502815,
+          "mean_gross": -0.02277297392424213,
+          "high_net": -0.0711937782914599,
+          "base_net": -0.02424361512667228,
+          "net_excess": -0.04695016316478762,
+          "high_net_2x": -0.07270104052649806,
+          "base_net_2x": -0.025799916933667122,
+          "net_excess_2x": -0.04690112359283094,
+          "high": {
+            "score_date": "2026-11-30",
+            "entry_date": "2026-12-01",
+            "exit_date": "2026-12-07",
+            "n_codes": 8,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 999074.8504470749,
+            "sell_amount": 928459.3324104723,
+            "buy_fee": 299.72245513412247,
+            "sell_fee": 278.5377997231417,
+            "fees": 578.2602548572642,
+            "slippage": 963.7496784866842,
+            "cash": 928806.2217085401,
+            "retained_value": 0.0,
+            "final_value": 928806.2217085401,
+            "net_return": -0.0711937782914599,
+            "turnover": 1.9275341828575472,
+            "fee_pct": 0.0005782602548572641,
+            "slippage_pct": 0.0009637496784866841,
+            "per_code": [
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 111000,
+                "buy_amount": 124937.4375,
+                "sell_amount": 113274.33450000001,
+                "buy_fee": 37.48123124999999,
+                "sell_fee": 33.98230035
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 49600,
+                "buy_amount": 124855.9968,
+                "sell_amount": 115014.46399999999,
+                "buy_fee": 37.45679903999999,
+                "sell_fee": 34.5043392
+              },
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 62200,
+                "buy_amount": 124767.97230075349,
+                "sell_amount": 111570.05049199215,
+                "buy_fee": 37.430391690226045,
+                "sell_fee": 33.47101514759764
+              },
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 45900,
+                "buy_amount": 124819.18791728225,
+                "sell_amount": 111862.34200048247,
+                "buy_fee": 37.44575637518467,
+                "sell_fee": 33.55870260014474
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 89600,
+                "buy_amount": 124949.17702903909,
+                "sell_amount": 123011.09341799756,
+                "buy_fee": 37.48475310871172,
+                "sell_fee": 36.90332802539926
+              },
+              {
+                "code": "159755",
+                "status": "sold",
+                "shares": 176900,
+                "buy_amount": 124953.84569999998,
+                "sell_amount": 119170.98470000002,
+                "buy_fee": 37.48615370999999,
+                "sell_fee": 35.751295410000004
+              },
+              {
+                "code": "562500",
+                "status": "sold",
+                "shares": 143800,
+                "buy_amount": 124880.80919999999,
+                "sell_amount": 117569.5858,
+                "buy_fee": 37.46424275999999,
+                "sell_fee": 35.270875739999994
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 86700,
+                "buy_amount": 124910.42399999998,
+                "sell_amount": 116986.47750000001,
+                "buy_fee": 37.47312719999999,
+                "sell_fee": 35.09594325
+              }
+            ]
+          },
+          "base": {
+            "score_date": "2026-11-30",
+            "entry_date": "2026-12-01",
+            "exit_date": "2026-12-07",
+            "n_codes": 40,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 995313.4886654443,
+            "sell_amount": 971659.9655750442,
+            "buy_fee": 298.5940465996333,
+            "sell_fee": 291.49798967251326,
+            "fees": 590.0920362721465,
+            "slippage": 983.4810596097367,
+            "cash": 975756.3848733277,
+            "retained_value": 0.0,
+            "final_value": 975756.3848733277,
+            "net_return": -0.02424361512667228,
+            "turnover": 1.9669734542404884,
+            "fee_pct": 0.0005900920362721465,
+            "slippage_pct": 0.0009834810596097367,
+            "per_code": [
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 22200,
+                "buy_amount": 24987.4875,
+                "sell_amount": 22654.8669,
+                "buy_fee": 7.4962462499999996,
+                "sell_fee": 6.796460069999999
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 9900,
+                "buy_amount": 24920.8542,
+                "sell_amount": 22956.516,
+                "buy_fee": 7.4762562599999995,
+                "sell_fee": 6.886954799999999
+              },
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 12400,
+                "buy_amount": 24873.357822015165,
+                "sell_amount": 22242.260869786216,
+                "buy_fee": 7.4620073466045485,
+                "sell_fee": 6.672678260935864
+              },
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 9100,
+                "buy_amount": 24746.287800594084,
+                "sell_amount": 22177.50135521548,
+                "buy_fee": 7.423886340178225,
+                "sell_fee": 6.653250406564644
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 17900,
+                "buy_amount": 24961.944964506692,
+                "sell_amount": 24574.76085024728,
+                "buy_fee": 7.488583489352007,
+                "sell_fee": 7.372428255074183
+              },
+              {
+                "code": "159755",
+                "status": "sold",
+                "shares": 35300,
+                "buy_amount": 24934.260899999997,
+                "sell_amount": 23780.303900000003,
+                "buy_fee": 7.480278269999999,
+                "sell_fee": 7.1340911700000005
+              },
+              {
+                "code": "562500",
+                "status": "sold",
+                "shares": 28700,
+                "buy_amount": 24924.0558,
+                "sell_amount": 23464.861699999998,
+                "buy_fee": 7.4772167399999985,
+                "sell_fee": 7.0394585099999984
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 17300,
+                "buy_amount": 24924.455999999995,
+                "sell_amount": 23343.322500000002,
+                "buy_fee": 7.477336799999998,
+                "sell_fee": 7.00299675
+              },
+              {
+                "code": "159901",
+                "status": "sold",
+                "shares": 6000,
+                "buy_amount": 24746.055259687742,
+                "sell_amount": 23600.4114894009,
+                "buy_fee": 7.423816577906322,
+                "sell_fee": 7.080123446820269
+              },
+              {
+                "code": "513180",
+                "status": "sold",
+                "shares": 55500,
+                "buy_amount": 24987.4875,
+                "sell_amount": 24296.845500000003,
+                "buy_fee": 7.4962462499999996,
+                "sell_fee": 7.2890536500000005
+              },
+              {
+                "code": "512100",
+                "status": "sold",
+                "shares": 26500,
+                "buy_amount": 24955.247690551198,
+                "sell_amount": 23963.861131971753,
+                "buy_fee": 7.486574307165359,
+                "sell_fee": 7.1891583395915255
+              },
+              {
+                "code": "512480",
+                "status": "sold",
+                "shares": 7400,
+                "buy_amount": 24837.426859626223,
+                "sell_amount": 23461.85665606361,
+                "buy_fee": 7.4512280578878665,
+                "sell_fee": 7.038556996819082
+              },
+              {
+                "code": "159985",
+                "status": "sold",
+                "shares": 11000,
+                "buy_amount": 24883.4355,
+                "sell_amount": 24583.702,
+                "buy_fee": 7.465030649999999,
+                "sell_fee": 7.375110599999999
+              },
+              {
+                "code": "512200",
+                "status": "sold",
+                "shares": 64300,
+                "buy_amount": 24964.115243423854,
+                "sell_amount": 25034.351251343654,
+                "buy_fee": 7.489234573027155,
+                "sell_fee": 7.510305375403096
+              },
+              {
+                "code": "510050",
+                "status": "sold",
+                "shares": 5800,
+                "buy_amount": 24756.933986018583,
+                "sell_amount": 24552.808795144825,
+                "buy_fee": 7.4270801958055745,
+                "sell_fee": 7.365842638543447
+              },
+              {
+                "code": "513050",
+                "status": "sold",
+                "shares": 28200,
+                "buy_amount": 24941.2644,
+                "sell_amount": 24183.502200000003,
+                "buy_fee": 7.48237932,
+                "sell_fee": 7.25505066
+              },
+              {
+                "code": "159611",
+                "status": "sold",
+                "shares": 24300,
+                "buy_amount": 24944.2659,
+                "sell_amount": 24967.9098,
+                "buy_fee": 7.483279769999999,
+                "sell_fee": 7.490372939999999
+              },
+              {
+                "code": "512010",
+                "status": "sold",
+                "shares": 16800,
+                "buy_amount": 24945.635964858084,
+                "sell_amount": 25049.491957211652,
+                "buy_fee": 7.483690789457424,
+                "sell_fee": 7.514847587163495
+              },
+              {
+                "code": "512890",
+                "status": "sold",
+                "shares": 9800,
+                "buy_amount": 24837.635586711614,
+                "sell_amount": 25033.27959960158,
+                "buy_fee": 7.451290676013484,
+                "sell_fee": 7.5099838798804734
+              },
+              {
+                "code": "518880",
+                "status": "sold",
+                "shares": 3400,
+                "buy_amount": 24954.871199999998,
+                "sell_amount": 26041.1729,
+                "buy_fee": 7.486461359999999,
+                "sell_fee": 7.81235187
+              },
+              {
+                "code": "512660",
+                "status": "sold",
+                "shares": 25400,
+                "buy_amount": 24904.446,
+                "sell_amount": 23838.6747,
+                "buy_fee": 7.471333799999999,
+                "sell_fee": 7.151602409999999
+              },
+              {
+                "code": "512050",
+                "status": "sold",
+                "shares": 23700,
+                "buy_amount": 24921.154349999997,
+                "sell_amount": 24280.35375,
+                "buy_fee": 7.476346304999998,
+                "sell_fee": 7.284106124999999
+              },
+              {
+                "code": "510300",
+                "status": "sold",
+                "shares": 4700,
+                "buy_amount": 24724.792520441144,
+                "sell_amount": 24158.985407283624,
+                "buy_fee": 7.417437756132342,
+                "sell_fee": 7.247695622185087
+              },
+              {
+                "code": "159870",
+                "status": "sold",
+                "shares": 38400,
+                "buy_amount": 24972.480000000003,
+                "sell_amount": 24295.046400000003,
+                "buy_fee": 7.491744000000001,
+                "sell_fee": 7.288513920000001
+              },
+              {
+                "code": "512170",
+                "status": "sold",
+                "shares": 23500,
+                "buy_amount": 24909.5781679916,
+                "sell_amount": 24516.564454980296,
+                "buy_fee": 7.472873450397479,
+                "sell_fee": 7.354969336494088
+              },
+              {
+                "code": "159928",
+                "status": "sold",
+                "shares": 9100,
+                "buy_amount": 24753.112618981926,
+                "sell_amount": 26224.901586853426,
+                "buy_fee": 7.4259337856945775,
+                "sell_fee": 7.8674704760560275
+              },
+              {
+                "code": "513520",
+                "status": "sold",
+                "shares": 12200,
+                "buy_amount": 24815.0013,
+                "sell_amount": 24363.4122,
+                "buy_fee": 7.444500389999999,
+                "sell_fee": 7.309023659999999
+              },
+              {
+                "code": "512800",
+                "status": "sold",
+                "shares": 13900,
+                "buy_amount": 24823.221298595323,
+                "sell_amount": 25046.946890660514,
+                "buy_fee": 7.446966389578596,
+                "sell_fee": 7.514084067198153
+              },
+              {
+                "code": "512000",
+                "status": "sold",
+                "shares": 26300,
+                "buy_amount": 24971.08735212305,
+                "sell_amount": 24004.76539524194,
+                "buy_fee": 7.4913262056369145,
+                "sell_fee": 7.201429618572581
+              },
+              {
+                "code": "510500",
+                "status": "sold",
+                "shares": 12500,
+                "buy_amount": 24901.553981713496,
+                "sell_amount": 24235.004865660063,
+                "buy_fee": 7.4704661945140485,
+                "sell_fee": 7.270501459698019
+              },
+              {
+                "code": "515080",
+                "status": "sold",
+                "shares": 12000,
+                "buy_amount": 24951.07820549052,
+                "sell_amount": 25120.117336640764,
+                "buy_fee": 7.485323461647155,
+                "sell_fee": 7.536035200992228
+              },
+              {
+                "code": "510880",
+                "status": "sold",
+                "shares": 4200,
+                "buy_amount": 24771.25343952126,
+                "sell_amount": 25070.074286434883,
+                "buy_fee": 7.431376031856377,
+                "sell_fee": 7.5210222859304645
+              },
+              {
+                "code": "513500",
+                "status": "sold",
+                "shares": 4900,
+                "buy_amount": 24674.947864057885,
+                "sell_amount": 24428.64468429158,
+                "buy_fee": 7.402484359217365,
+                "sell_fee": 7.3285934052874735
+              },
+              {
+                "code": "159941",
+                "status": "sold",
+                "shares": 3900,
+                "buy_amount": 24641.7186907944,
+                "sell_amount": 23986.27637383121,
+                "buy_fee": 7.39251560723832,
+                "sell_fee": 7.195882912149362
+              },
+              {
+                "code": "515220",
+                "status": "sold",
+                "shares": 9200,
+                "buy_amount": 24866.318234668513,
+                "sell_amount": 24689.9919998223,
+                "buy_fee": 7.459895470400554,
+                "sell_fee": 7.40699759994669
+              },
+              {
+                "code": "512980",
+                "status": "sold",
+                "shares": 32700,
+                "buy_amount": 24929.8587,
+                "sell_amount": 23989.7991,
+                "buy_fee": 7.478957609999999,
+                "sell_fee": 7.1969397299999995
+              },
+              {
+                "code": "512690",
+                "status": "sold",
+                "shares": 21700,
+                "buy_amount": 24897.593192873785,
+                "sell_amount": 27331.389526893043,
+                "buy_fee": 7.469277957862134,
+                "sell_fee": 8.199416858067913
+              },
+              {
+                "code": "159920",
+                "status": "sold",
+                "shares": 17900,
+                "buy_amount": 24898.845970198403,
+                "sell_amount": 24648.174760463517,
+                "buy_fee": 7.46965379105952,
+                "sell_fee": 7.394452428139054
+              },
+              {
+                "code": "588000",
+                "status": "sold",
+                "shares": 17000,
+                "buy_amount": 24968.478,
+                "sell_amount": 23805.091500000002,
+                "buy_fee": 7.490543399999999,
+                "sell_fee": 7.14152745
+              },
+              {
+                "code": "159869",
+                "status": "sold",
+                "shares": 26600,
+                "buy_amount": 24989.888699999996,
+                "sell_amount": 23662.163000000004,
+                "buy_fee": 7.4969666099999985,
+                "sell_fee": 7.098648900000001
+              }
+            ]
+          },
+          "high_2x": {
+            "score_date": "2026-11-30",
+            "entry_date": "2026-12-01",
+            "exit_date": "2026-12-07",
+            "n_codes": 8,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 998949.6318306444,
+            "sell_amount": 927404.40372548,
+            "buy_fee": 599.3697790983866,
+            "sell_fee": 556.442642235288,
+            "fees": 1155.8124213336746,
+            "slippage": 1926.2844166124362,
+            "cash": 927298.9594735019,
+            "retained_value": 0.0,
+            "final_value": 927298.9594735019,
+            "net_return": -0.07270104052649806,
+            "turnover": 1.9263540355561246,
+            "fee_pct": 0.0011558124213336745,
+            "slippage_pct": 0.0019262844166124363,
+            "per_code": [
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 110900,
+                "buy_amount": 124887.26249999998,
+                "sell_amount": 113115.67109999999,
+                "buy_fee": 74.93235749999998,
+                "sell_fee": 67.86940265999999
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 49600,
+                "buy_amount": 124918.39359999998,
+                "sell_amount": 114956.92799999999,
+                "buy_fee": 74.95103615999999,
+                "sell_fee": 68.97415679999999
+              },
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 62200,
+                "buy_amount": 124830.32511049898,
+                "sell_amount": 111514.23756028031,
+                "buy_fee": 74.89819506629938,
+                "sell_fee": 66.90854253616818
+              },
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 45900,
+                "buy_amount": 124881.56632203852,
+                "sell_amount": 111806.38284990694,
+                "buy_fee": 74.92893979322311,
+                "sell_fee": 67.08382970994415
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 89500,
+                "buy_amount": 124872.09849810693,
+                "sell_amount": 122812.33661529279,
+                "buy_fee": 74.92325909886415,
+                "sell_fee": 73.68740196917567
+              },
+              {
+                "code": "159755",
+                "status": "sold",
+                "shares": 176700,
+                "buy_amount": 124874.95019999998,
+                "sell_amount": 118976.70420000002,
+                "buy_fee": 74.92497011999998,
+                "sell_fee": 71.38602252000001
+              },
+              {
+                "code": "562500",
+                "status": "sold",
+                "shares": 143700,
+                "buy_amount": 124856.33159999998,
+                "sell_amount": 117429.05339999999,
+                "buy_fee": 74.91379895999998,
+                "sell_fee": 70.45743203999999
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 86600,
+                "buy_amount": 124828.70399999998,
+                "sell_amount": 116793.09000000001,
+                "buy_fee": 74.89722239999999,
+                "sell_fee": 70.075854
+              }
+            ]
+          },
+          "base_2x": {
+            "score_date": "2026-11-30",
+            "entry_date": "2026-12-01",
+            "exit_date": "2026-12-07",
+            "n_codes": 40,
+            "n_unfilled": 0,
+            "n_retained": 0,
+            "unfilled": [],
+            "retained": [],
+            "buy_amount": 995559.2453057572,
+            "sell_amount": 970939.2274557466,
+            "buy_fee": 597.3355471834541,
+            "sell_fee": 582.5635364734482,
+            "fees": 1179.8990836569023,
+            "slippage": 1966.4758192194734,
+            "cash": 974200.0830663329,
+            "retained_value": 0.0,
+            "final_value": 974200.0830663329,
+            "net_return": -0.025799916933667122,
+            "turnover": 1.9664984727615038,
+            "fee_pct": 0.0011798990836569022,
+            "slippage_pct": 0.001966475819219473,
+            "per_code": [
+              {
+                "code": "159949",
+                "status": "sold",
+                "shares": 22100,
+                "buy_amount": 24887.362499999996,
+                "sell_amount": 22541.5359,
+                "buy_fee": 14.932417499999996,
+                "sell_fee": 13.524921539999998
+              },
+              {
+                "code": "159915",
+                "status": "sold",
+                "shares": 9900,
+                "buy_amount": 24933.308399999994,
+                "sell_amount": 22945.032,
+                "buy_fee": 14.959985039999996,
+                "sell_fee": 13.767019199999998
+              },
+              {
+                "code": "515050",
+                "status": "sold",
+                "shares": 12400,
+                "buy_amount": 24885.78828569433,
+                "sell_amount": 22231.134176004434,
+                "buy_fee": 14.931472971416596,
+                "sell_fee": 13.33868050560266
+              },
+              {
+                "code": "515880",
+                "status": "sold",
+                "shares": 9100,
+                "buy_amount": 24758.65476101417,
+                "sell_amount": 22166.40705738896,
+                "buy_fee": 14.855192856608502,
+                "sell_fee": 13.299844234433374
+              },
+              {
+                "code": "512400",
+                "status": "sold",
+                "shares": 17900,
+                "buy_amount": 24974.419699621387,
+                "sell_amount": 24562.467323058558,
+                "buy_fee": 14.98465181977283,
+                "sell_fee": 14.737480393835133
+              },
+              {
+                "code": "159755",
+                "status": "sold",
+                "shares": 35300,
+                "buy_amount": 24946.721799999996,
+                "sell_amount": 23768.407800000004,
+                "buy_fee": 14.968033079999996,
+                "sell_fee": 14.261044680000001
+              },
+              {
+                "code": "562500",
+                "status": "sold",
+                "shares": 28700,
+                "buy_amount": 24936.511599999994,
+                "sell_amount": 23453.1234,
+                "buy_fee": 14.961906959999995,
+                "sell_fee": 14.071874039999999
+              },
+              {
+                "code": "159819",
+                "status": "sold",
+                "shares": 17300,
+                "buy_amount": 24936.911999999997,
+                "sell_amount": 23331.645,
+                "buy_fee": 14.962147199999997,
+                "sell_fee": 13.998987
+              },
+              {
+                "code": "159901",
+                "status": "sold",
+                "shares": 6000,
+                "buy_amount": 24758.42210389548,
+                "sell_amount": 23588.6053806018,
+                "buy_fee": 14.855053262337286,
+                "sell_fee": 14.153163228361079
+              },
+              {
+                "code": "513180",
+                "status": "sold",
+                "shares": 55400,
+                "buy_amount": 24954.929999999997,
+                "sell_amount": 24240.9348,
+                "buy_fee": 14.972957999999997,
+                "sell_fee": 14.544560879999999
+              },
+              {
+                "code": "512100",
+                "status": "sold",
+                "shares": 26500,
+                "buy_amount": 24967.719078702397,
+                "sell_amount": 23951.873207443503,
+                "buy_fee": 14.980631447221437,
+                "sell_fee": 14.3711239244661
+              },
+              {
+                "code": "512480",
+                "status": "sold",
+                "shares": 7400,
+                "buy_amount": 24849.839366802447,
+                "sell_amount": 23450.119859337214,
+                "buy_fee": 14.909903620081467,
+                "sell_fee": 14.070071915602327
+              },
+              {
+                "code": "159985",
+                "status": "sold",
+                "shares": 11000,
+                "buy_amount": 24895.871,
+                "sell_amount": 24571.404000000002,
+                "buy_fee": 14.937522599999998,
+                "sell_fee": 14.7428424
+              },
+              {
+                "code": "512200",
+                "status": "sold",
+                "shares": 64300,
+                "buy_amount": 24976.59106313571,
+                "sell_amount": 25021.827813999313,
+                "buy_fee": 14.985954637881425,
+                "sell_fee": 15.013096688399587
+              },
+              {
+                "code": "510050",
+                "status": "sold",
+                "shares": 5800,
+                "buy_amount": 24769.306266871165,
+                "sell_amount": 24540.526249474417,
+                "buy_fee": 14.861583760122697,
+                "sell_fee": 14.72431574968465
+              },
+              {
+                "code": "513050",
+                "status": "sold",
+                "shares": 28200,
+                "buy_amount": 24953.728799999997,
+                "sell_amount": 24171.4044,
+                "buy_fee": 14.972237279999996,
+                "sell_fee": 14.502842639999999
+              },
+              {
+                "code": "159611",
+                "status": "sold",
+                "shares": 24300,
+                "buy_amount": 24956.7318,
+                "sell_amount": 24955.4196,
+                "buy_fee": 14.974039079999999,
+                "sell_fee": 14.97325176
+              },
+              {
+                "code": "512010",
+                "status": "sold",
+                "shares": 16800,
+                "buy_amount": 24958.102549548166,
+                "sell_amount": 25036.960945727307,
+                "buy_fee": 14.974861529728898,
+                "sell_fee": 15.022176567436382
+              },
+              {
+                "code": "512890",
+                "status": "sold",
+                "shares": 9800,
+                "buy_amount": 24850.048198199227,
+                "sell_amount": 25020.756698351157,
+                "buy_fee": 14.910028918919535,
+                "sell_fee": 15.012454019010693
+              },
+              {
+                "code": "518880",
+                "status": "sold",
+                "shares": 3400,
+                "buy_amount": 24967.342399999998,
+                "sell_amount": 26028.145800000002,
+                "buy_fee": 14.980405439999997,
+                "sell_fee": 15.616887479999999
+              },
+              {
+                "code": "512660",
+                "status": "sold",
+                "shares": 25400,
+                "buy_amount": 24916.891999999996,
+                "sell_amount": 23826.749399999997,
+                "buy_fee": 14.950135199999997,
+                "sell_fee": 14.296049639999996
+              },
+              {
+                "code": "512050",
+                "status": "sold",
+                "shares": 23700,
+                "buy_amount": 24933.608699999997,
+                "sell_amount": 24268.207499999997,
+                "buy_fee": 14.960165219999997,
+                "sell_fee": 14.560924499999997
+              },
+              {
+                "code": "510300",
+                "status": "sold",
+                "shares": 4700,
+                "buy_amount": 24737.14873859229,
+                "sell_amount": 24146.899871812246,
+                "buy_fee": 14.842289243155372,
+                "sell_fee": 14.488139923087346
+              },
+              {
+                "code": "159870",
+                "status": "sold",
+                "shares": 38400,
+                "buy_amount": 24984.96,
+                "sell_amount": 24282.8928,
+                "buy_fee": 14.990975999999998,
+                "sell_fee": 14.569735679999999
+              },
+              {
+                "code": "512170",
+                "status": "sold",
+                "shares": 23500,
+                "buy_amount": 24922.02673279319,
+                "sell_amount": 24504.300040545586,
+                "buy_fee": 14.953216039675914,
+                "sell_fee": 14.70258002432735
+              },
+              {
+                "code": "159928",
+                "status": "sold",
+                "shares": 9100,
+                "buy_amount": 24765.482990105855,
+                "sell_amount": 26211.782576554848,
+                "buy_fee": 14.859289794063512,
+                "sell_fee": 15.727069545932908
+              },
+              {
+                "code": "513520",
+                "status": "sold",
+                "shares": 12200,
+                "buy_amount": 24827.402599999998,
+                "sell_amount": 24351.2244,
+                "buy_fee": 14.896441559999998,
+                "sell_fee": 14.610734639999999
+              },
+              {
+                "code": "512800",
+                "status": "sold",
+                "shares": 13900,
+                "buy_amount": 24835.626706540646,
+                "sell_amount": 25034.417152346025,
+                "buy_fee": 14.901376023924387,
+                "sell_fee": 15.020650291407613
+              },
+              {
+                "code": "512000",
+                "status": "sold",
+                "shares": 26300,
+                "buy_amount": 24983.566656147097,
+                "sell_amount": 23992.75700835087,
+                "buy_fee": 14.990139993688256,
+                "sell_fee": 14.395654205010521
+              },
+              {
+                "code": "510500",
+                "status": "sold",
+                "shares": 12500,
+                "buy_amount": 24913.998536426996,
+                "sell_amount": 24222.881301445126,
+                "buy_fee": 14.948399121856196,
+                "sell_fee": 14.533728780867074
+              },
+              {
+                "code": "515080",
+                "status": "sold",
+                "shares": 12000,
+                "buy_amount": 24963.547509941036,
+                "sell_amount": 25107.550994801524,
+                "buy_fee": 14.97812850596462,
+                "sell_fee": 15.064530596880914
+              },
+              {
+                "code": "510880",
+                "status": "sold",
+                "shares": 4200,
+                "buy_amount": 24783.632876522523,
+                "sell_amount": 25057.532978637766,
+                "buy_fee": 14.870179725913513,
+                "sell_fee": 15.034519787182658
+              },
+              {
+                "code": "513500",
+                "status": "sold",
+                "shares": 4900,
+                "buy_amount": 24687.279172335777,
+                "sell_amount": 24416.42425173315,
+                "buy_fee": 14.812367503401465,
+                "sell_fee": 14.649854551039889
+              },
+              {
+                "code": "159941",
+                "status": "sold",
+                "shares": 3900,
+                "buy_amount": 24654.033392788802,
+                "sell_amount": 23974.277236075413,
+                "buy_fee": 14.79242003567328,
+                "sell_fee": 14.384566341645247
+              },
+              {
+                "code": "515220",
+                "status": "sold",
+                "shares": 9200,
+                "buy_amount": 24878.74518031302,
+                "sell_amount": 24677.640828236596,
+                "buy_fee": 14.927247108187812,
+                "sell_fee": 14.806584496941957
+              },
+              {
+                "code": "512980",
+                "status": "sold",
+                "shares": 32700,
+                "buy_amount": 24942.317399999996,
+                "sell_amount": 23977.798199999997,
+                "buy_fee": 14.965390439999997,
+                "sell_fee": 14.386678919999998
+              },
+              {
+                "code": "512690",
+                "status": "sold",
+                "shares": 21700,
+                "buy_amount": 24910.035768182563,
+                "sell_amount": 27317.71699586408,
+                "buy_fee": 14.946021460909536,
+                "sell_fee": 16.390630197518448
+              },
+              {
+                "code": "159920",
+                "status": "sold",
+                "shares": 17900,
+                "buy_amount": 24911.28917158281,
+                "sell_amount": 24635.84450795703,
+                "buy_fee": 14.946773502949684,
+                "sell_fee": 14.781506704774216
+              },
+              {
+                "code": "588000",
+                "status": "sold",
+                "shares": 17000,
+                "buy_amount": 24980.955999999995,
+                "sell_amount": 23793.183,
+                "buy_fee": 14.988573599999995,
+                "sell_fee": 14.275909799999999
+              },
+              {
+                "code": "159869",
+                "status": "sold",
+                "shares": 26500,
+                "buy_amount": 24908.383499999996,
+                "sell_amount": 23561.415,
+                "buy_fee": 14.945030099999997,
+                "sell_fee": 14.136849
+              }
+            ]
+          }
+        },
+        {
+          "horizon": "5d",
+          "score_date": "2026-12-07",
+          "entry_date": "2026-12-08",
+          "exit_date": "2026-12-14",
+          "complete": false,
+          "missing": [
+            "159611",
+            "159755",
+            "159819",
+            "159869",
+            "159870",
+            "159901",
+            "159915",
+            "159920",
+            "159928",
+            "159941",
+            "159949",
+            "159985",
+            "510050",
+            "510300",
+            "510500",
+            "510880",
+            "512000",
+            "512010",
+            "512050",
+            "512100",
+            "512170",
+            "512200",
+            "512400",
+            "512480",
+            "512660",
+            "512690",
+            "512800",
+            "512890",
+            "512980",
+            "513050",
+            "513180",
+            "513500",
+            "513520",
+            "515050",
+            "515080",
+            "515220",
+            "515880",
+            "518880",
+            "562500",
+            "588000"
+          ],
+          "n_eligible": 40,
+          "status": "pending"
+        }
+      ],
+      "rank_ic": {
+        "n": 3,
+        "mean": 0.13402126328955602,
+        "median": 0.23733583489681054,
+        "sd": 0.5539896870268131,
+        "ci95": [
+          -0.4643527204502815,
+          0.629080675422139
+        ],
+        "min": -0.4643527204502815,
+        "max": 0.629080675422139,
+        "values": [
+          0.23733583489681054,
+          0.629080675422139,
+          -0.4643527204502815
+        ]
+      },
+      "high_net": {
+        "n": 3,
+        "mean": 0.002566013821575471,
+        "median": -0.004524067769585249,
+        "sd": 0.07754830193986187,
+        "ci95": [
+          -0.0711937782914599,
+          0.08341588752577156
+        ],
+        "min": -0.0711937782914599,
+        "max": 0.08341588752577156,
+        "values": [
+          -0.004524067769585249,
+          0.08341588752577156,
+          -0.0711937782914599
+        ]
+      },
+      "base_net": {
+        "n": 3,
+        "mean": -0.005950199379095393,
+        "median": -0.02424361512667228,
+        "sd": 0.03235689469160096,
+        "ci95": [
+          -0.02501664161829653,
+          0.03140965860768263
+        ],
+        "min": -0.02501664161829653,
+        "max": 0.03140965860768263,
+        "values": [
+          -0.02501664161829653,
+          0.03140965860768263,
+          -0.02424361512667228
+        ]
+      },
+      "net_excess": {
+        "n": 3,
+        "mean": 0.008516213200670864,
+        "median": 0.020492573848711282,
+        "sd": 0.05055360317815087,
+        "ci95": [
+          -0.04695016316478762,
+          0.052006228918088926
+        ],
+        "min": -0.04695016316478762,
+        "max": 0.052006228918088926,
+        "values": [
+          0.020492573848711282,
+          0.052006228918088926,
+          -0.04695016316478762
+        ]
+      },
+      "net_excess_2x": {
+        "n": 3,
+        "mean": 0.008489145556995092,
+        "median": 0.0204545328588428,
+        "sd": 0.050482535461703316,
+        "ci95": [
+          -0.04690112359283094,
+          0.05191402740497342
+        ],
+        "min": -0.04690112359283094,
+        "max": 0.05191402740497342,
+        "values": [
+          0.0204545328588428,
+          0.05191402740497342,
+          -0.04690112359283094
+        ]
+      },
+      "cumulative_high": 0.0017309226577548742,
+      "cumulative_base": -0.01877230238923233,
+      "cumulative_excess": 0.02316051373286454,
+      "quarters": {
+        "2026Q4": {
+          "periods": 3,
+          "dates": [
+            "2026-11-16",
+            "2026-11-23",
+            "2026-11-30"
+          ],
+          "mean_ic": 0.13402126328955602,
+          "mean_net_excess": 0.008516213200670864
+        }
+      },
+      "conclusion": "不足以判断：完整、不重叠持有期 3 个，低于预先锁定的 12 个门槛。",
+      "daily_overlapping": {
+        "n": 12,
+        "rows": [
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-16",
+            "entry_date": "2026-11-17",
+            "exit_date": "2026-11-23",
+            "ic": 0.23733583489681054
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-17",
+            "entry_date": "2026-11-18",
+            "exit_date": "2026-11-24",
+            "ic": 0.09043151969981238
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-18",
+            "entry_date": "2026-11-19",
+            "exit_date": "2026-11-25",
+            "ic": -0.2078799249530957
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-19",
+            "entry_date": "2026-11-20",
+            "exit_date": "2026-11-26",
+            "ic": -0.22138836772983117
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-20",
+            "entry_date": "2026-11-23",
+            "exit_date": "2026-11-27",
+            "ic": 0.7078799249530957
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-23",
+            "entry_date": "2026-11-24",
+            "exit_date": "2026-11-30",
+            "ic": 0.629080675422139
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-24",
+            "entry_date": "2026-11-25",
+            "exit_date": "2026-12-01",
+            "ic": 0.6474671669793622
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-25",
+            "entry_date": "2026-11-26",
+            "exit_date": "2026-12-02",
+            "ic": 0.727204502814259
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-26",
+            "entry_date": "2026-11-27",
+            "exit_date": "2026-12-03",
+            "ic": 0.7750469043151971
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-27",
+            "entry_date": "2026-11-30",
+            "exit_date": "2026-12-04",
+            "ic": -0.32589118198874306
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-11-30",
+            "entry_date": "2026-12-01",
+            "exit_date": "2026-12-07",
+            "ic": -0.4643527204502815
+          },
+          {
+            "horizon": "5d",
+            "score_date": "2026-12-01",
+            "entry_date": "2026-12-02",
+            "exit_date": "2026-12-08",
+            "ic": -0.5660678274438826
+          }
+        ],
+        "mean_ic": 0.16907220887623683
+      }
+    },
+    "20d": {
+      "horizon_sessions": 20,
+      "archive_dates": [
+        "2026-11-16",
+        "2026-11-17",
+        "2026-11-18",
+        "2026-11-19",
+        "2026-11-20",
+        "2026-11-23",
+        "2026-11-24",
+        "2026-11-25",
+        "2026-11-26",
+        "2026-11-27",
+        "2026-11-30",
+        "2026-12-01",
+        "2026-12-03",
+        "2026-12-04",
+        "2026-12-07",
+        "2026-12-08"
+      ],
+      "fixed_schedule": [
+        "2026-11-16"
+      ],
+      "n_schedule": 1,
+      "n_complete_nonoverlap": 0,
+      "periods": [
+        {
+          "horizon": "20d",
+          "score_date": "2026-11-16",
+          "entry_date": "2026-11-17",
+          "exit_date": "2026-12-14",
+          "complete": false,
+          "missing": [
+            "159611",
+            "159755",
+            "159819",
+            "159869",
+            "159870",
+            "159901",
+            "159915",
+            "159920",
+            "159928",
+            "159941",
+            "159949",
+            "159985",
+            "510050",
+            "510300",
+            "510500",
+            "510880",
+            "512000",
+            "512010",
+            "512050",
+            "512100",
+            "512170",
+            "512200",
+            "512400",
+            "512480",
+            "512660",
+            "512690",
+            "512800",
+            "512890",
+            "512980",
+            "513050",
+            "513180",
+            "513500",
+            "513520",
+            "515050",
+            "515080",
+            "515220",
+            "515880",
+            "518880",
+            "562500",
+            "588000"
+          ],
+          "n_eligible": 40,
+          "status": "pending"
+        }
+      ],
+      "rank_ic": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "ci95": [
+          null,
+          null
+        ],
+        "min": null,
+        "max": null
+      },
+      "high_net": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "ci95": [
+          null,
+          null
+        ],
+        "min": null,
+        "max": null
+      },
+      "base_net": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "ci95": [
+          null,
+          null
+        ],
+        "min": null,
+        "max": null
+      },
+      "net_excess": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "ci95": [
+          null,
+          null
+        ],
+        "min": null,
+        "max": null
+      },
+      "net_excess_2x": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "ci95": [
+          null,
+          null
+        ],
+        "min": null,
+        "max": null
+      },
+      "cumulative_high": null,
+      "cumulative_base": null,
+      "cumulative_excess": null,
+      "quarters": {},
+      "conclusion": "不足以判断：完整、不重叠持有期 0 个，低于预先锁定的 12 个门槛。",
+      "daily_overlapping": {
+        "n": 0,
+        "rows": [],
+        "mean_ic": null
+      }
+    }
+  }
+}

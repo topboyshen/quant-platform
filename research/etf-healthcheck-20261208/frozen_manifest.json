@@ -1,0 +1,70 @@
+{
+  "inputs": {
+    "archive_files": {
+      "etf-score-2026-11-16.json": "cbbe97c3cbfa9df7232b20b434beba75dd5a8a676acd3838fadc1d56f6f29c53",
+      "etf-score-2026-11-17.json": "3f4ab5b50aa04f839c7ea850eddfd58dc7262a86ffada0703aa52edd6ce63c97",
+      "etf-score-2026-11-18.json": "2ba6873b97fd1ac95f455a347de58dc1e77e6d73a6b201fd72c009287f4ab0af",
+      "etf-score-2026-11-19.json": "2c69f945b5a6b0065209ad394bd73e40c8be44bf4b0cdbc43c196aaa4e3c91ac",
+      "etf-score-2026-11-20.json": "89074ad86bc24473b8df358bcd288b62223ccae5c9bfa5f0444534632b8f5070",
+      "etf-score-2026-11-23.json": "e98e7008fe7d0dcf87bdbf246d8a4bd95468bb554c867f8c8ca1fca631d55197",
+      "etf-score-2026-11-24.json": "b84b6f4ef253df98621023ccdc8d74dd621c08c83a85dfb8dfbed711aad442b9",
+      "etf-score-2026-11-25.json": "972843a7a2524262846fdb3dbba4d87b0b2fa91d6a86837dcfc302273352844e",
+      "etf-score-2026-11-26.json": "aad865ca5c48438a61e92df609c5a157cd051753a74a242c1bb083d34f8dacb9",
+      "etf-score-2026-11-27.json": "8deb126166709f5e679466def1e93b997afe5904adcb37548fa01091fe209b70",
+      "etf-score-2026-11-30.json": "6e39630be5f84458c3e993352cdfeb1fed8cc54e4fe028d56a33e8759f87678b",
+      "etf-score-2026-12-01.json": "bf70c344cb3ba8f77f1c7befe9bf13e3fb098a0546871fd9bbd1ae609ba1fa8d",
+      "etf-score-2026-12-03.json": "09c99fefb4ef0c4a72682e739879230612112c2062f43dbf9e9db2a532c4ffc7",
+      "etf-score-2026-12-04.json": "2b6917cf6c728fa7d734fbf940228af0c58c5090fb6c183169a29970282ea472",
+      "etf-score-2026-12-07.json": "b54041d34335a7d9aeb3b97414f681cf2f861db83dd62f30c237e7d68be19c8a",
+      "etf-score-2026-12-08.json": "a035a0b6c6b27b4f7a9a4f7d9b33c953168e2b5f8a31c068de552c2c03f962ef",
+      "etf-score-5d-2026-11-16.json": "d36ffe906d57c9e9bf51b4e1559d6e7ffb60a2c9f16116dee8e73e0075543b70",
+      "etf-score-5d-2026-11-17.json": "83c19c609b3264b24889aca307dacd92e2211d67fde1bb09dc011b262ac82de4",
+      "etf-score-5d-2026-11-18.json": "a2a6dd0c6a99e4c90c34ea8e7b93ec8721147ef1828d4ca1115ddab5559a99ba",
+      "etf-score-5d-2026-11-19.json": "17503c8d2e080067de1f4abee3ecd4ef48a70ff838781ae2e845b2ec0c36066f",
+      "etf-score-5d-2026-11-20.json": "f3e133809c126c34d2553cf9bb9e663d053c39214c79c8b9c0d18c0ea74c8525",
+      "etf-score-5d-2026-11-23.json": "39ccead2a5086028d616a69a72abe4763d516d0f36268a1a7762e8deb08da246",
+      "etf-score-5d-2026-11-24.json": "07fc68c43253a33cb55fb95a7d638fbf5e9f5f0b936ccc272f31f517e4d318ea",
+      "etf-score-5d-2026-11-25.json": "db90e37d214bddba6ef9568462f37b7db89f7eddc4e4a3dfa39e639ac37ae5ab",
+      "etf-score-5d-2026-11-26.json": "35aecfb668cef6920de82650b4557b93e3ea6d8a789c788c4784635a4dcaad38",
+      "etf-score-5d-2026-11-27.json": "cd85c7f4354a1f915622df1c84502afb01b3394516ade8ebf8579115a45837fd",
+      "etf-score-5d-2026-11-30.json": "27fac1a30a07f87d5cf381fa88b047706316f5ca3f3369ea3c830b41f2499b6c",
+      "etf-score-5d-2026-12-01.json": "118e2ca616773ede48407077899b41b4213f1d4658cd416ae0f7509824ca6d86",
+      "etf-score-5d-2026-12-03.json": "6a9ad84991b94ac5c7bdd41e70af580a1dbd522ec718124ed0dfde8ef8e48454",
+      "etf-score-5d-2026-12-04.json": "da50ff4a478443156ec915e78404f5debcfc99f69da18a759a7c46cf6a1df5da",
+      "etf-score-5d-2026-12-07.json": "c030506dee81d5d9236a8941a93b1322b6b81eacf63acae09116f3ccc68e0a58",
+      "etf-score-5d-2026-12-08.json": "afcfef25dccebd04ee9ed20868d41ab6006c699a78812189ffca8a76b3445cd6",
+      "latest-5d.json": "afcfef25dccebd04ee9ed20868d41ab6006c699a78812189ffca8a76b3445cd6",
+      "latest.json": "a035a0b6c6b27b4f7a9a4f7d9b33c953168e2b5f8a31c068de552c2c03f962ef"
+    },
+    "master_snapshot": {
+      "path": "production /var/lib/qp-score/etf_master.sqlite",
+      "sha256": "eebfa716a2252624a107dfc9045552a192f490ec76507f5123d65e7ab2dd98de"
+    },
+    "research_results": {
+      "path": "/home/quant/quant-runs/etf-training-20261124/results/research-results.json",
+      "sha256": "c614da95e3d1363ca793e6a4e9b340e813135a736b0b2a57efcfc1a84da27220"
+    },
+    "scorer": {
+      "etf-score-5d-model-meta.json": "87ff6c66fc4cddeedc7cc7a7b07f930d17dc71a671991b065fd8d5d93f8e9bdd",
+      "etf-score-5d-model.joblib": "900634da0bde859f29b7d2848e5d35c1e345375a1cbaafd8a51287a24bea2d5a",
+      "etf-score-model-meta.json": "076c336d961d772ba20a9b1250f6a8ae9ecdced93815d136a66d55f454cc23e0",
+      "etf-score-model.joblib": "2cfe3a2ac1e1e1411d2d822d05efca28f3cefeb48888c46c4b5b7ebf0753f480",
+      "etf_ml.py": "1c400d13a7e7269f2acb68a9032def0bb50e8663e8f7bd07d929404b6a052685",
+      "freeze_meta_v2.py": "814caa58886f118fc0dd268f14ade8d76f9c2007db940653955eea18462d83cc",
+      "research_train.py": "d1a78ffe93dbdc7543737de9ac61ba3a73fca34e937807d85dde63b2d6507420",
+      "score_daily.py": "fe7a332a1e6b04b8f504c62bb6c056d2257658a9413ed748abf8ac24a6cc1de6",
+      "trading-calendar.tsv": "810f0686682237d1a48638f775eef9111bb268c44b1018907ae71a9ce358427a"
+    },
+    "training_snapshot": {
+      "path": "/home/quant/quant-runs/etf-training-20261124/inputs/etf_master.sqlite",
+      "sha256": "2a6071dccb5d6b7a0c1fe7c267e2dd5a77bbbb5e20f7a6ad94286e496aad6121"
+    },
+    "verification": {
+      "path": "/home/quant/quant-runs/etf-training-20261124/results/verification.json",
+      "sha256": "1b53fda752a23083a5aa1680f55570c19f3a715bbacbba760472aef5569c50ad"
+    }
+  },
+  "rules_file": "frozen_rules.json",
+  "rules_sha256": "9a68a29a39709063409311145bff239ec5a51ebda3f406482ee17b3c1fca5d98",
+  "version": "etf-healthcheck-20261208-v1"
+}
