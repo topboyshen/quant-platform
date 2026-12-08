@@ -223,7 +223,7 @@ npm run smoke    # Playwright 冒烟（需要可登录的真实数据库）
 - **测试通过不等于策略有效**；CI 绿色只证明代码与测试，不证明自然样本、策略有效性或未来表现。
 - **验收 PASS（含 `natural_pass=true`）不等于可实盘**：它只说明验收作业按自然时序完成、检查项与通知链路通过，不评价策略盈亏，也不产生 `live allowed` 决策或实盘授权。
 - **legacy / live / shadow 口径不同**：门禁只统计 live EOD（`legacy_run_id IS NULL`）中 `decision_state='allowed'`、`raw_trigger_count>0` 且已有成熟 T+20 结果的样本；legacy 导入样本、shadow/counterfactual 与 no-trigger 基线均不计入，shadow 结果也不可执行。当前 live allowed 决策为 0，门禁 FAIL 是正确结果，详见 [`SIGNAL-GO-LIVE-GATE.md`](app/deploy/SIGNAL-GO-LIVE-GATE.md)。
-- **仓库有代码不等于已部署或已在实盘运行；合并提交也不等于部署。** 生产版本以部署记录为准；当前生产为 `0.3.144-same-day-failure-ack-677aa0fd`（2026-12-08 19:41:08 激活，源 `577e82a`，DB `0018`；见 [`RELEASE-NOTES-2026-12-08-0.3.144-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-08-0.3.144-zh-CN.md)）。
+- **仓库有代码不等于已部署或已在实盘运行；合并提交也不等于部署。** 生产版本以部署记录为准；当前生产为 `0.3.145-macro-data-alert-73bd845e`（2026-12-08 20:36:37 激活，源 `051d269`，DB `0018`；见 [`RELEASE-NOTES-2026-12-08-0.3.145-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-08-0.3.145-zh-CN.md)）。
 - 旧模块是历史快照，按 `DECOMMISSION-ROADMAP.md` 冻结；第三方组件（QuantDinger、qlib 等）遵循其各自许可证与商标声明。仓库根目录未发现 LICENSE 文件，本仓库自身的授权方式需由维护者确认。
 - 数据源可用性、交易日历与第三方接口都可能变化；已知限制见 `app/deploy/KNOWN-LIMITATIONS.md`。
 
