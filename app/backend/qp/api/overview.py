@@ -552,12 +552,20 @@ def _ops_module(session: Session, day: dt.date, now: dt.datetime) -> dict[str, A
     runs = list(
         session.scalars(
             select(JobRun)
-            .where(JobRun.started_at >= day_start, JobRun.started_at < day_end)
+            .where(
+                JobRun.started_at >= day_start,
+                JobRun.started_at < day_end,
+                JobRun.job_name != REVIEW_JOB,
+            )
             .order_by(JobRun.started_at.desc())
         )
     )
-    failed = [run for run in runs if run.status == "failed"]
-    blocked = [run for run in runs if run.status == "blocked"]
+    # An acknowledged failure stays in the run history but is not an open
+    # operational failure; the same append-only review contract used by the
+    # same-day card applies here.
+    acknowledged = _acknowledged_run_ids(session, [run.id for run in runs])
+    failed = [run for run in runs if run.status == "failed" and run.id not in acknowledged]
+    blocked = [run for run in runs if run.status == "blocked" and run.id not in acknowledged]
     if failed:
         status = "failed"
     elif blocked or alerts:
