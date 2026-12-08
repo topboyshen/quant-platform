@@ -147,6 +147,8 @@ A8 仍会把“已补发成功”判为 PASS，但 `run_quality=manual_recovered
 
 发送尝试的 `send_job_run_id` 关联实际的 `notify.send`，可与入队任务分别核对。CLI 复评、手工发送及跨日评估均不可产生新的自然通过记录。
 
+`verdict=PASS` / `natural_pass=true` 只说明验收作业按自然时序完成、检查项与通知投递通过；它不评价策略盈亏，不产生 `live allowed` 决策，也不是实盘授权。可实盘口径以 [`SIGNAL-GO-LIVE-GATE.md`](SIGNAL-GO-LIVE-GATE.md) 为准。
+
 历史验收记录只追加、不覆盖。需要复核旧运行时使用：
 
 ```bash

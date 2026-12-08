@@ -2,6 +2,8 @@
 
 > 状态：**正式门禁，只读**。`qp signals go-live-gate` 通过只代表“策略样本和运行条件达到
 > 最低门槛”，**不会自动开启实盘**；是否接线真实执行仍需单独评审和手动切换。
+> 同理，`signals.acceptance` 的 PASS / `natural_pass=true`、EOD 出现 trigger、
+> shadow 命中都不等于可实盘，见 §5.1 与 §5.2。
 
 ## 1. 目的
 
@@ -50,13 +52,35 @@ sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
 
 ## 5. 当前生产预期
 
-2026-12-06 的生产状态：
+2026-12-08 的生产状态：
 
 - live EOD 从 2026-11-13 开始，运行健康；
-- live allowed 决策为 **0**（8 月允许的 5 笔来自 legacy 导入，不计入）；
+- `signals.acceptance` 已在 2026-12-07、2026-12-08 自然验收 PASS（`natural_pass=true`）；
+- 但 live allowed 决策仍为 **0**（8 月允许的 5 笔来自 legacy 导入，不计入）；
 - 因此 `G4`、`G5`、`G6`、`G7`、`G8` 均为 FAIL，结论 **FAIL**。
 
-这是正确的：当前没有可验证的 live 策略样本，不应上线实盘。
+这是正确的：验收 PASS 与策略可实盘是两件事；当前没有可验证的 live 策略样本，不应上线实盘。
+
+## 5.1 常见误读：验收 PASS ≠ 可实盘
+
+| 信号 | 实际含义 | 能否作为可实盘依据 |
+|---|---|---|
+| `signals.acceptance` PASS / `natural_pass=true` | 当日定时验收按自然时序完成，检查项与通知链路通过；只是门禁 `G2` 的前置条件 | 否 |
+| EOD 出现 trigger / allowed 信号 | 策略产生了候选或被风控拦截的决策；只有 live、allowed 且成熟 T+20 才进入门禁样本 | 否（本身） |
+| `qp signals go-live-gate` PASS | 样本数量与 T+20 绩效达到最低门槛 | 否；仍需单独评审和手动切换 |
+| shadow / counterfactual 命中 | 用于验证被风控拦截的信号 | 否；不可执行 |
+| legacy 导入的 allowed 样本 | 历史导入，不是 live 运行 | 否；门禁明确排除 |
+
+## 5.2 legacy / live / shadow 口径
+
+| 来源 | 识别方式 | 计入门禁 |
+|---|---|---|
+| live EOD allowed | `eod_run.legacy_run_id IS NULL`、`status='success'`、`decision_state='allowed'`、`raw_trigger_count>0`，且有成熟 T+20 结果 | 是 |
+| legacy 导入 | `eod_run.legacy_run_id IS NOT NULL` | 否 |
+| no-trigger 基线 | `decision_state!='allowed'` 或 `raw_trigger_count=0` | 否 |
+| shadow / counterfactual | `shadow_signal` / `shadow_outcome` | 否；不可执行 |
+
+`natural_pass=true` 只描述验收运行与投递质量，不改变上述样本口径。
 
 ## 6. 变更与边界
 

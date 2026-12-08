@@ -19,6 +19,12 @@ directories below are imported snapshots or read-only sources.
 advisory locks. ETF research scores are a read-only shadow; no order or formal
 decision is produced.
 
+Acceptance PASS (including `natural_pass=true`), a go-live-gate PASS, an EOD
+trigger, or a shadow hit is **not** a live-trading authorization. The gate
+counts only live EOD allowed decisions with matured T+20 outcomes; legacy
+imports, shadow/counterfactual results, and the no-trigger baseline are
+excluded. See [`app/deploy/SIGNAL-GO-LIVE-GATE.md`](app/deploy/SIGNAL-GO-LIVE-GATE.md).
+
 Daily signal/report chain (CST): 15:30 EOD → 15:50 EOD daily report → 15:55
 chain snapshot → 16:12 chain window → 16:45/16:55 ETF score → 17:40 ETF
 research shadow report. The combined-report switch is off in production. Full timeline and data
