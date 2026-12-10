@@ -1,0 +1,44 @@
+用户已于 2026-12-10 07:42（北京时间）授权：另写阶段三只读分析脚本。只写脚本，不跑出质量结果。
+
+冻结协议：research/phase3-quality-20261210/PROTOCOL.md
+冻结 SHA-256：f2e10d91fec654d1fee3baa2cd0d2d0706627437e6e528ee6ff1ae57613989ce
+冻结记录：research/phase3-quality-20261210/FREEZE-20261210.json
+开始前核对协议哈希。若已变，停下报告，不要覆盖。
+
+硬边界：
+- 不要修改 PROTOCOL.md、FREEZE-20261210.json、阶段二 replay.py。
+- 不要改冻结 v1（VIX 17.5 / US10Y 4.55 / 原油 88.5、周线 MACD、40 ETF 池）。
+- 不要 commit、push、部署、发 Telegram、写生产库。
+- 不要生成 RESULTS-*.md，不要计算或输出收益、超额、胜率、CI、回撤、判定结论。
+- 脚本放在 research/phase3-quality-20261210/，建议文件名 quality_analysis.py。另可写一个同目录的脚本说明 SCRIPT.md，只说明用法和口径映射，不写结果数字。
+
+脚本必须实现冻结协议，主口径如下：
+- 事件：阶段二 WSL /home/quant/quant-runs/phase2-longhistory-20261209/run-20261209/events.csv 中 allowed_any=True。已核对：全表 541 行，allowed_any 281；first_level 为 ok 208、growth_blocked 29、critical 44。
+- 价格：阶段二冻结快照 etf_master.sqlite 的 adj_*，快照 SHA-256 2a6071dccb5d6b7a0c1fe7c267e2dd5a77bbbb5e20f7a6ad94286e496aad6121。请在脚本里用参数指向快照，并在运行前校验该哈希；不要把原始数据复制进 git。
+- 入场：首次 allowed 决策日的下一个交易日开盘。出场：入场日算第 1 个交易日，第 H 个交易日收盘，H ∈ {5,10,20}。
+- 成本：主口径佣金 0.03%（最低 5 CNY）+ 滑点 0.05%，ETF 印花税 0，100 份一手，每组名义本金 1,000,000 CNY。双倍成本：0.06%（最低 10）+ 0.10%。
+- 超额：event_net - benchmark_net，基准 510300，同日期、同成本、同名义本金。
+- 统计单位：week cluster 为主（按首次 allowed 决策日的 ISO 周，同周等权），nonoverlap_H 为次，episode 为辅助。
+- 缺失：512010@2021-05-21 按 horizon 单独标记 missing_price，不整条丢弃，不当 0。
+- Bootstrap：week cluster block bootstrap，10,000 次，seed 20261210，percentile 95% CI。
+- 确认性家族：T+20 的全样本 + 3 个时机切片，共 4 个检验，Holm。板块 13 个只作 exploratory。
+- 同时报告超额胜率和净收益胜率，分开标注。
+- MDD 只报告，不进入判定。
+- 样本不足优先：全样本 week cluster <30，或切片 week cluster <12，或有样本年份 <3 → 不足以判断，优先于仅相对占优和质量站不住。
+
+稳定性冲突（用户尚未裁定，不要替用户选）：
+- §2.2：「样本不足或稳定性不通过 → 不足以判断」
+- §8.1：「留一法翻负；或年度稳定性中位数为负且无法由样本不足解释 → 质量站不住」
+脚本必须把稳定性检查逐项输出（年度中位超额是否 >0 的年份数、留一年、留一板块），但不要把「稳定性不通过」合并成单一最终判定。若其他条件已经能判定，可以给出该判定；若最终判定取决于这处冲突，输出 stability_classification_unresolved，并同时列出按 §2.2 和按 §8.1 的两种读法。不要改协议正文。
+
+允许的自检（不算跑结果）：
+- python -m py_compile
+- 只读校验输入：协议哈希、快照哈希、events.csv 的 281 / 208 / 29 / 44。
+- 不要对价格计算前瞻收益。
+
+回复请给出：
+- 新增文件路径
+- 脚本如何对应协议各节
+- 自检命令与输出（只含哈希和事件计数）
+- 确认协议文件哈希仍是 f2e10d91…
+- 确认没有 RESULTS、没有收益数字

@@ -1,0 +1,26 @@
+{
+  "frozen_at": "2026-12-09T22:16:53+08:00",
+  "authorization": "按建议立协议 v2",
+  "authorization_source": "user message 2026-12-09",
+  "protocol_v2_sha256": "36cb85702223d117637ccdba0de47801e16ab1431586edc5dc609d6ed83fb0ec",
+  "protocol_v1_sha256": "5d94efe6368cb2fc2364947f74f10bb0c90222e702f0fb5cac92554f64f8e946",
+  "replay_py_sha256": "979e029053b2376e6b5baaff39be370e3df2f1537f1ab8e6ec027c112c112d05",
+  "repo_head": "553346207464e0e262ac6bcbe9107bfcfaff05e7",
+  "snapshot_sha256": "2a6071dccb5d6b7a0c1fe7c267e2dd5a77bbbb5e20f7a6ad94286e496aad6121",
+  "variants": {
+    "baseline": {"basis": "adj", "window": 280, "oil": "prior_close"},
+    "w250": {"basis": "adj", "window": 250, "oil": "prior_close"},
+    "w320": {"basis": "adj", "window": 320, "oil": "prior_close"},
+    "raw": {"basis": "raw", "window": 280, "oil": "prior_close"},
+    "oil_open": {"basis": "adj", "window": 280, "oil": "day_open"}
+  },
+  "gate": {
+    "S1_median_E_rel": 0.10,
+    "S2_years_ge6_identical": true,
+    "S3_median_W_rel": 0.10,
+    "S4_median_P_rel": 0.10,
+    "S5_branch_identical": true,
+    "event_identity": "reported_not_gating"
+  },
+  "disclosure": "post-hoc gate amendment after v1 section 8.4 failed on event identity"
+}

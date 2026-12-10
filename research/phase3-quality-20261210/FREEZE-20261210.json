@@ -1,0 +1,31 @@
+{
+  "frozen_at": "2026-12-10T07:34:36+08:00",
+  "freeze_record_revised_at": "2026-12-10T07:35:23+08:00",
+  "authorization": "用户确认阶段三质量协议口径，只冻结协议，不执行分析",
+  "authorization_source": "user message 2026-12-10 07:29",
+  "protocol_file": "research/phase3-quality-20261210/PROTOCOL.md",
+  "protocol_sha256": "f2e10d91fec654d1fee3baa2cd0d2d0706627437e6e528ee6ff1ae57613989ce",
+  "draft_sha256_before_revision": "4d247c6b800461abb1ba02b25f1860881f37fd55254d38a83a842b5c359e52c8",
+  "protocol_lines": 325,
+  "status": "frozen_not_executed",
+  "scope": "只冻结协议；未跑分析、未写分析脚本、未改引擎或冻结 v1、未 commit/push",
+  "repo_head": "b6795d66fec4470d820ed45bf3a7a8d11d2341c6",
+  "repo_head_note": "Freeze window overlapped concurrent repo activity: at 07:34:36 the worktree was on docs/github-release-egress-fix-20261210 at 7baab47; at 07:34:43-44 it checked out main and fast-forwarded to b6795d6 (merge of PR #160). b6795d6 is the current main HEAD; protocol content is independent of repo HEAD.",
+  "repo_head_observed_at_freeze": "7baab47582600b7b7858aac47f3a743adce80ddf",
+  "repo_head_main_before_concurrent_pull": "553346207464e0e262ac6bcbe9107bfcfaff05e7",
+  "snapshot_sha256": "2a6071dccb5d6b7a0c1fe7c267e2dd5a77bbbb5e20f7a6ad94286e496aad6121",
+  "revision_summary": [
+    "§12 改为已确认（用户 2026-12-10 07:29 北京时间），11 条原文保留并逐条标注已确认",
+    "§2.2 H0 删除「或 95% CI 含 0」；CI 含 0 归入不足以判断，均值/中位 <=0 归入质量站不住",
+    "§8.1/§8.2 增加样本不足优先规则，优先于仅相对占优与质量站不住",
+    "§8.1 仅相对占优改为 A<=0 或 A_med<=0 且样本门槛已达到",
+    "§8.1 W 明确为超额胜率，另报净收益胜率；阶段二 46.4% 为净收益胜率",
+    "§8.1/§8.3 期限结构不一致改为 T+5 与 T+10 各自的平均超额和中位超额都 <=0，删除显著",
+    "Q3 与 §5.3 明确 MDD 只报告，不进入四个判定，不设回撤门槛"
+  ],
+  "known_inconsistency_left_unchanged": {
+    "instruction": "按 brief 第三节，不改稳定性规则；以下两处仍不一致，已在回复中列出原文",
+    "section_2_2": "样本不足或稳定性不通过 → 不足以判断",
+    "section_8_1": "质量站不住：...或留一法翻负；或年度稳定性中位数为负且无法由样本不足解释"
+  }
+}
