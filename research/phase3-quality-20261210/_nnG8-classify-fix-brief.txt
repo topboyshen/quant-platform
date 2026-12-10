@@ -1,0 +1,30 @@
+用户 2026-12-10 08:04（北京时间）同意：只修改阶段三只读分析脚本 quality_analysis.py 的一处判定逻辑。不要改 PROTOCOL.md、FREEZE-20261210.json、replay.py。不要跑 analyze，不要生成收益数字或 RESULTS。不要 commit/push。
+
+当前脚本 SHA-256：c4adddf364b066a17cec5c56fedfc321df0607752d6a89c0eaf48127550611d9
+冻结协议 SHA-256：f2e10d91fec654d1fee3baa2cd0d2d0706627437e6e528ee6ff1ae57613989ce
+若脚本或协议哈希已变，停下报告。
+
+要改的问题：
+classify() 末尾，只要 stability 不是 all_ok，且 base 不是 quality_fails，就把 final 设为 stability_classification_unresolved。这会覆盖前面已经判定的 insufficient（CI 含 0、期限结构不一致、超额胜率等）和 relative_only。
+
+正确行为：
+- 只有 base == "quality_holds_pending_stability" 且稳定性检查不通过时，final 才是 stability_classification_unresolved，并同时给出 readings.section_2_2 = insufficient 与 readings.section_8_1 = quality_fails。
+- 若 base 已经是 insufficient 或 relative_only，保持该判定为 final，不要改成未决。稳定性检查仍逐项输出在 stability 字段里。
+- 若 base 是 quality_fails，保持 quality_fails。
+- 若稳定性通过，且 base 是 quality_holds_pending_stability，final 为 quality_holds。
+
+不要改另外两处：
+- 超额胜率 <=50% 判 insufficient：保持现状。
+- 双倍成本超额缺失判 quality_fails：保持现状。
+
+可以更新 SCRIPT.md 里对应的稳定性冲突说明，使其与上述行为一致。不要改协议。
+
+允许：python -m py_compile，以及 quality_analysis.py selfcheck（只核对哈希和事件计数）。
+禁止：analyze --confirm-analysis。
+
+回复：
+- 修改前后 classify() 相关代码
+- 新的 quality_analysis.py SHA-256
+- 协议 SHA-256 是否仍为 f2e10d91…
+- 自检输出（仅哈希和计数）
+- 确认没有分析结果

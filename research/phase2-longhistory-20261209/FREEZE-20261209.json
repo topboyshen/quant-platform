@@ -1,0 +1,16 @@
+{
+  "frozen_at": "2026-12-09T21:53:51+08:00",
+  "authorization": "按协议冻结并执行",
+  "authorization_source": "user message 2026-12-09",
+  "protocol_sha256": "5d94efe6368cb2fc2364947f74f10bb0c90222e702f0fb5cac92554f64f8e946",
+  "replay_py_sha256": "979e029053b2376e6b5baaff39be370e3df2f1537f1ab8e6ec027c112c112d05",
+  "repo_head": "553346207464e0e262ac6bcbe9107bfcfaff05e7",
+  "snapshot_sha256": "2a6071dccb5d6b7a0c1fe7c267e2dd5a77bbbb5e20f7a6ad94286e496aad6121",
+  "defaults": {
+    "window": "2020-01-02..2026-11-13",
+    "window_bars": 280,
+    "oil_proxy": "prior_close",
+    "bars_basis": "qfq if 40/40 complete, else adj",
+    "sensitivity": true
+  }
+}
