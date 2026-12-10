@@ -160,10 +160,9 @@ def _stats(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
 def _t_critical(df: int) -> float | None:
     if df <= 0:
         return None
-    for value in sorted(_T975):
-        if df <= value:
-            return _T975[value]
-    return 1.960
+    if df > max(_T975):
+        return 1.960
+    return _T975[max(row_df for row_df in _T975 if row_df <= df)]
 
 
 def _metric_significance(values: Sequence[tuple[float, str]]) -> dict[str, Any]:

@@ -283,6 +283,59 @@ def test_stale_outcome_data_is_warned():
     assert "outcome_stale" in {warning["code"] for warning in data["warnings"]}
 
 
+@pytest.mark.parametrize(
+    ("df", "expected"),
+    [
+        (0, None),
+        (1, 12.706),
+        (30, 2.042),
+        (31, 2.042),
+        (39, 2.042),
+        (40, 2.021),
+        (41, 2.021),
+        (59, 2.021),
+        (60, 2.000),
+        (61, 2.000),
+        (119, 2.000),
+        (120, 1.980),
+        (121, 1.960),
+    ],
+)
+def test_t_critical_uses_conservative_table_row(df, expected):
+    assert attribution._t_critical(df) == expected
+
+
+def test_report_warns_when_32_entry_day_interval_crosses_zero():
+    rows = []
+    for offset, value in enumerate([0.001] * 31 + [0.032]):
+        entry = dt.date(2027, 1, 4) + dt.timedelta(days=offset)
+        rows.append(
+            _row(
+                trade_date=entry - dt.timedelta(days=1),
+                entry_date=entry,
+                exit_date=entry + dt.timedelta(days=20),
+                net_return=value,
+                excess_return=value,
+                benchmark_return=0.0,
+                signal_types=["trend"],
+            )
+        )
+
+    report = attribution.build_report(rows, horizon=20, as_of=dt.date(2027, 2, 25))
+    for name in ("executable", "eligible"):
+        block = report["significance"][name]
+        assert block["clusters"] == 32
+        for metric in ("net", "excess"):
+            interval = block[metric]
+            assert interval["ci_low"] == pytest.approx(-9.4375e-06)
+            assert interval["ci_high"] == pytest.approx(0.0039469375)
+            assert interval["crosses_zero"] is True
+    assert [warning["code"] for warning in report["warnings"]] == [
+        "executable_ci_crosses_zero",
+        "eligible_ci_crosses_zero",
+    ]
+
+
 def test_significance_uses_entry_date_clusters():
     days = [dt.date(2026, 11, 2), dt.date(2026, 11, 3), dt.date(2026, 11, 4)]
     values = [(0.01, 0.01), (0.03, 0.03), (-0.01, -0.01), (0.01, 0.01), (0.02, 0.02), (0.02, 0.02)]
