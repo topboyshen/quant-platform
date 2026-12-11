@@ -197,7 +197,8 @@ class ShadowOutcome(Base):
         UniqueConstraint("shadow_id", "horizon_sessions", name="uq_shadow_outcome_shadow_id_horizon_sessions"),
         CheckConstraint(
             "fill_status IN ('filled','unfilled')"
-            " OR (fill_status = 'uncertain' AND NULLIF(btrim(fill_reason), '') IS NOT NULL"
+            " OR (fill_status = 'uncertain' AND COALESCE(fill_reason, '') ~ "
+            r"U&'[^\0009-\000d\001c-\0020\0085\00a0\1680\2000-\200a\2028\2029\202f\205f\3000]'"
             " AND gross_return IS NULL AND net_return IS NULL"
             " AND benchmark_return IS NULL AND excess_return IS NULL)",
             name="fill_status",

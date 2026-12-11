@@ -23,7 +23,9 @@ def _replace(condition: str) -> None:
 
 def upgrade() -> None:
     _replace(
-        _OLD + " OR (fill_status = 'uncertain' AND NULLIF(btrim(fill_reason), '') IS NOT NULL"
+        # Spell out whitespace: PostgreSQL's [:space:] depends on the database locale.
+        _OLD + " OR (fill_status = 'uncertain' AND COALESCE(fill_reason, '') ~ "
+        r"U&'[^\0009-\000d\001c-\0020\0085\00a0\1680\2000-\200a\2028\2029\202f\205f\3000]'"
         " AND gross_return IS NULL AND net_return IS NULL"
         " AND benchmark_return IS NULL AND excess_return IS NULL)"
     )
