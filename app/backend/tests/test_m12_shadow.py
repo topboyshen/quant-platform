@@ -432,3 +432,4 @@ def test_collect_complete_calendar_before_next_open_is_not_missing(engine):
 def test_shadow_jobs_registered():
     assert JOBS["signals.shadow_record"].schedule_hint.startswith("Mon-Fri 15:36 CST")
     assert JOBS["signals.shadow_outcomes"].schedule_hint.startswith("Mon-Fri 16:15 CST")
+    assert "16:45" in JOBS["signals.shadow_outcomes"].schedule_hint

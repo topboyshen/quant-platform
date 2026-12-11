@@ -14,7 +14,7 @@ const triggered = {
   expected_maturity_date: '2000-12-11',
 }
 
-async function openPanel(changes: Record<string, string | null>) {
+async function openPanel(changes: Record<string, string | null>, outcomes: object[] = []) {
   const row = { ...triggered, ...changes }
   vi.mocked(api).mockReset().mockImplementation(async path => {
     if (path === '/signals/chain/snapshot') return {
@@ -23,7 +23,7 @@ async function openPanel(changes: Record<string, string | null>) {
     }
     if (path.startsWith('/signals/chain/decisions?')) return { total: 1, rows: [row] }
     if (path === '/signals/chain/decision/uid') return {
-      decision: { decision_uid: row.decision_uid, code: row.code }, attempts: [], outcomes: [],
+      decision: { decision_uid: row.decision_uid, code: row.code }, attempts: [], outcomes,
       states: [], eligibility: [], evidence: [], legacy_evidence: { available: false },
     }
     return null
@@ -61,6 +61,18 @@ describe('decision result evidence', () => {
     const view = await openPanel(changes)
     expect(view.result).not.toContain('缺证')
     expect(view.drawer).not.toContain('缺证')
+  })
+
+  it('不把尚未到期的待成熟记录当作缺证', async () => {
+    const view = await openPanel({ expected_maturity_date: '2099-12-11', result_state: 'pending_maturity' })
+    expect(view.result).not.toContain('缺证')
+    expect(view.drawer).not.toContain('缺证')
+  })
+
+  it('保留历史修订时也要提示当前尝试的到期结果缺失', async () => {
+    const view = await openPanel({}, [{ revision: 1, horizon_sessions: 20, result_state: 'matured' }])
+    expect(view.drawer).toContain('matured')
+    expect(view.drawer).toContain('缺证')
   })
 
   it('到期且有资格的放行样本仍应报告缺证', async () => {
