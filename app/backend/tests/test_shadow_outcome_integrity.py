@@ -20,7 +20,8 @@ from qp.signals import shadow
 
 
 @pytest.fixture()
-def db(engine):
+def db(engine, monkeypatch):
+    monkeypatch.setattr(shadow, "now_cst", lambda: dt.datetime.combine(SESSIONS[-1], dt.time(17)))
     with Session(engine) as session:
         # Leave other tests' records and schema intact when this transaction rolls back.
         session.execute(delete(ShadowSignal))
@@ -190,3 +191,49 @@ def test_shadow_listing_distinguishes_missing_not_due_and_unknown_calendar(db, m
     assert set(listing()["outcomes"]) == {"1"}
     db.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date == SESSIONS[1]))
     assert listing()["missing_horizons"] is None
+
+
+@pytest.mark.parametrize("reason", ["\t\n", " \r\n\t "])
+def test_uncertain_reason_requires_non_whitespace_in_postgres(db, reason):
+    sid = record(db)
+    with pytest.raises(IntegrityError, match="ck_shadow_outcome_fill_status"), db.begin_nested():
+        db.add(ShadowOutcome(shadow_id=sid, horizon_sessions=1, fill_status="uncertain", fill_reason=reason))
+        db.flush()
+
+
+def test_missing_shadow_record_counts_due_horizons_until_upstream_recovery(db):
+    # Simulate a missed record job: the effective scheduled decision exists but its copy does not.
+    sid = record(db)
+    db.execute(delete(ShadowSignal).where(ShadowSignal.id == sid))
+    feed = FakeFetcher()
+    same_day = shadow.collect(db, as_of=DAY, fetcher=feed)
+    assert same_day["ok"] and same_day["coverage"]["expected"] == 0
+    missed = shadow.collect(db, as_of=SESSIONS[4], fetcher=feed)
+    assert not missed["ok"] and missed["inserted"] == 0
+    coverage = missed["coverage"]
+    assert (coverage["expected"], coverage["recorded"], coverage["missing"]) == (3, 0, 3)
+    assert coverage["oldest_missing_date"] == SESSIONS[0].isoformat()
+    assert db.scalar(select(ShadowSignal.id)) is None
+    assert shadow.record(db, decision_date=DAY)["inserted"] == 1
+    recovered = shadow.collect(db, as_of=SESSIONS[4], fetcher=feed)
+    assert recovered["ok"] and recovered["inserted"] == 3 and recovered["coverage"]["missing"] == 0
+
+
+@pytest.mark.parametrize("requested", [SESSIONS[0], SESSIONS[1]], ids=["today", "future"])
+def test_explicit_collector_date_cannot_persist_intraday_quote(db, monkeypatch, requested):
+    from qp.signals import eod
+
+    record(db)
+    now = dt.datetime.combine(SESSIONS[0], dt.time(14, 59), eod.CST)
+    feed = FakeFetcher()
+    monkeypatch.setattr(shadow, "KlineFetcher", lambda **_: feed)
+    monkeypatch.setattr(shadow, "now_cst", lambda: now)
+    early = shadow.collect(db, as_of=requested)
+    assert early["as_of"] == DAY.isoformat() and early["inserted"] == 0
+    assert db.scalar(select(ShadowOutcome.id)) is None
+
+    now = now.replace(hour=16, minute=15)
+    feed.bars[CODE][1] = bar(SESSIONS[0], open_=10, close=10.24)
+    closed = shadow.collect(db, as_of=requested)
+    assert closed["as_of"] == SESSIONS[0].isoformat() and closed["inserted"] == 1
+    assert float(db.scalars(select(ShadowOutcome.exit_price)).one()) == 10.24

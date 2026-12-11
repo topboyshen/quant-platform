@@ -1,17 +1,18 @@
 """Decision views must distinguish a raw audit flag from an actual risk decision."""
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
-from test_go_live_gate import DAY, _at, _batch
+from test_go_live_gate import DAY, ENTRY, EXIT, _at, _batch, _revise
 from test_go_live_gate import db as db
 from test_m10_chain import _decisions, _row
 
 import qp.api.main  # noqa: F401
-from qp.api.chain import chain_decision, chain_decisions
+from qp.api.chain import chain_attribution, chain_decision, chain_decisions
 from qp.api.signals import etf_pool
 from qp.models.chain import ChainState
-from qp.models.signals import EodRun, TargetDecision
-from qp.signals import chain, chain_writer, go_live_gate
+from qp.models.signals import DecisionOutcome, EodRun, TargetDecision
+from qp.signals import chain, chain_import, chain_writer, go_live_gate
 
 
 def _mixed(db, *, publish):
@@ -110,3 +111,73 @@ def test_forty_decision_batch_has_no_actual_allow_before_or_after_snapshot(db, p
     assert not _listing(db, state="not_applicable", limit=1, offset=39)["rows"]
     assert [row["code"] for row in _listing(db, state="blocked", limit=1)["rows"]] == ["510039"]
     assert go_live_gate.evaluate(db, as_of=DAY) == gate
+
+
+def test_imported_no_trigger_return_cannot_change_allowed_risk_bucket(db):
+    run = _batch(db, count=2, source="legacy")
+    decisions = db.scalars(
+        select(TargetDecision).where(TargetDecision.run_id == run.run_id).order_by(TargetDecision.code)
+    )
+    allowed, baseline = decisions
+    baseline.decision_state = "no_trigger"
+    baseline.risk_action = "not_applicable"
+    baseline.raw_trigger_count = 0
+    baseline.raw_signals = []
+    baseline.reason_code = "signal_not_triggered"
+    for decision, net in [(allowed, -0.02), (baseline, 0.10)]:
+        db.add(
+            DecisionOutcome(
+                decision_id=decision.id,
+                horizon_sessions=20,
+                entry_date=ENTRY,
+                exit_date=EXIT,
+                entry_price=1,
+                exit_price=1 + net,
+                net_return=net,
+                fill_status="filled",
+                fill_reason="next_session_open",
+            )
+        )
+    db.flush()
+    chain_import.import_history(db, apply=True, since=DAY, now=_at(EXIT, 17))
+    db.flush()
+    assert [row["risk_state"] for row in _listing(db)["rows"]] == ["allowed", "not_applicable"]
+    report = chain_attribution(horizon=20, start=DAY, end=DAY, group_by="risk_state", db=db)
+    assert (report["executable"]["n"], report["executable"]["avg_net_return"]) == (1, -0.02)
+    buckets = {r["bucket"]: (r["n"], r["avg_net_return"]) for r in report["groups"]["risk_state"]}
+    assert buckets == {"allowed": (1, -0.02), "not_applicable": (1, 0.10)}
+    # Grouping must not rewrite the original binary audit records.
+    assert list(db.scalars(select(ChainState.state).where(ChainState.aspect == "risk"))) == ["allowed"] * 2
+
+
+def test_detail_reads_latest_verified_settlement_for_the_listed_attempt(db):
+    run = _batch(db)
+    assert chain.build_snapshot(db, business_date=DAY, now=_at(DAY, 17))["ok"]
+    (row,) = _listing(db)["rows"]
+    assert row["result_state"] == "pending_maturity"
+    _revise(db, run)
+    detail = chain_decision(row["decision_uid"], db=db)
+    assert detail["outcomes"][-1]["result_state"] == "matured"
+    assert detail["selected"]["result_state"] == "matured"
+    assert detail["selected"]["attempt_id"] == row["attempt_id"] == detail["outcomes"][-1]["source_attempt_id"]
+
+
+def test_republished_uid_does_not_switch_the_selected_attempt_or_legacy_evidence(db):
+    first = _batch(db)
+    first_snapshot = chain.build_snapshot(db, business_date=DAY, now=_at(DAY, 17))
+    (row,) = _listing(db)["rows"]
+    second = _batch(db, attempt=2, state="no_trigger")
+    second_snapshot = chain.build_snapshot(db, business_date=DAY, now=_at(DAY, 18))
+    (current,) = _listing(db)["rows"]
+    uid = row["decision_uid"]
+    assert current["decision_uid"] == uid and current["risk_state"] == "not_applicable"
+    assert first_snapshot["snapshot_id"] != second_snapshot["snapshot_id"]
+    assert chain_decision(uid, db=db)["legacy_evidence"]["run_id"] == second.run_id
+    assert row["snapshot_id"] == first_snapshot["snapshot_id"]
+    detail = chain_decision(uid, snapshot_id=row["snapshot_id"], db=db)
+    assert detail["selected"] == row
+    assert detail["legacy_evidence"]["run_id"] == first.run_id
+    assert {a["run_id"] for a in detail["attempts"]} == {first.run_id, second.run_id}
+    with pytest.raises(HTTPException) as exc:
+        chain_decision(uid, snapshot_id="snp_" + "0" * 32, db=db)
+    assert exc.value.status_code == 404

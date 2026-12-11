@@ -8,13 +8,14 @@ vi.mock('../../api/client', () => ({ api: vi.fn() }))
 enableAutoUnmount(afterEach)
 
 const triggered = {
-  decision_uid: 'uid', code: '510300', name: '样本', data_state: 'complete',
+  decision_uid: 'uid', snapshot_id: 's', attempt_id: 'a1', code: '510300', name: '样本', data_state: 'complete',
   signal_state: 'triggered', risk_state: 'allowed', verdict: 'eligible',
   eligibility_reason: 'eligible', execution_state: null, result_state: null,
   expected_maturity_date: '2000-12-11',
 }
 
-async function openPanel(changes: Record<string, string | null>, outcomes: object[] = []) {
+async function openPanel(changes: Record<string, string | null>, outcomes: object[] = [],
+  settlement: Record<string, string | null> = {}) {
   const row = { ...triggered, ...changes }
   vi.mocked(api).mockReset().mockImplementation(async path => {
     if (path === '/signals/chain/snapshot') return {
@@ -22,9 +23,13 @@ async function openPanel(changes: Record<string, string | null>, outcomes: objec
       body: { funnel: {}, sample: {}, progress: {}, loss: {} },
     }
     if (path.startsWith('/signals/chain/decisions?')) return { total: 1, rows: [row] }
-    if (path === '/signals/chain/decision/uid') return {
+    if (path.startsWith('/signals/chain/decision/uid')) return {
+      selected: { ...row, ...settlement },
       decision: { decision_uid: row.decision_uid, code: row.code }, attempts: [], outcomes,
-      states: [], eligibility: [], evidence: [], legacy_evidence: { available: true, verified: true, signals: [] },
+      states: [], eligibility: [], evidence: [], legacy_evidence: {
+        available: true, verified: true, signals: [],
+        run_id: path === '/signals/chain/decision/uid?snapshot_id=s' ? 11 : 22,
+      },
     }
     return null
   })
@@ -85,6 +90,22 @@ describe('decision result evidence', () => {
     const view = await openPanel({}, [{ revision: 1, horizon_sessions: 20, result_state: 'matured' }])
     expect(view.drawer).toContain('matured')
     expect(view.drawer).toContain('缺证')
+  })
+
+  it('同一次尝试在加载列表后完成结算时，抽屉以刚获取的主周期结果为准', async () => {
+    const view = await openPanel({ result_state: 'pending_maturity' }, [
+      { revision: 1, horizon_sessions: 20, source_attempt_id: 'a1', result_state: 'pending_maturity', net_return: null },
+      { revision: 2, horizon_sessions: 20, source_attempt_id: 'a1', result_state: 'matured', net_return: 0.0483 },
+    ], { execution_state: 'filled', result_state: 'matured' })
+    expect(view.result).toContain('缺证')
+    expect(view.drawer).toContain('4.83%')
+    expect(view.drawer).not.toContain('缺证')
+  })
+
+  it('同一决策重新发布后，抽屉仍请求列表行所绑定的快照证据', async () => {
+    const view = await openPanel({ result_state: 'matured' })
+    expect(view.drawer).toContain('legacy target_decision（不是链内载荷）11')
+    expect(view.drawer).not.toContain('legacy target_decision（不是链内载荷）22')
   })
 
   it('没有旧信号载荷时仍能展开详情并显示空状态', async () => {

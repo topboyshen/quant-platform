@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
@@ -29,6 +30,11 @@ def business_days(start: dt.date, count: int) -> list[dt.date]:
 
 
 SESSIONS = business_days(DAY + dt.timedelta(days=1), 20)
+
+
+@pytest.fixture(autouse=True)
+def after_test_window(monkeypatch):
+    monkeypatch.setattr(shadow, "now_cst", lambda: dt.datetime.combine(SESSIONS[-1], dt.time(17)))
 
 
 def bar(day: dt.date, *, open_: float, close: float) -> DailyBar:

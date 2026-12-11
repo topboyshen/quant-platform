@@ -56,6 +56,16 @@ describe('horizonCell', () => {
     expect(horizonCell(row, 3)).toBe('排队不确定')
     expect(horizonCell(row, 5)).toBe('成交待确认')
   })
+  it('honors a legacy price conflict even when the audit row retains a filled return', () => {
+    const explanation = { computed: false, reason_class: 'price_basis_conflict' }
+    const row = sample({
+      '1': { net_return: 0.0123, excess_return: null, fill_status: 'filled',
+        return_role: 'counterfactual_ungated', explanation },
+    })
+    expect(horizonCell(row, 1)).toBe('价格口径冲突')
+    expect(row.outcomes['1'].net_return).toBe(0.0123)
+  })
+
   it('does not label a due gap or unknown calendar as a future horizon', () => {
     const row = { ...sample({}), missing_horizons: [1, 3] }
     expect(horizonCell(row, 3)).toBe('到期待采')
