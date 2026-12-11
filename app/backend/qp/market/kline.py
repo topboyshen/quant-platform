@@ -16,7 +16,7 @@ import json
 import math
 import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 
 from qp.market import http
@@ -281,9 +281,21 @@ class KlineFetcher:
         self.sleep(self.wait_seconds)
         return self._attempt(code, required_date, previous_session)
 
-    def _attempt(self, code: str, required_date: dt.date | None, previous_session: dt.date | None) -> KlineResult:
+    def iter_series(self, code: str) -> Iterator[KlineResult]:
+        """Let historical consumers check each source's coverage without splicing series."""
+        for source in self.sources:
+            yield self._attempt(code, None, None, sources=(source,))
+
+    def _attempt(
+        self,
+        code: str,
+        required_date: dt.date | None,
+        previous_session: dt.date | None,
+        *,
+        sources: Sequence[tuple[str, KlineSource]] | None = None,
+    ) -> KlineResult:
         out = KlineResult()
-        for name, fetch in self.sources:
+        for name, fetch in self.sources if sources is None else sources:
             attempt = {"source": name, "rows": 0, "latest_date": None, "error": "", "rejected": 0}
             rejected: list[dict] = []
             try:
