@@ -79,7 +79,7 @@ def ingest(s: Session, snap: dict) -> list[dict]:
         collected = dt.datetime.fromisoformat(snap["collected_at"])
         # The wait for the publication lock may outlive the permitted clock skew.
         # clock_timestamp() reads wall time here, unlike transaction-scoped now().
-        now = s.scalar(select(func.clock_timestamp()))
+        now: dt.datetime = s.execute(select(func.clock_timestamp())).scalar_one()
         published = s.scalar(select(Inventory.at).where(Inventory.kind == READER_CHECK))
         if collected > now + MAX_FUTURE_SKEW:
             issues.append({"item": READER_CHECK, "path": "snapshot", "reason": "future_collected_at"})

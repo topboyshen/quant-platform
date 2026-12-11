@@ -32,8 +32,9 @@ import struct
 import sys
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, TypeGuard
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from . import qlib_incremental
 else:  # Support direct invocation of the stdlib reader as well as python -m qp.collect.market.
     import qlib_incremental
@@ -147,7 +148,7 @@ def _lines(path: Path) -> tuple[list[str], str | None, str | None]:
     return lines, sha256_bytes(raw), None
 
 
-def _valid_day(day: object) -> bool:
+def _valid_day(day: object) -> TypeGuard[str]:
     if not isinstance(day, str):
         return False
     try:
@@ -210,10 +211,12 @@ def _generation_valid(q: dict, cal: list[str]) -> bool:
             return all(day is None or day in cal for day in refs.values())
         complete = refs.get(REF_SYMS[0])
         return complete in cal and complete <= tag and all(refs.get(s) == complete for s in REF_SYMS)
+    checksum = q.get("incremental_checksum")
     return (
         q.get("release") == tag
+        and isinstance(checksum, str)
         and all(refs.get(s) == cal[-1] for s in REF_SYMS)
-        and qlib_incremental.valid_generation(q["incremental"], tag, cal, q.get("incremental_checksum"))
+        and qlib_incremental.valid_generation(q["incremental"], tag, cal, checksum)
     )
 
 
