@@ -299,6 +299,57 @@ def formal_evaluation(run: JobRun | None, day: dt.date) -> bool:
     return started.date() == day and (started.hour, started.minute) == (17, 50)
 
 
+def accepted_timer_run(run: EodRun | None, acceptance: JobRun | None) -> bool:
+    """A formal pass must attest to the exact scheduled EOD attempt being displayed."""
+    if run is None or acceptance is None or acceptance.status != "succeeded":
+        return False
+    result = acceptance.result
+    if (
+        not isinstance(result, dict)
+        or not formal_evaluation(acceptance, run.decision_date)
+        or result.get("formal_evaluation") is not True
+        or result.get("evaluation_run_id") != acceptance.id
+        or result.get("verdict") != "PASS"
+        or result.get("ok") is not True
+        or result.get("date") != run.decision_date.isoformat()
+        or result.get("run_quality") not in ("natural", "retry_recovered")
+        or not isinstance(result.get("checks"), list)
+    ):
+        return False
+    # Historical jobs may have had their result replaced by a later re-evaluation.
+    try:
+        generated = dt.datetime.fromisoformat(result["generated_at"])
+        if not (
+            acceptance.finished_at
+            and run.finished_at
+            and run.finished_at <= generated <= acceptance.finished_at
+            and acceptance.started_at <= generated
+        ):
+            return False
+        if result["run_quality"] == "retry_recovered":
+            delivery = result["delivery"]
+            delivered = dt.datetime.fromisoformat(delivery["last_ok_at"])
+            if not (
+                delivery["recovery"] == "retry"
+                and delivery["execution_source"] in ("scheduled", "scheduled_retry")
+                and delivery["send_execution_source"] == "scheduled"
+                and type(delivery["message_id"]) is int
+                and delivery["message_id"] > 0
+                and delivered.astimezone(CST).date() == run.decision_date
+                and delivered <= acceptance.started_at
+            ):
+                return False
+    except (KeyError, ValueError, TypeError):
+        return False
+    evidence = [item for item in result["checks"] if isinstance(item, dict) and item.get("id") == "A1_run"]
+    return (
+        len(evidence) == 1
+        and evidence[0].get("status") == "PASS"
+        and isinstance(evidence[0].get("metrics"), dict)
+        and evidence[0]["metrics"].get("run_id") == run.run_id
+    )
+
+
 def evaluate(
     session: Session, day: dt.date, *, today: dt.date | None = None, evaluation_run_id: int | None = None
 ) -> dict[str, Any]:

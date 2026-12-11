@@ -205,14 +205,14 @@ def scheduled_run_ids(today: dt.date) -> Select[tuple[int]]:
     )
 
 
-def scheduled_run(session: Session, business_date: dt.date) -> EodRun | None:
+def scheduled_run(
+    session: Session, business_date: dt.date, *, started_through: dt.datetime | None = None
+) -> EodRun | None:
     """The last scheduled attempt is authoritative, even if a previous one succeeded."""
-    return session.scalar(
-        select(EodRun)
-        .where(EodRun.decision_date == business_date, scheduled_run_filter())
-        .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
-        .limit(1)
-    )
+    stmt = select(EodRun).where(EodRun.decision_date == business_date, scheduled_run_filter())
+    if started_through is not None:
+        stmt = stmt.where(EodRun.started_at <= started_through)
+    return session.scalar(stmt.order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc()).limit(1))
 
 
 def _ensure_batch(session: Session, run: EodRun, universe: str, source: str, now: dt.datetime) -> str:
@@ -297,6 +297,11 @@ def _append_state(
     return True
 
 
+def session_window_ref(horizon: int, first: dt.date, last: dt.date) -> str:
+    """Immutable calendar boundaries from a single observation of the qp calendar."""
+    return f"market.trading_day:qp:{horizon}:{first.isoformat()}:{last.isoformat()}"
+
+
 def _upcoming_open_days(session: Session, after: dt.date, count: int = max(HORIZONS)) -> list[dt.date]:
     return list(
         session.scalars(
@@ -316,3 +321,9 @@ def _attempt_run_statuses(session: Session, decision_uid: str) -> list[str]:
             .where(ChainAttempt.decision_uid == decision_uid)
         ).all()
     )
+
+
+def lock_scheduled_day(session: Session, day: dt.date, *, shared: bool = False) -> None:
+    """Serialize scheduled EOD writes and publication until their transaction ends."""
+    lock = func.pg_advisory_xact_lock_shared if shared else func.pg_advisory_xact_lock
+    session.execute(select(lock(20820, day.toordinal())))

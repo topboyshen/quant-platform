@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from qp.models.chain import ChainAttempt, ChainBatch, ChainDecision
 from qp.models.ops import JobRun
 from qp.models.signals import EodRun, RiskSnapshot
-from qp.signals.acceptance import formal_evaluation
+from qp.signals.acceptance import accepted_timer_run
 from qp.signals.chain_base import CST, natural_batch_key
 from qp.signals.chain_read import day_end, decision_rows, unverified_native_fill
 
@@ -116,7 +116,7 @@ def _outcome_status(row: Mapping[str, Any]) -> str:
         and exit_day
         and row["evaluation_as_of"]
         and row["trade_date"] < entry
-        and (exit_day - entry).days >= HORIZON - 1
+        and row.get("session_window_verified") is True
         and exit_day <= row["evaluation_as_of"]
         and all(row[key] is not None and math.isfinite(row[key]) for key in ("net_return", "excess_return"))
     ):
@@ -262,57 +262,6 @@ def _missing_macro(snapshot: RiskSnapshot | None, cutoff: dt.datetime) -> list[s
     return sorted(missing)
 
 
-def _accepted(run: EodRun | None, acceptance: JobRun | None) -> bool:
-    """The scheduled acceptance must attest to the exact attempt selected for G1."""
-    if run is None or acceptance is None or acceptance.status != "succeeded":
-        return False
-    result = acceptance.result
-    if (
-        not isinstance(result, dict)
-        or not formal_evaluation(acceptance, run.decision_date)
-        or result.get("formal_evaluation") is not True
-        or result.get("evaluation_run_id") != acceptance.id
-        or result.get("verdict") != "PASS"
-        or result.get("ok") is not True
-        or result.get("date") != run.decision_date.isoformat()
-        or result.get("run_quality") not in ("natural", "retry_recovered")
-        or not isinstance(result.get("checks"), list)
-    ):
-        return False
-    # Historical jobs may have had their result replaced by a later re-evaluation.
-    try:
-        generated = dt.datetime.fromisoformat(result["generated_at"])
-        if not (
-            acceptance.finished_at
-            and run.finished_at
-            and run.finished_at <= generated <= acceptance.finished_at
-            and acceptance.started_at <= generated
-        ):
-            return False
-        if result["run_quality"] == "retry_recovered":
-            delivery = result["delivery"]
-            delivered = dt.datetime.fromisoformat(delivery["last_ok_at"])
-            if not (
-                delivery["recovery"] == "retry"
-                and delivery["execution_source"] in ("scheduled", "scheduled_retry")
-                and delivery["send_execution_source"] == "scheduled"
-                and type(delivery["message_id"]) is int
-                and delivery["message_id"] > 0
-                and delivered.astimezone(CST).date() == run.decision_date
-                and delivered <= acceptance.started_at
-            ):
-                return False
-    except (KeyError, ValueError, TypeError):
-        return False
-    evidence = [item for item in result["checks"] if isinstance(item, dict) and item.get("id") == "A1_run"]
-    return (
-        len(evidence) == 1
-        and evidence[0].get("status") == "PASS"
-        and isinstance(evidence[0].get("metrics"), dict)
-        and evidence[0]["metrics"].get("run_id") == run.run_id
-    )
-
-
 def evaluate(session: Session, *, as_of: dt.date | None = None) -> dict[str, Any]:
     """Evaluate completed evidence through the requested Shanghai date."""
     today = as_of or dt.datetime.now(CST).date()
@@ -344,6 +293,7 @@ def evaluate(session: Session, *, as_of: dt.date | None = None) -> dict[str, Any
         .where(
             JobRun.job_name == "signals.acceptance",
             JobRun.trigger == "timer",
+            JobRun.status.in_(("succeeded", "failed", "blocked", "running")),
             JobRun.started_at < cutoff,
         )
         .order_by(JobRun.started_at.desc(), JobRun.id.desc())
@@ -351,7 +301,7 @@ def evaluate(session: Session, *, as_of: dt.date | None = None) -> dict[str, Any
     ).first()
     if acceptance and (acceptance.finished_at is None or acceptance.finished_at >= cutoff):
         acceptance = None
-    acceptance_ok = verified and _accepted(live_run, acceptance)
+    acceptance_ok = verified and accepted_timer_run(live_run, acceptance)
     checks.append(
         _check(
             "G2_acceptance",

@@ -75,8 +75,8 @@ def seed(engine, *, manual: bool = False) -> None:
                 signal_count=1,
                 allowed_signal_count=0,
                 blocked_signal_count=1,
-                started_at=NOW,
-                finished_at=NOW,
+                started_at=NOW.replace(hour=15, minute=30),
+                finished_at=NOW.replace(hour=15, minute=31),
             )
         )
         _add_job(
@@ -98,7 +98,7 @@ def seed(engine, *, manual: bool = False) -> None:
                 ]
             },
         )
-        _add_job(
+        acceptance = _add_job(
             session,
             "signals.acceptance",
             {
@@ -108,6 +108,16 @@ def seed(engine, *, manual: bool = False) -> None:
                 "natural_pass": not manual,
             },
         )
+        slot = NOW.replace(hour=17, minute=50)
+        acceptance.started_at = acceptance.finished_at = slot
+        acceptance.result = {
+            **acceptance.result,
+            "ok": True,
+            "formal_evaluation": True,
+            "evaluation_run_id": acceptance.id,
+            "generated_at": slot.isoformat(),
+            "checks": [{"id": "A1_run", "status": "PASS", "metrics": {"run_id": 9001}}],
+        }
         _add_job(session, "research.compare", {"overall": "PASS"})
         for horizon, version in ((20, "qp-etf-lgbm20-v1-test"), (5, "qp-etf-lgbm5-v1-test")):
             run = EtfScoreRun(
@@ -536,6 +546,7 @@ def test_overview_keeps_posthoc_result_out_of_natural_count(engine):
         seed(engine)
         with Session(engine) as session:
             run = session.scalars(select(JobRun).where(JobRun.job_name == "signals.acceptance")).one()
+            formal_result = dict(run.result)
             run.trigger = "manual"
             row = _recent_quality(session, DAY, NOW)[-1]
             assert row["acceptance"] == "PASS" and row["run_quality"] == "reassessed" and not row["natural_pass"]
@@ -553,7 +564,7 @@ def test_overview_keeps_posthoc_result_out_of_natural_count(engine):
             review.started_at = NOW + dt.timedelta(minutes=1)
             sample = _recent_quality(session, DAY, NOW)[-1]
             assert sample["acceptance"] == "FAIL" and sample["run_quality"] == "failed" and not sample["natural_pass"]
-            run.result = {"date": DAY.isoformat(), "verdict": "PASS", "run_quality": "natural", "natural_pass": True}
+            run.result = formal_result
             assert _recent_quality(session, DAY, NOW)[-1]["natural_pass"] is True
     finally:
         cleanup(engine)

@@ -41,6 +41,7 @@ from qp.signals.chain_base import (
     enabled,
     input_evidence_digest,
     natural_batch_key,
+    session_window_ref,
 )
 
 
@@ -414,9 +415,10 @@ def append_outcome_revision(
 ) -> bool:
     """Append for the canonical attempt only, keeping the original pending row immutable."""
     now = now or dt.datetime.now(dt.UTC)
-    origin = session.scalar(
-        select(ChainDecision.origin).where(ChainDecision.decision_uid == decision_uid).with_for_update()
-    )
+    decision = session.scalar(select(ChainDecision).where(ChainDecision.decision_uid == decision_uid).with_for_update())
+    if decision is None:
+        return False
+    origin = decision.origin
     canonical = session.scalar(
         text("SELECT attempt_id FROM signals.chain_decision_canonical_attempt WHERE decision_uid = :uid"),
         {"uid": decision_uid},
@@ -435,6 +437,13 @@ def append_outcome_revision(
     if latest == 0 and (origin != "migrated_v1" or source_attempt_id is None):
         return False
     filled = row.get("fill_status") == "filled"
+    # Freeze independent calendar evidence even if EOD had no forward dates.
+    # Never derive these boundaries from the submitted fill itself.
+    source_ref = None
+    if origin == "native" and filled and horizon in HORIZONS:
+        calendar = _upcoming_open_days(session, decision.trade_date, horizon)
+        if len(calendar) == horizon:
+            source_ref = session_window_ref(horizon, calendar[0], calendar[-1])
     session.add(
         ChainOutcome(
             outcome_uid=_uid("oc_", {"decision_uid": decision_uid, "horizon": horizon, "revision": latest + 1}),
@@ -460,6 +469,7 @@ def append_outcome_revision(
             if latest == 0
             else ("late_result" if expected and as_of > expected else "correction"),
             source_kind="native",
+            source_ref=source_ref,
             created_at=now,
         )
     )

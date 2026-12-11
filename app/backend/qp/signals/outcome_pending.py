@@ -14,6 +14,7 @@ from qp.market.kline import DailyBar, KlineFetcher, KlineResult
 from qp.models.market import TradingDay
 from qp.models.signals import DecisionOutcome, TargetDecision
 from qp.signals import chain
+from qp.signals.chain_base import session_window_ref
 from qp.signals.eod import now_cst
 from qp.signals.outcome_core import (
     DEFAULT_HISTORY_DAYS,
@@ -44,7 +45,9 @@ def _persist(session: Session, rows: Sequence[dict[str, Any]]) -> dict[int, str]
             "excess_return": row["excess_return"],
             "fill_status": row["fill_status"],
             "fill_reason": row["fill_reason"],
-            "details": row["details"],
+            # Unchained outcomes have no created_at column. Preserve actual collection
+            # time separately from the caller-provided historical evaluation date.
+            "details": {**row["details"], "collected_at": dt.datetime.now(dt.UTC).isoformat()},
         }
         stmt = (
             pg_insert(DecisionOutcome)
@@ -396,8 +399,12 @@ def evaluate_pending(
                     summary["waiting_data"] += 1
                 continue
             role = role_for_decision(decision.decision_state, decision.risk_action)
+            window = [day for day in sessions_for_eval if day > decision.decision_date]
             for row in outcomes:
                 row["details"] = stamp(row.get("details"), role)
+                horizon = int(row["horizon_sessions"])
+                if row["fill_status"] == "filled" and len(window) >= horizon:
+                    row["details"]["calendar_ref"] = session_window_ref(horizon, window[0], window[horizon - 1])
             inserted = _persist(session, outcomes)
             summary["inserted"] += len(inserted)
             summary["unfilled"] += sum(1 for status in inserted.values() if status == "unfilled")
@@ -406,7 +413,6 @@ def evaluate_pending(
                 if binding is None:
                     summary["chain_unavailable"] += len(inserted)
                     continue
-                window = [day for day in sessions_for_eval if day > decision.decision_date]
                 for row in outcomes:
                     horizon = int(row["horizon_sessions"])
                     if horizon not in inserted:
