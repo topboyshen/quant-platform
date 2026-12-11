@@ -24,7 +24,7 @@ async function openPanel(changes: Record<string, string | null>, outcomes: objec
     if (path.startsWith('/signals/chain/decisions?')) return { total: 1, rows: [row] }
     if (path === '/signals/chain/decision/uid') return {
       decision: { decision_uid: row.decision_uid, code: row.code }, attempts: [], outcomes,
-      states: [], eligibility: [], evidence: [], legacy_evidence: { available: false },
+      states: [], eligibility: [], evidence: [], legacy_evidence: { available: true, verified: true, signals: [] },
     }
     return null
   })
@@ -69,10 +69,27 @@ describe('decision result evidence', () => {
     expect(view.drawer).not.toContain('缺证')
   })
 
+  it('主周期已过期时不能用待成熟占位记录掩盖未采结果', async () => {
+    const view = await openPanel({ result_state: 'pending_maturity' })
+    expect(view.result).toContain('缺证')
+    expect(view.drawer).toContain('缺证')
+  })
+
+  it('已准入却连待成熟记录都没有时提示缺证', async () => {
+    const view = await openPanel({ expected_maturity_date: null })
+    expect(view.result).toContain('缺证')
+    expect(view.drawer).toContain('缺证')
+  })
+
   it('保留历史修订时也要提示当前尝试的到期结果缺失', async () => {
     const view = await openPanel({}, [{ revision: 1, horizon_sessions: 20, result_state: 'matured' }])
     expect(view.drawer).toContain('matured')
     expect(view.drawer).toContain('缺证')
+  })
+
+  it('没有旧信号载荷时仍能展开详情并显示空状态', async () => {
+    const view = await openPanel({ signal_state: 'not_triggered', verdict: 'excluded' })
+    expect(view.drawer).toContain('无 legacy 信号明细')
   })
 
   it('到期且有资格的放行样本仍应报告缺证', async () => {
