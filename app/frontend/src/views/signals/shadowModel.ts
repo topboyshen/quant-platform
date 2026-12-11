@@ -7,6 +7,7 @@ export interface ShadowCell {
   net_return: number | null
   excess_return: number | null
   fill_status: string
+  explanation?: { reason_class?: string | null } | null
   return_role?: string | null
   executable_net_return?: number | null
 }
@@ -46,6 +47,11 @@ export function returnRoleLabel(role: string | null | undefined): string {
 export function horizonCell(sample: { outcomes: Record<string, ShadowCell> }, horizon: number): string {
   const value = sample.outcomes[String(horizon)]
   if (!value) return '待到期'
+  if (value.fill_status === 'uncertain') {
+    if (value.explanation?.reason_class === 'price_basis_conflict') return '价格口径冲突'
+    if (value.explanation?.reason_class === 'queue_uncertain') return '排队不确定'
+    return '成交待确认'
+  }
   if (value.fill_status !== 'filled') return '未成交'
   const text = pct(value.net_return)
   if (!value.return_role || value.return_role === 'unknown') return `无依据 ${text}`

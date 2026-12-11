@@ -23,6 +23,7 @@ from qp.models.market import TradingDay
 from qp.models.signals import EodRun, ShadowOutcome, ShadowSignal, TargetDecision
 from qp.signals.chain_base import scheduled_run_ids
 from qp.signals.eod import now_cst
+from qp.signals.outcome_pending import frame_with_basis_for
 from qp.signals.outcomes import (
     DEFAULT_HISTORY_DAYS,
     DETAIL_LIMIT,
@@ -31,7 +32,6 @@ from qp.signals.outcomes import (
     OutcomeSettings,
     calendar_coverage,
     evaluate_decision,
-    frame_for,
     normalise_bars,
     rejection_map,
 )
@@ -232,6 +232,8 @@ def collect(
         "not_mature": 0,
         "waiting_data": 0,
         "unfilled": 0,
+        "uncertain": 0,
+        "failures": [],
         "failed": 0,
         "benchmark_ok": False,
         "as_of": as_of.isoformat(),
@@ -284,7 +286,17 @@ def collect(
         summary["failed"] = len(pending)
         return summary
     summary["benchmark_ok"] = True
-    frames: dict[str, tuple[list[Any], dict[dt.date, str]]] = {}
+    frames: dict[str, tuple[list[Any], dict[dt.date, str], str | None]] = {}
+    # Each shadow is bound to a single decision, including after a same-day retry.
+    basis_by_id = dict(
+        session.execute(
+            select(TargetDecision.id, TargetDecision.reference_price_basis).where(
+                TargetDecision.id.in_([row.source_decision_id for row in pending])
+            )
+        )
+        .tuples()
+        .all()
+    )
     completed: dict[int, set[int]] = {}
     for shadow_id, horizon in session.execute(
         select(ShadowOutcome.shadow_id, ShadowOutcome.horizon_sessions).where(
@@ -294,12 +306,15 @@ def collect(
         completed.setdefault(int(shadow_id), set()).add(int(horizon))
     for row in pending:
         summary["checked"] += 1
+        stage = "fetch"
         try:
             if row.code not in frames:
-                frames[row.code] = frame_for(fetcher, row.code, as_of=as_of, invalid=invalid_bars)
-            code_bars, code_rejections = frames[row.code]
+                frames[row.code] = frame_with_basis_for(fetcher, row.code, as_of=as_of, invalid=invalid_bars)
+            code_bars, code_rejections, code_price_basis = frames[row.code]
+            stage = "evaluate"
             payload = {
                 "decision_id": row.id,
+                "price_basis": basis_by_id[row.source_decision_id],
                 "decision_date": row.decision_date,
                 "reference_close": float(row.reference_close) if row.reference_close is not None else None,
                 "completed_horizons": completed.get(row.id, set()),
@@ -308,6 +323,7 @@ def collect(
             outcomes = evaluate_decision(
                 payload,
                 code_bars=code_bars,
+                code_price_basis=code_price_basis,
                 benchmark_bars=benchmark,
                 as_of=as_of,
                 settings=settings,
@@ -326,15 +342,17 @@ def collect(
                 continue
             for item in outcomes:
                 item["details"] = stamp(item.get("details"), COUNTERFACTUAL_UNGATED)
-            # A row the table cannot store (for example an ``uncertain`` price
-            # basis conflict under the current check constraint) is a failed
-            # sample, not a reason to abort the remaining samples.
+            # A failed write must roll back every horizon of this sample only.
+            stage = "persist"
             with session.begin_nested():
                 inserted = _persist(session, outcomes)
             summary["inserted"] += len(inserted)
             summary["unfilled"] += sum(1 for status in inserted.values() if status == "unfilled")
-        except Exception:
+            summary["uncertain"] += sum(1 for status in inserted.values() if status == "uncertain")
+        except Exception as exc:
             summary["failed"] += 1
+            if len(summary["failures"]) < DETAIL_LIMIT:
+                summary["failures"].append({"shadow_id": row.id, "stage": stage, "error": type(exc).__name__})
     summary["invalid_bars"] = invalid_bars[:DETAIL_LIMIT]
     summary["invalid_bar_count"] = len(invalid_bars)
     summary["data_gaps"] = all_gaps[:DETAIL_LIMIT]

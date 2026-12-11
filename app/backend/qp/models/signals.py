@@ -10,6 +10,7 @@ from typing import Any
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -194,6 +195,13 @@ class ShadowOutcome(Base):
     __tablename__ = "shadow_outcome"
     __table_args__ = (
         UniqueConstraint("shadow_id", "horizon_sessions", name="uq_shadow_outcome_shadow_id_horizon_sessions"),
+        CheckConstraint(
+            "fill_status IN ('filled','unfilled')"
+            " OR (fill_status = 'uncertain' AND NULLIF(btrim(fill_reason), '') IS NOT NULL"
+            " AND gross_return IS NULL AND net_return IS NULL"
+            " AND benchmark_return IS NULL AND excess_return IS NULL)",
+            name="fill_status",
+        ),
         S,
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
