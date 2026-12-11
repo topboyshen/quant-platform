@@ -452,7 +452,9 @@ def cmd_signals_shadow_outcomes(a) -> int:
 
     as_of = dt.date.fromisoformat(a.as_of) if a.as_of else None
     with session_scope() as s:
-        out = shadow.collect(s, as_of=as_of)
+        out = shadow.collect(s, as_of=shadow.closed_through(shadow.now_cst(), as_of))
+        if as_of and out["as_of"] != as_of.isoformat():
+            out["requested_as_of"] = as_of.isoformat()
         s.commit()
     print(json.dumps(out, ensure_ascii=False, default=str))
     return 0 if shadow.collection_ok(out) else 1
@@ -639,7 +641,7 @@ def main(argv: list[str] | None = None) -> int:
     sr.add_argument("--date", default=None)
     sr.set_defaults(fn=cmd_signals_shadow_record)
     so = sg.add_parser("shadow-outcomes")
-    so.add_argument("--as-of", default=None)
+    so.add_argument("--as-of", default=None, help="End date, capped at the latest Shanghai close")
     so.set_defaults(fn=cmd_signals_shadow_outcomes)
     ou = sg.add_parser("outcomes")
     ou.add_argument("--as-of", default=None)

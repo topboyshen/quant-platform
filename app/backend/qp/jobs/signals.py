@@ -398,7 +398,7 @@ def shadow_outcomes_job(ctx: JobContext) -> dict:
     from qp.signals import shadow
 
     with Session(ctx.engine) as session:
-        out = shadow.collect(session, as_of=now_cst().date())
+        out = shadow.collect(session, as_of=shadow.closed_through(now_cst()))
         session.commit()
     out["benchmark_warnings"] = [
         f"{attempt.get('source')}:{attempt.get('error')}"

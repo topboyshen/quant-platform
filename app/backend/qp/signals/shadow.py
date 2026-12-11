@@ -270,6 +270,12 @@ def collection_ok(result: dict[str, Any]) -> bool:
     return not (result.get("data_gap_count") or result.get("waiting_data"))
 
 
+def closed_through(now: dt.datetime, requested: dt.date | None = None) -> dt.date:
+    """Cap live inputs at the last Shanghai close. The calendar resolves non-trading days."""
+    last = now.date() if now.time() >= dt.time(15) else now.date() - dt.timedelta(days=1)
+    return min(requested, last) if requested else last
+
+
 def collect(
     session: Session,
     *,
@@ -278,7 +284,7 @@ def collect(
     fetcher: Any | None = None,
     settings: OutcomeSettings | None = None,
 ) -> dict[str, Any]:
-    day = as_of or now_cst().date()
+    day = as_of or closed_through(now_cst())
     result = _collect(session, as_of=day, limit=limit, fetcher=fetcher, settings=settings)
     result["coverage"] = outcome_coverage(session, as_of=day)
     result["ok"] = collection_ok(result)
