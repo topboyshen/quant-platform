@@ -23,7 +23,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from qp.signals.chain import HORIZONS, SAMPLE_THRESHOLD
-from qp.signals.chain_read import decision_rows, unverified_native_fill
+from qp.signals.chain_read import decision_rows, display_risk_action, unverified_native_fill
 from qp.signals.return_roles import (
     COUNTERFACTUAL_UNGATED,
     EXECUTABLE,
@@ -240,6 +240,8 @@ def _significance(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _bucket(row: dict[str, Any], dimension: str) -> str:
+    if dimension == "risk_state":
+        return display_risk_action(row) or "unknown"
     if dimension == "eligibility":
         return str(row.get("reason_code") or row.get("verdict") or "unknown")
     if dimension == "signal_type":
