@@ -1,0 +1,38 @@
+{
+  "sourceSchema": "daily-candidate-outbox-record.v1",
+  "sourceSubmissionHash": "b3544e4306f4fc4618904509fabe3cf32cfd7b9fb8c0c953190da63abc0b1bb9",
+  "sourceRecordHash": "9e01740eb747310403ba53060c2e55cd03a48cf0800ba7988710175c711487bc",
+  "submittedAt": "2026-08-14T23:15:34.300798Z",
+  "producerSystem": "DailyCandidateProducer",
+  "manifest": {
+    "manifestId": "b99f1060-6e8c-5317-9a91-cbfc2c99fa17",
+    "producerRunId": "80b0e47e-3f46-55b6-bff8-1f6f96e7c621",
+    "targetSession": "2026-08-17",
+    "policyVersion": "rank-policy.v1",
+    "dataCutoff": "2026-08-14T07:00:00Z",
+    "createdAt": "2026-08-14T23:15:27Z",
+    "expiresAt": "2026-08-17T07:00:00Z",
+    "revision": 1,
+    "nightDecision": "ABSTAINED",
+    "publicationStatus": "PROVISIONAL",
+    "abstentionCodes": [
+      "DATA_NOT_READY"
+    ],
+    "candidateRefs": [],
+    "executionCap": 0,
+    "universeSnapshotHash": "0904a207d13624f8c8cd645ba06e0448e2d7d5d41a2691656d705d7f5dca9350",
+    "contextSnapshotHash": "b7f60f3a39c1c0850ab9425c2eaa2adf7156b18ec679fa2c4234d91436d89680"
+  },
+  "manifestReceipt": {
+    "manifestId": "b99f1060-6e8c-5317-9a91-cbfc2c99fa17",
+    "receiptId": "5601a6d5-295f-4414-bd9b-728a9554b1e7",
+    "status": "COMPLETE",
+    "missingPackageIds": [],
+    "idempotentReplay": false
+  },
+  "ledgerReceipt": {
+    "run_id": "80b0e47e-3f46-55b6-bff8-1f6f96e7c621",
+    "candidate_count": 0,
+    "idempotent_replay": false
+  }
+}

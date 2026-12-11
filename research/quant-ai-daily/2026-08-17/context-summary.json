@@ -1,0 +1,105 @@
+{
+  "sourceSchema": "daily-context-snapshot.v1",
+  "sourceContextSchema": "quant.market-context.v1",
+  "sourceContextHash": "b7f60f3a39c1c0850ab9425c2eaa2adf7156b18ec679fa2c4234d91436d89680",
+  "capturedAt": "2026-08-14T23:15:24Z",
+  "generatedAt": "2026-08-14T23:15:24.488569Z",
+  "status": "ok",
+  "market": {
+    "as_of": "2026-08-14",
+    "expected_as_of": "2026-08-14",
+    "available": true,
+    "is_stale": false,
+    "age_days": 1,
+    "margin_balance": 26673.45,
+    "breadth": {
+      "limit_up": 63,
+      "limit_down": 9
+    },
+    "factors": [
+      {
+        "factor": "total_amount",
+        "label": "全市场成交额",
+        "value": 21428.43,
+        "unit": "亿元",
+        "value_date": "2026-08-14",
+        "percentile": 30.8,
+        "sample_size": 250,
+        "history_ready": true,
+        "collect_available": true,
+        "is_stale": false,
+        "level": "正常"
+      },
+      {
+        "factor": "margin_growth_pct",
+        "label": "两融余额增速",
+        "value": 0.097,
+        "unit": "%",
+        "value_date": "2026-08-14",
+        "percentile": 61.4,
+        "sample_size": 44,
+        "history_ready": true,
+        "collect_available": true,
+        "is_stale": false,
+        "level": "正常"
+      },
+      {
+        "factor": "limit_ratio",
+        "label": "涨跌停家数比",
+        "value": 6.3,
+        "unit": "",
+        "value_date": "2026-08-14",
+        "percentile": 56.6,
+        "sample_size": 53,
+        "history_ready": true,
+        "collect_available": true,
+        "is_stale": false,
+        "level": "正常"
+      }
+    ],
+    "strategy": {
+      "decision_time": "15:30 Asia/Shanghai",
+      "ma_periods": [
+        20,
+        60
+      ],
+      "role": "core_trend_swing_eod",
+      "volume_breakout_ratio": 1.5
+    }
+  },
+  "risk": {
+    "observed_at": "2026-08-14T23:12:16.417751Z",
+    "level": "growth_blocked",
+    "vix": 14.25,
+    "us_10y": 4.696,
+    "crude_oil": 82.4,
+    "data_complete": true,
+    "available": true,
+    "is_stale": false,
+    "is_future": false,
+    "age_seconds": 188
+  },
+  "signalSummary": {
+    "data_date": "2026-08-14",
+    "decision_date": "2026-08-14",
+    "decision": {
+      "outcome": "no_signal",
+      "signal_count": 0,
+      "blocked_signal_count": 0,
+      "allowed_signal_count": 0
+    },
+    "effectiveness": {
+      "state": "sample_insufficient",
+      "sample_size": 0,
+      "minimum_samples": 30,
+      "horizon_samples": {
+        "1": 7,
+        "3": 7,
+        "5": 7,
+        "10": 1,
+        "20": 0
+      },
+      "metrics_available": false
+    }
+  }
+}

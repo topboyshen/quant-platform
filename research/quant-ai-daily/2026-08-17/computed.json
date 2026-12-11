@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "daily-candidate-compute.v1",
+  "producerRunId": "80b0e47e-3f46-55b6-bff8-1f6f96e7c621",
+  "policyVersion": "rank-policy.v1",
+  "dataCutoff": "2026-08-14T07:00:00Z",
+  "dataCutoffSession": "2026-08-14",
+  "computedAt": "2026-08-14T23:15:27Z",
+  "targetSession": "2026-08-17",
+  "universeSnapshotHash": "0904a207d13624f8c8cd645ba06e0448e2d7d5d41a2691656d705d7f5dca9350",
+  "contextSnapshotHash": "b7f60f3a39c1c0850ab9425c2eaa2adf7156b18ec679fa2c4234d91436d89680",
+  "qlibEvidenceHash": "7429cd5c3849cb67bf9b116b77d429199746df6d1917121fa3346cf47b98d75b",
+  "kronosEvidenceHash": "7429cd5c3849cb67bf9b116b77d429199746df6d1917121fa3346cf47b98d75b",
+  "calibrationStatus": "INSUFFICIENT_PROSPECTIVE_SAMPLES",
+  "gateReasons": [
+    "DATA_NOT_READY"
+  ],
+  "executionCap": 0,
+  "candidates": [],
+  "computeHash": "6d67a49b8b962249f3f48230a947657cec551e5694b00e3cb0d49cc7fa91b01c"
+}

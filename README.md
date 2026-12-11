@@ -7,6 +7,7 @@ Monorepo merging the nnG8 trading-radar / QuantDinger / research stacks (phase 2
 - Legacy retirement plan: [`app/deploy/DECOMMISSION-ROADMAP.md`](app/deploy/DECOMMISSION-ROADMAP.md)
 - Known limitations: [`app/deploy/KNOWN-LIMITATIONS.md`](app/deploy/KNOWN-LIMITATIONS.md)
 - Archive policy: [`archive/README.md`](archive/README.md)
+- [Daily candidate research snapshot](research/quant-ai-daily/README.md) for the 2026-08-17 session (read-only)
 
 Runtime paths on nnG8 are **unchanged** by this repo; services still run from
 their original locations. The `app/` kernel is the only new runtime; legacy

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "controlled-universe.v1",
+  "corePool": [
+    {
+      "name": "露笑科技",
+      "symbol": "002617.SZ"
+    },
+    {
+      "name": "东方电气",
+      "symbol": "600875.SH"
+    },
+    {
+      "name": "同花顺",
+      "symbol": "300033.SZ"
+    }
+  ]
+}
