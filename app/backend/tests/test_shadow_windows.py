@@ -63,8 +63,9 @@ def test_calendar_gap_between_disjoint_holding_windows_does_not_fail_collection(
 
 
 def test_calendar_gap_in_older_window_does_not_change_other_rows_across_pages(db, monkeypatch):
+    feed = FakeFetcher()
     old = record(db)
-    new = record(db, SESSIONS[4])
+    new = record(db, SESSIONS[4], reference=feed.bars[CODE][5].close)
     db.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date == SESSIONS[2]))
     _close(monkeypatch, SESSIONS[7])
 
@@ -76,15 +77,23 @@ def test_calendar_gap_in_older_window_does_not_change_other_rows_across_pages(db
     assert page(1, 1) == {old: None}
     assert page(2) == {new: [1, 3], old: None}
 
+    # Overall coverage stays unknown, but the two independently proven exits are still collectible.
+    result = shadow.collect(db, as_of=SESSIONS[7], fetcher=feed)
+    assert not result["ok"] and result["coverage"]["missing"] is None
+    assert result["inserted"] == 2 and page(2) == {new: [], old: None}
+    assert set(db.execute(select(ShadowOutcome.shadow_id, ShadowOutcome.horizon_sessions))) == {(new, 1), (new, 3)}
 
-def test_expired_history_does_not_consume_the_entire_scheduled_budget(db, monkeypatch):
-    # Thirteen old batches fill both 500-sample runs. Their bars have rolled off the feed.
-    days = business_days(DAY, 521)
+
+@pytest.mark.parametrize("old_count", [500, 5001])
+def test_expired_history_does_not_consume_the_entire_scheduled_budget(db, monkeypatch, old_count):
+    # Fill the run budget and also exercise the former 5,000-candidate scan boundary.
+    batches = (old_count + 39) // 40
+    days = business_days(DAY, batches + 450)
     _close(monkeypatch, days[-1])
-    for day in days[21:]:
+    for day in days[len(SESSIONS) + 1 :]:
         db.add(TradingDay(origin="qp", date=day, is_open=True, source="test"))
-    for i, day in enumerate(days[:13]):
-        count = 40 if i < 12 else 20
+    for i, day in enumerate(days[:batches]):
+        count = min(40, old_count - i * 40)
         started = dt.datetime.combine(day, dt.time(15, 30), eod.CST)
         run = EodRun(
             decision_date=day,
@@ -114,7 +123,7 @@ def test_expired_history_does_not_consume_the_entire_scheduled_budget(db, monkey
             for index in range(count)
         )
     db.flush()
-    assert shadow.record(db)["inserted"] == 500
+    assert shadow.record(db)["inserted"] == old_count
     recent = record(db, days[-2])
     quotes = [bar(day, open_=9.8, close=9.8) for day in days[-420:]]
     feed = KlineFetcher(sources=[("synthetic", lambda code, days: quotes)], wait_seconds=0)
@@ -124,6 +133,24 @@ def test_expired_history_does_not_consume_the_entire_scheduled_budget(db, monkey
         assert 0 < result["checked"] <= 500
         assert not result["ok"]  # Old evidence must remain visible as missing.
     assert (first["inserted"], retry["inserted"]) == (1, 0)
-    assert retry["coverage"]["missing"] == 2500
+    assert retry["coverage"]["missing"] == old_count * len(shadow.HORIZONS)
     row = db.scalars(select(ShadowOutcome)).one()
     assert (row.shadow_id, row.horizon_sessions, row.fill_status) == (recent, 1, "filled")
+
+
+def test_unresolved_backlog_rotates_across_trading_sessions(db):
+    old = {record(db, day) for day in (DAY, *SESSIONS[:2])}
+    more = business_days(SESSIONS[-1] + dt.timedelta(days=1), 6)
+    for day in more:
+        db.add(TradingDay(origin="qp", date=day, is_open=True, source="test"))
+    db.flush()
+
+    # Simulate three persistent failures after every holding period has matured.
+    # An unchanged oldest-first queue would retry one ID forever.
+    seen = set()
+    for day in more[-3:]:
+        dates = shadow._incomplete_sample_dates(db, as_of=day)
+        calendar = shadow._sample_calendar(db, dates, day)
+        (row,) = shadow._pending(db, as_of=day, limit=1, calendar=calendar)
+        seen.add(row.id)
+    assert seen == old

@@ -10,7 +10,7 @@ from test_m10_chain import _decisions, _row
 import qp.api.main  # noqa: F401
 from qp.api.chain import chain_attribution, chain_decision, chain_decisions
 from qp.api.signals import etf_pool
-from qp.models.chain import ChainState
+from qp.models.chain import ChainDecision, ChainState
 from qp.models.signals import DecisionOutcome, EodRun, TargetDecision
 from qp.signals import chain, chain_import, chain_writer, go_live_gate
 
@@ -174,6 +174,7 @@ def test_republished_uid_does_not_switch_the_selected_attempt_or_legacy_evidence
     assert first_snapshot["snapshot_id"] != second_snapshot["snapshot_id"]
     assert chain_decision(uid, db=db)["legacy_evidence"]["run_id"] == second.run_id
     assert row["snapshot_id"] == first_snapshot["snapshot_id"]
+    assert _listing(db, snapshot_id=row["snapshot_id"])["rows"] == [row]
     detail = chain_decision(uid, snapshot_id=row["snapshot_id"], db=db)
     assert detail["selected"] == row
     assert detail["legacy_evidence"]["run_id"] == first.run_id
@@ -181,3 +182,30 @@ def test_republished_uid_does_not_switch_the_selected_attempt_or_legacy_evidence
     with pytest.raises(HTTPException) as exc:
         chain_decision(uid, snapshot_id="snp_" + "0" * 32, db=db)
     assert exc.value.status_code == 404
+
+
+def test_explicit_snapshot_cannot_select_a_mirror_or_a_different_business_day(db):
+    _batch(db)
+    snapshot_id = chain.build_snapshot(db, business_date=DAY, now=_at(DAY, 17))["snapshot_id"]
+    chain_import.import_history(db, apply=True, since=DAY, now=_at(DAY, 18))
+    db.flush()
+    mirror = db.scalars(select(ChainDecision).where(ChainDecision.origin == "migrated_v1")).one()
+    with pytest.raises(HTTPException) as exc:
+        chain_decision(mirror.decision_uid, snapshot_id=snapshot_id, db=db)
+    assert exc.value.status_code == 404
+    with pytest.raises(HTTPException) as exc:
+        chain_decisions(date=ENTRY, snapshot_id=snapshot_id, limit=1, offset=0, db=db)
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.parametrize("publish", [False, True])
+def test_detail_preserves_unverified_audit_revision_without_accepting_it(db, publish):
+    run = _batch(db)
+    if publish:
+        assert chain.build_snapshot(db, business_date=DAY, now=_at(DAY, 17))["ok"]
+    _revise(db, run, unbound=True)
+    (row,) = _listing(db)["rows"]
+    detail = chain_decision(row["decision_uid"], snapshot_id=row["snapshot_id"], db=db)
+    assert detail["outcomes"][-1]["result_state"] == "matured"
+    assert detail["selected"] == row
+    assert row["execution_state"] == "unverified" and row["result_state"] is None

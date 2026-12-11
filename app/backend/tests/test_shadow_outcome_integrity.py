@@ -193,7 +193,7 @@ def test_shadow_listing_distinguishes_missing_not_due_and_unknown_calendar(db, m
     assert listing()["missing_horizons"] is None
 
 
-@pytest.mark.parametrize("reason", ["\t\n", " \r\n\t "])
+@pytest.mark.parametrize("reason", ["\t\n", " \r\n\t ", "\u00a0", "\u2007\u202f", "\x1c\x1d\x1e\x1f\x85"])
 def test_uncertain_reason_requires_non_whitespace_in_postgres(db, reason):
     sid = record(db)
     with pytest.raises(IntegrityError, match="ck_shadow_outcome_fill_status"), db.begin_nested():
@@ -204,6 +204,7 @@ def test_uncertain_reason_requires_non_whitespace_in_postgres(db, reason):
 def test_missing_shadow_record_counts_due_horizons_until_upstream_recovery(db):
     # Simulate a missed record job: the effective scheduled decision exists but its copy does not.
     sid = record(db)
+    decision_id = db.get(ShadowSignal, sid).source_decision_id
     db.execute(delete(ShadowSignal).where(ShadowSignal.id == sid))
     feed = FakeFetcher()
     same_day = shadow.collect(db, as_of=DAY, fetcher=feed)
@@ -213,10 +214,12 @@ def test_missing_shadow_record_counts_due_horizons_until_upstream_recovery(db):
     coverage = missed["coverage"]
     assert (coverage["expected"], coverage["recorded"], coverage["missing"]) == (3, 0, 3)
     assert coverage["oldest_missing_date"] == SESSIONS[0].isoformat()
+    assert coverage["unrecorded_samples"] == 1 and coverage["unrecorded_decision_ids"] == [decision_id]
     assert db.scalar(select(ShadowSignal.id)) is None
     assert shadow.record(db, decision_date=DAY)["inserted"] == 1
     recovered = shadow.collect(db, as_of=SESSIONS[4], fetcher=feed)
     assert recovered["ok"] and recovered["inserted"] == 3 and recovered["coverage"]["missing"] == 0
+    assert recovered["coverage"]["unrecorded_samples"] == 0 and not recovered["coverage"]["unrecorded_decision_ids"]
 
 
 @pytest.mark.parametrize("requested", [SESSIONS[0], SESSIONS[1]], ids=["today", "future"])
@@ -237,3 +240,21 @@ def test_explicit_collector_date_cannot_persist_intraday_quote(db, monkeypatch, 
     closed = shadow.collect(db, as_of=requested)
     assert closed["as_of"] == SESSIONS[0].isoformat() and closed["inserted"] == 1
     assert float(db.scalars(select(ShadowOutcome.exit_price)).one()) == 10.24
+
+
+def test_upstream_coverage_distinguishes_absent_copies_and_excludes_inactive_runs(db):
+    # Two missing copies, a manual run, a superseded run and a valid pre-marker copy.
+    rows = [db.get(ShadowSignal, record(db, day)) for day in (DAY, *SESSIONS[:4])]
+    unrecorded = sorted(row.source_decision_id for row in rows[:2])
+    db.get(EodRun, rows[2].source_run_id).details = {"batch_source": "manual"}
+    db.add(EodRun(decision_date=rows[3].decision_date, attempt_no=2, status="failed"))
+    legacy = rows[4]
+    legacy.source_run_id = None
+    db.execute(delete(ShadowSignal).where(ShadowSignal.id.in_([row.id for row in rows[:4]])))
+    missing = {}
+    coverage = shadow.outcome_coverage(db, as_of=SESSIONS[4], missing_by_id=missing)
+    assert coverage["unrecorded_samples"] == 2 and coverage["unrecorded_decision_ids"] == unrecorded
+    assert coverage["missing"] == coverage["expected"] == 3 + 2 + 1
+    assert missing == {legacy.id: [1]}
+    page = shadow.outcome_coverage(db, as_of=SESSIONS[4], sample_ids=[legacy.id])
+    assert page["expected"] == 1 and page["unrecorded_samples"] == 0

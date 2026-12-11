@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from dataclasses import replace
 
 import pytest
 from sqlalchemy import delete, func, select
@@ -151,6 +152,114 @@ def test_confirmed_interior_suspension_is_still_unfilled(engine, sample, monkeyp
     with Session(engine) as session:
         row = session.scalars(select(ShadowOutcome).where(ShadowOutcome.horizon_sessions == 3)).one()
         assert row.fill_status == "unfilled" and row.fill_reason == "exit_bar_missing_or_suspended"
+
+
+@pytest.mark.parametrize("omitted", [3, 5])
+def test_stale_or_partial_benchmark_uses_complete_backup(engine, sample, monkeypatch, omitted):
+    feed, _ = sample
+
+    def primary(code, days):
+        return [row for row in feed.bars[code][:6] if code != BENCHMARK or row.date != SESSIONS[omitted - 1]]
+
+    def backup(code, days):
+        assert code == BENCHMARK
+        return feed.bars[code][:6]
+
+    fetcher = KlineFetcher(sources=[("primary", primary), ("backup", backup)], wait_seconds=0)
+    monkeypatch.setattr(shadow, "KlineFetcher", lambda **_: fetcher)
+    run = run_job(engine, JOB, trigger="timer")
+    assert run.status == "succeeded" and run.result["benchmark_source"] == "backup"
+    assert run.result["inserted"] == 3 and run.result["coverage"]["missing"] == 0
+    assert [a["source"] for a in run.result["benchmark_attempts"]] == ["primary", "backup"]
+
+
+@pytest.mark.parametrize("bad_bar", [True, False], ids=["invalid", "uncorroborated"])
+def test_interior_gap_with_unavailable_backup_is_retryable(engine, sample, monkeypatch, bad_bar):
+    feed, _ = sample
+    recovered = False
+
+    def primary(code, days):
+        rows = feed.bars[code][:6]
+        if code == CODE and not recovered:
+            if bad_bar:
+                rows[3] = replace(rows[3], high=0.0)
+            else:
+                rows.pop(3)
+        return rows
+
+    def backup(code, days):
+        raise TimeoutError("no second observation")
+
+    fetcher = KlineFetcher(sources=[("first", primary), ("backup", backup)], wait_seconds=0)
+    monkeypatch.setattr(shadow, "KlineFetcher", lambda **_: fetcher)
+    first = run_job(engine, JOB, trigger="timer")
+    recovered = True
+    retry = run_job(engine, JOB, trigger="timer")
+    assert first.status == "failed" and first.result["coverage"]["missing"] == 1
+    assert first.result["unfilled"] == 0 and first.result["inserted"] == 2
+    assert first.result["data_gaps"][0]["horizon"] == 3
+    assert retry.status == "succeeded" and retry.result["inserted"] == 1
+    with Session(engine) as session:
+        assert set(session.scalars(select(ShadowOutcome.fill_status))) == {"filled"}
+
+
+@pytest.mark.parametrize("conflicting_primary", [True, False])
+def test_retries_cannot_change_one_trades_entry_across_horizons(engine, sample, monkeypatch, conflicting_primary):
+    feed, _ = sample
+    attempt = 0
+
+    def source(code, primary):
+        rows = feed.bars[code][:6]
+        if code == BENCHMARK:
+            return rows
+        if not attempt:
+            return rows[:-1]
+        if primary == conflicting_primary:
+            rows[1] = bar(SESSIONS[0], open_=10.8, close=10.8)
+            return rows
+        return rows[:-1] if attempt == 1 else rows
+
+    fetcher = KlineFetcher(
+        sources=[("primary", lambda c, n: source(c, True)), ("backup", lambda c, n: source(c, False))],
+        wait_seconds=0,
+    )
+    monkeypatch.setattr(shadow, "KlineFetcher", lambda **_: fetcher)
+    first = run_job(engine, JOB, trigger="timer")
+    assert first.status == "failed" and first.result["inserted"] == 2
+    attempt = 1
+    conflict = run_job(engine, JOB, trigger="timer")
+    assert conflict.status == "failed" and conflict.result["inserted"] == 0
+    assert conflict.result["coverage"]["missing"] == 1
+    attempt = 2
+    final = run_job(engine, JOB, trigger="timer")
+    assert final.status == "succeeded" and final.result["inserted"] == 1
+    with Session(engine) as session:
+        rows = list(session.scalars(select(ShadowOutcome)))
+        assert len(rows) == 3 and {row.entry_price for row in rows} == {10}
+
+
+@pytest.mark.parametrize("matching_third", [False, True])
+def test_a_more_complete_backup_cannot_silently_replace_the_observed_entry(engine, sample, monkeypatch, matching_third):
+    feed, _ = sample
+
+    def backup(code, days):
+        rows = feed.bars[code][:6]
+        rows[1] = bar(SESSIONS[0], open_=11, close=11)
+        return rows
+
+    sources = [("primary", lambda c, n: feed.bars[c][: 6 if c == BENCHMARK else 5]), ("backup", backup)]
+    if matching_third:
+        sources.append(("third", lambda c, n: feed.bars[c][:6]))
+    fetcher = KlineFetcher(sources=sources, wait_seconds=0)
+    monkeypatch.setattr(shadow, "KlineFetcher", lambda **_: fetcher)
+    run = run_job(engine, JOB, trigger="timer")
+    assert run.status == ("succeeded" if matching_third else "failed")
+    assert run.result["coverage"]["missing"] == (0 if matching_third else 1)
+    with Session(engine) as session:
+        horizons = [1, 3, 5] if matching_third else [1, 3]
+        assert set(session.execute(select(ShadowOutcome.horizon_sessions, ShadowOutcome.entry_price))) == {
+            (h, 10) for h in horizons
+        }
 
 
 def test_timer_partial_benchmark_gap_pages_once_and_recovers_without_duplicates(engine, sample):

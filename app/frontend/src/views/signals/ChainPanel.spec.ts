@@ -104,6 +104,9 @@ describe('decision result evidence', () => {
 
   it('同一决策重新发布后，抽屉仍请求列表行所绑定的快照证据', async () => {
     const view = await openPanel({ result_state: 'matured' })
+    expect(vi.mocked(api).mock.calls.some(([path]) =>
+      path.startsWith('/signals/chain/decisions?') && new URLSearchParams(path.split('?')[1]).get('snapshot_id') === 's',
+    )).toBe(true)
     expect(view.drawer).toContain('legacy target_decision（不是链内载荷）11')
     expect(view.drawer).not.toContain('legacy target_decision（不是链内载荷）22')
   })
@@ -118,5 +121,67 @@ describe('decision result evidence', () => {
     expect(view.risk).toMatch(/allowed|放行/)
     expect(view.result).toContain('缺证')
     expect(view.drawer).toContain('缺证')
+  })
+})
+
+describe('snapshot request ordering', () => {
+  function snapshot(id: string) {
+    return { snapshot_id: id, business_date: '2000-11-13', status: 'complete',
+      body: { funnel: {}, sample: {}, progress: {}, loss: {} } }
+  }
+  const current = { ...triggered, snapshot_id: 'latest', attempt_id: 'a2',
+    signal_state: 'not_triggered', risk_state: 'not_applicable', verdict: 'excluded' }
+
+  function deferred() {
+    let resolve!: (value: unknown) => void
+    const promise = new Promise<unknown>(done => { resolve = done })
+    return { promise, resolve }
+  }
+
+  it.each(['snapshot', 'rows'])('忽略重新查询前晚到的 %s 响应', async stage => {
+    const older = deferred()
+    let requests = 0
+    vi.mocked(api).mockReset().mockImplementation(async path => {
+      if (path === '/signals/chain/snapshot') {
+        if (++requests === 1) return stage === 'snapshot' ? older.promise : snapshot('s')
+        return snapshot('latest')
+      }
+      if (path.startsWith('/signals/chain/decisions?')) {
+        if (path.includes('snapshot_id=latest')) return { total: 1, rows: [current] }
+        return stage === 'rows' ? older.promise : { total: 1, rows: [triggered] }
+      }
+      return null
+    })
+    const wrapper = mount(ChainPanel, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text() === '查询')!.trigger('click')
+    await flushPromises()
+    const risk = () => wrapper.get('tbody tr').findAll('td')[4].text()
+    expect(risk()).toBe('不适用')
+    older.resolve(stage === 'rows' ? { total: 1, rows: [triggered] } : snapshot('s'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('latest')
+    expect(risk()).toBe('不适用')
+  })
+
+  it('新快照还在加载时不打开先前请求的详情', async () => {
+    const next = deferred(), detail = deferred()
+    let requests = 0
+    vi.mocked(api).mockReset().mockImplementation(async path => {
+      if (path === '/signals/chain/snapshot') return ++requests === 1 ? snapshot('s') : next.promise
+      if (path.startsWith('/signals/chain/decisions?')) return { total: 1, rows: [triggered] }
+      if (path.startsWith('/signals/chain/decision/uid')) return detail.promise
+      return null
+    })
+    const wrapper = mount(ChainPanel, { attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('tbody tr').trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === '查询')!.trigger('click')
+    detail.resolve({ decision: { decision_uid: 'uid', code: '510300' }, selected: triggered,
+      attempts: [], states: [], outcomes: [], eligibility: [], evidence: [], legacy_evidence: { available: false } })
+    await flushPromises()
+    expect(wrapper.findComponent(NDrawerContent).exists()).toBe(false)
+    next.resolve(snapshot('latest'))
+    await flushPromises()
   })
 })

@@ -66,6 +66,13 @@ describe('horizonCell', () => {
     expect(row.outcomes['1'].net_return).toBe(0.0123)
   })
 
+  it('suppresses any explicitly uncomputed filled return, including unknown historical reasons', () => {
+    const row = sample({
+      '1': { net_return: 0.55, excess_return: null, fill_status: 'filled', explanation: { computed: false } },
+    })
+    expect(horizonCell(row, 1)).toBe('未计算')
+  })
+
   it('does not label a due gap or unknown calendar as a future horizon', () => {
     const row = { ...sample({}), missing_horizons: [1, 3] }
     expect(horizonCell(row, 3)).toBe('到期待采')
