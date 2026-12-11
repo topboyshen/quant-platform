@@ -21,10 +21,10 @@ from qp.models.market import HealthResult, QlibStatus, TradingDay
 from qp.models.notify import Outbox
 from qp.models.ops import Alert, JobRun
 from qp.models.reports import Report
-from qp.models.signals import EodRun
 from qp.release import release_info
 from qp.research import etf_score
 from qp.signals.acceptance import delivery_summary
+from qp.signals.chain_base import scheduled_run
 
 router = APIRouter(prefix="/api/overview")
 
@@ -354,14 +354,8 @@ def _acceptance_result(run: JobRun | None, day: dt.date) -> dict:
 
 
 def _signals_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]:
-    run = session.scalar(
-        select(EodRun)
-        .where(EodRun.decision_date == day)
-        .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
-        .limit(1)
-    )
-    acceptance = _latest_job(session, "signals.acceptance", day)
-    acceptance_result = _acceptance_result(acceptance, day)
+    run = scheduled_run(session, day)
+    acceptance, acceptance_result = _quality_sample(session, day)
     window = _latest_job(session, "signals.chain_window")
     window_result = (window.result or {}) if window is not None else {}
     window_day = _job_day(window)
@@ -607,7 +601,7 @@ def _ops_module(session: Session, day: dt.date, now: dt.datetime) -> dict[str, A
     )
 
 
-def _quality_sample(session: Session, day: dt.date) -> dict:
+def _quality_sample(session: Session, day: dt.date) -> tuple[JobRun | None, dict]:
     # A later CLI/manual review can explain a failure but must never replace
     # the trading day's official sample (including a previously earned PASS).
     runs = session.scalars(
@@ -619,23 +613,18 @@ def _quality_sample(session: Session, day: dt.date) -> dict:
     for run in runs:
         result = _acceptance_result(run, day)
         if result["formal_evaluation"]:
-            return result
+            return run, result
         if latest is None:
-            latest = result
-    return latest or {}
+            latest = (run, result)
+    return latest or (None, {})
 
 
 def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int = 10) -> list[dict[str, Any]]:
     days = _open_days(session, day, limit=limit)
     out: list[dict[str, Any]] = []
     for current in days:
-        run = session.scalar(
-            select(EodRun)
-            .where(EodRun.decision_date == current)
-            .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
-            .limit(1)
-        )
-        acceptance_result = _quality_sample(session, current)
+        run = scheduled_run(session, current)
+        _, acceptance_result = _quality_sample(session, current)
         window = _latest_job(session, "signals.chain_window")
         window_result = (window.result or {}) if window is not None else {}
         window_row = next(

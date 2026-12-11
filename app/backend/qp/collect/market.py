@@ -4,6 +4,17 @@ Reads the legacy outputs and the legacy Qlib directory and writes one JSON snaps
 ingest job. Opens SQLite databases with mode=ro. Never modifies, locks or touches legacy files.
 Also computes a shadow Qlib market summary (breadth/coverage/top lists; same rules as
 research-data qlib_summary.qlib_market) by seeking into *.day.bin files (no copy of Qlib data).
+
+The v1 mirror consumes calendar/index JSON, core and snapshot SQLite rows, and six Qlib
+files (day, all and the four INDEX_FILES). Each must have rows except for a genuinely
+empty index file, whose file digest distinguishes an exit from an unavailable file.
+Stopping a legacy producer leaves its frozen files in this contract (M9 phase 2, §12).
+Removing a source requires changing the manifest and reconciliation together. We do
+not require equal as-of dates across independent sources. Health, CNINFO, Qlib update
+status and optional shadow summaries do not replace any of the ten reconciliations.
+
+The CLI exits successfully once it atomically hands off even an incomplete snapshot.
+qp-market-read.service runs the importer via OnSuccess so failures reach the job log.
 """
 
 from __future__ import annotations
@@ -15,6 +26,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import struct
 import sys
@@ -35,6 +47,9 @@ DEFAULTS = {
 }
 INDEX_FILES = ("csi300", "csi500", "csi800", "csi1000")
 REF_SYMS = ("sh600000", "sz000001", "sh600519", "sz300750")
+SNAPSHOT_SCHEMA = "qp.market-legacy.v1"
+READER_CHECK = "market.reader"
+INCREMENTAL = ".qlib-dolt-incremental.json"
 
 
 def sha256_bytes(b: bytes) -> str:
@@ -99,31 +114,299 @@ def legacy_index_close(path: Path) -> dict:
     }
 
 
-def _lines(path: Path) -> tuple[list[str], str | None]:
+def _catalog_stamp(root: Path) -> tuple:
+    """Include the directory inode: incremental updates can exchange trees without changing .tag."""
+    paths = [root, root.parent / ".tag", root / ".qlib-release", root / INCREMENTAL]
+    paths.append(root / "calendars/day.txt")
+    paths.extend(root / f"instruments/{idx}.txt" for idx in ("all", *INDEX_FILES))
+    stamp: list[tuple[int, int, int, int, int] | None] = []
+    for path in paths:
+        try:
+            st = path.stat()
+            stamp.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        except OSError:
+            stamp.append(None)
+    return tuple(stamp)
+
+
+def _lines(path: Path) -> tuple[list[str], str | None, str | None]:
     raw = _read(path)
     if raw is None:
-        return [], None
-    return [ln.strip() for ln in raw.decode().splitlines() if ln.strip()], sha256_bytes(raw)
+        return [], None, "missing" if not path.exists() else "unreadable"
+    try:
+        lines = [ln.strip() for ln in raw.decode().splitlines() if ln.strip()]
+    except UnicodeError:
+        return [], None, "unreadable"
+    return lines, sha256_bytes(raw), None
+
+
+def _valid_day(day: object) -> bool:
+    if not isinstance(day, str):
+        return False
+    try:
+        return dt.date.fromisoformat(day).isoformat() == day
+    except ValueError:
+        return False
+
+
+def _object(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _digest(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
+
+
+def _intervals_valid(rows: list, last: str | None, *, universe: set[str] | None = None) -> bool:
+    """Match the producer's inclusive periods, including ended legacy CSI identifiers."""
+    periods: dict[str, list[tuple[str, str]]] = {}
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 3:
+            return False
+        symbol, start, end = row
+        if not isinstance(symbol, str) or not _valid_day(start) or not _valid_day(end) or start > end:
+            return False
+        if last and end > last:
+            return False
+        if universe is not None:
+            symbol = symbol.upper()
+            if end == last and symbol not in universe:
+                return False
+        if not re.fullmatch(r"(SH|SZ|BJ)[0-9]{6}", symbol) and not (
+            universe is not None and last and end < last and re.fullmatch(r"(SH|SZ|BJ)[A-Z][0-9]{5}", symbol)
+        ):
+            return False
+        periods.setdefault(symbol, []).append((start, end))
+    if universe is None:
+        return len(periods) == len(rows) and (not last or any(end == last for _, _, end in rows))
+    for intervals in periods.values():
+        intervals.sort()
+        if any(a[1] >= b[0] for a, b in zip(intervals, intervals[1:], strict=False)):
+            return False
+    return True
+
+
+def _incremental_universe(q: dict) -> set[str] | None:
+    """An older price boundary for an active CSI member needs the producer's same-commit evidence."""
+    doc = _object(q["incremental"])
+    cal = q["calendar"]
+    base, commit = doc.get("baseDate"), doc.get("sourceCommit")
+    if (
+        doc.get("schemaVersion") != 1
+        or doc.get("kind") != "same_source_dolt_incremental"
+        or doc.get("status") != "validated"
+        or not isinstance(commit, str)
+        or not re.fullmatch("[0-9a-v]{32}", commit)
+        or not q.get("tag")
+        or doc.get("baseReleaseTag") != q["tag"]
+        or doc.get("targetDate") != cal[-1]
+        or base not in cal[:-1]
+        or doc.get("calendarAdded") != cal[cal.index(base) + 1 :]
+    ):
+        return None
+    universe = {a for a, _, end in q["instruments"] if end == cal[-1]}
+    claim = _object(doc.get("legacyUnquotedCSI"))
+    if claim.get("sourceCommit") == commit and claim.get("baseDate") == base:
+        dates = _object(claim.get("dates"))
+        quotes = _object(claim.get("lastQuotedDates"))
+        universe.update(
+            a
+            for a, _, end in q["instruments"]
+            if quotes.get(a) == end and end < base and end in cal and dates.get(a) == doc["calendarAdded"]
+        )
+    return universe
+
+
+def _catalog_issues(q: dict) -> list[dict]:
+    """Recheck the serialized catalog too: older readers marked calendar-only snapshots OK."""
+    issues = []
+    errors = _object(q.get("errors"))
+    cal = q.get("calendar") or []
+    insts = q.get("instruments") or []
+    valid_calendar = isinstance(cal, list) and bool(cal) and all(map(_valid_day, cal)) and cal == sorted(set(cal))
+    last = cal[-1] if valid_calendar else None
+    if (
+        not valid_calendar
+        or not _digest(q.get("calendar_sha256"))
+        or not _digest(q.get("calendar_checksum"))
+        or q.get("error")
+    ):
+        issues.append(("qlib_calendar", "calendars/day.txt", q.get("error") or "missing_or_invalid_calendar"))
+    universe = set()
+    if (
+        not insts
+        or not isinstance(insts, list)
+        or not _digest(q.get("instruments_sha256"))
+        or not _digest(q.get("instruments_checksum"))
+        or not _intervals_valid(insts, last)
+    ):
+        issues.append(("qlib_instruments", "instruments/all.txt", "missing_or_invalid_universe"))
+    elif valid_calendar and "incremental" in q and not q.get("error"):
+        allowed = _incremental_universe(q)
+        if allowed is None:
+            issues.append(("qlib_calendar", INCREMENTAL, "invalid_incremental_generation"))
+        else:
+            universe = allowed
+    else:
+        # Original full releases can include long-unquoted CSI members without an incremental claim.
+        universe = {a for a, _, _ in insts}
+    members = _object(q.get("members"))
+    for idx in INDEX_FILES:
+        member = _object(members.get(idx))
+        rows = member.get("rows")
+        if (
+            not _digest(member.get("file_sha256"))
+            or not _digest(member.get("checksum"))
+            or not isinstance(rows, list)
+            or not _intervals_valid(rows, last, universe=universe)
+            or (not rows and member["file_sha256"] != sha256_bytes(b""))
+        ):
+            issues.append((f"qlib_members:{idx}", f"instruments/{idx}.txt", "missing_or_invalid_members"))
+    return [
+        {"item": item, "path": f"{q.get('root', '')}/{path}", "reason": errors.get(path, reason)}
+        for item, path, reason in issues
+    ]
+
+
+def _valid_time(value: object, *, aware: bool = False) -> bool:
+    if value is None:
+        return not aware
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return not aware or parsed.tzinfo is not None
+
+
+def _text(value: object, limit: int) -> bool:
+    return isinstance(value, str) and len(value) <= limit and "\x00" not in value
+
+
+def _valid_json(value: object) -> bool:
+    # Python accepts NaN/Infinity in JSON by default, whereas PostgreSQL JSONB rejects them.
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def safe_update_status(value: object) -> dict:
+    return value if isinstance(value, dict) and _valid_json(value) else {"unreadable": True}
+
+
+def _valid_source(name: str, source: dict, rows: list) -> bool:
+    if not isinstance(source.get("path"), str) or not _digest(source.get("checksum")):
+        return False
+    if name in ("calendar", "index_close") and not _digest(source.get("file_sha256")):
+        return False
+    if name == "calendar":
+        return (
+            all(map(_valid_day, rows))
+            and rows == sorted(set(rows))
+            and type(source.get("rows")) is int
+            and source.get("rows") == len(rows)
+            and _text("legacy:" + str(source.get("source")), 64)
+        )
+    if name == "index_close" and not _valid_time(source.get("fetched_at")):
+        return False
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            return False
+        day = row.get("trade_date" if name == "index_close" else "date")
+        if not _valid_day(day):
+            return False
+        if name == "index_close":
+            price, symbol = row.get("close"), row.get("symbol")
+            if (
+                not symbol
+                or not _text(symbol, 16)
+                or not _text(row.get("source"), 32)
+                or not isinstance(price, (float, int))
+                or isinstance(price, bool)
+                or not 0 < price < 10**10
+            ):
+                return False
+        else:
+            if not _digest(row.get("payload_sha256")):
+                return False
+            if name == "core_market":
+                if (
+                    not _digest(row.get("computed_sha256"))
+                    or not isinstance(row.get("qlib"), dict)
+                    or not _valid_json(row["qlib"])
+                    or not _valid_time(row.get("generated_at"))
+                ):
+                    return False
+            elif (
+                type(row.get("bytes")) is not int
+                or not 0 <= row["bytes"] < 2**31
+                or (row.get("generated_at") is not None and not _text(row["generated_at"], 40))
+                or not isinstance(row.get("keys", []), list)
+                or not all(isinstance(key, str) for key in row.get("keys", []))
+            ):
+                return False
+        key = (day, row.get("symbol") if name == "index_close" else None)
+        if key in seen:
+            return False
+        seen.add(key)
+    return True
+
+
+def snapshot_issues(snap: dict) -> list[dict]:
+    """The v1 mirror has ten reconciliations. Frozen historical rows remain valid inputs."""
+    issues = []
+    summaries = snap.get("qlib_summary", [])
+    if (
+        snap.get("schema") != SNAPSHOT_SCHEMA
+        or not _valid_time(snap.get("collected_at"), aware=True)
+        or not isinstance(summaries, list)
+        or any(not isinstance(x, dict) or (x.get("ok") and not _valid_day(x.get("date"))) for x in summaries)
+        or not _valid_json([summaries, snap.get("cninfo"), snap.get("health"), snap.get("duration_s")])
+    ):
+        issues.append({"item": READER_CHECK, "path": "snapshot", "reason": "invalid_handoff"})
+    for name in ("calendar", "index_close", "core_market", "snapshot_db"):
+        source = _object(snap.get(name))
+        rows = source.get("dates" if name == "calendar" else "rows")
+        if source.get("ok") is not True or not isinstance(rows, list) or not rows:
+            reason = source.get("error") or ("empty" if rows == [] else "unavailable")
+        elif not _valid_source(name, source, rows):
+            reason = "invalid_source"
+        else:
+            continue
+        issues.append({"item": name, "path": str(source.get("path") or name), "reason": reason})
+    q = _object(snap.get("qlib"))
+    catalog_issues = _catalog_issues(q)
+    if (q.get("ok") is not True or not isinstance(q.get("root"), str)) and not catalog_issues:
+        catalog_issues.append({"item": "qlib_calendar", "path": str(q.get("root") or "qlib"), "reason": "unavailable"})
+    return issues + catalog_issues
 
 
 def qlib_catalog(root: Path, status_path: Path) -> dict:
-    cal, cal_sha = _lines(root / "calendars/day.txt")
-    inst_lines, inst_sha = _lines(root / "instruments/all.txt")
-    insts = []
-    for ln in inst_lines:
-        p = ln.split()
-        if len(p) >= 3:
-            insts.append([p[0], p[1], p[2]])
+    errors = {}
+
+    def read_lines(path: str) -> tuple[list[str], str | None]:
+        lines, sha, error = _lines(root / path)
+        if error:
+            errors[path] = error
+        return lines, sha
+
+    cal, cal_sha = read_lines("calendars/day.txt")
+    inst_lines, inst_sha = read_lines("instruments/all.txt")
+    insts = [ln.split() for ln in inst_lines]
     members = {}
     for idx in INDEX_FILES:
-        lines, sha = _lines(root / f"instruments/{idx}.txt")
-        raw_rows = [tuple(ln.split()[:3]) for ln in lines if len(ln.split()) >= 3]
+        lines, sha = read_lines(f"instruments/{idx}.txt")
+        raw_rows = [tuple(ln.split()) for ln in lines]
         rows = [list(r) for r in sorted(set(raw_rows))]
         members[idx] = {
             "file_sha256": sha,
             "rows": rows,
             "raw_rows": len(raw_rows),
-            "checksum": canon(sorted(f"{idx}|{a}|{b}|{c}" for a, b, c in rows)),
+            "checksum": canon(sorted(f"{idx}|{'|'.join(row)}" for row in rows)),
         }
     try:
         feature_dirs = sum(1 for _ in os.scandir(root / "features"))
@@ -134,13 +417,15 @@ def qlib_catalog(root: Path, status_path: Path) -> dict:
     if raw:
         try:
             s = json.loads(raw)
+            if not isinstance(s, dict):
+                raise ValueError("invalid update status")
             status = {
                 k: s.get(k)
                 for k in ("status", "mode", "plannedDate", "targetDate", "time", "failureStage", "error")
                 if k in s
             }
-            if isinstance(status.get("error"), str):
-                status["error"] = status["error"][:200]
+            if isinstance(error := status.get("error"), str):
+                status["error"] = error[:200]
         except ValueError:
             status = {"unreadable": True}
     tag = None
@@ -148,20 +433,45 @@ def qlib_catalog(root: Path, status_path: Path) -> dict:
         tag = (root.parent / ".tag").read_text().strip()[:64]
     except OSError:
         pass
-    return {
-        "ok": bool(cal),
+    catalog = {
+        "errors": errors,
         "root": str(root),
         "calendar": cal,
         "calendar_sha256": cal_sha,
         "calendar_checksum": canon(cal),
         "instruments": insts,
         "instruments_sha256": inst_sha,
-        "instruments_checksum": canon(sorted(f"{a}|{b}|{c}" for a, b, c in insts)),
+        "instruments_checksum": canon(sorted("|".join(row) for row in insts)),
         "members": members,
         "feature_dirs": feature_dirs,
-        "update_status": status,
+        "update_status": safe_update_status(status),
         "tag": tag,
     }
+    release = root / ".qlib-release"
+    if release.exists() and release.read_text().strip() != tag:
+        catalog["error"] = "release_tag_mismatch"
+    manifest = root / INCREMENTAL
+    if manifest.exists() or manifest.is_symlink():
+        try:
+            doc = _object(json.loads(_read(manifest, 65_536) or b""))
+        except ValueError:
+            doc = {}
+        catalog["incremental"] = {
+            key: doc.get(key)
+            for key in (
+                "schemaVersion",
+                "kind",
+                "status",
+                "sourceCommit",
+                "baseReleaseTag",
+                "baseDate",
+                "targetDate",
+                "calendarAdded",
+                "legacyUnquotedCSI",
+            )
+        }
+    catalog["ok"] = not _catalog_issues(catalog)
+    return catalog
 
 
 # ---- shadow Qlib market summary (mirrors qlib_summary.qlib_market breadth/coverage/top lists) ----
@@ -174,8 +484,10 @@ class _Bin:
         self.path = root / "features" / sym / f"{field}.day.bin"
         with open(self.path, "rb") as fh:
             hdr = fh.read(4)
+        if len(hdr) != 4:
+            raise ValueError("short header")
         start = struct.unpack("<f", hdr)[0]
-        if len(hdr) != 4 or not math.isfinite(start) or not start.is_integer() or start < 0:
+        if not math.isfinite(start) or not start.is_integer() or start < 0:
             raise ValueError("bad header")
         self.start = int(start)
         self.length = (self.path.stat().st_size - 4) // 4
@@ -189,20 +501,21 @@ class _Bin:
 def _reference_date(root: Path, cal: list[str], sym: str) -> str | None:
     try:
         bins = {f: _Bin(root, sym, f) for f in ("close", "high", "low", "amount")}
-    except (OSError, ValueError):
+        start = bins["close"].start
+        usable = min(b.length for b in bins.values())
+        for i in range(usable - 1, max(0, usable - 40), -1):
+            vals = (
+                bins["close"].at(i - 1),
+                bins["close"].at(i),
+                bins["high"].at(i),
+                bins["low"].at(i),
+                bins["amount"].at(i),
+            )
+            if all(math.isfinite(v) for v in vals) and 0 <= start + i < len(cal):
+                return cal[start + i]
+    except (OSError, ValueError, struct.error):
+        # A short or disappearing optional feature must not abort the ten required checks.
         return None
-    start = bins["close"].start
-    usable = min(b.length for b in bins.values())
-    for i in range(usable - 1, max(0, usable - 40), -1):
-        vals = (
-            bins["close"].at(i - 1),
-            bins["close"].at(i),
-            bins["high"].at(i),
-            bins["low"].at(i),
-            bins["amount"].at(i),
-        )
-        if all(math.isfinite(v) for v in vals) and 0 <= start + i < len(cal):
-            return cal[start + i]
     return None
 
 
@@ -393,7 +706,8 @@ def cninfo_staging(work: Path) -> dict:
 
 def collect(paths: dict, summary_dates: list[str] | None = None) -> dict:
     t0 = time.monotonic()
-    snap: dict = {"schema": "qp.market-legacy.v1", "collected_at": dt.datetime.now(dt.UTC).isoformat()}
+    stamp = _catalog_stamp(paths["qlib"])
+    snap: dict = {"schema": SNAPSHOT_SCHEMA, "collected_at": dt.datetime.now(dt.UTC).isoformat()}
     for name, fn in (
         ("calendar", lambda: legacy_calendar(paths["calendar"])),
         ("index_close", lambda: legacy_index_close(paths["index_close"])),
@@ -414,8 +728,9 @@ def collect(paths: dict, summary_dates: list[str] | None = None) -> dict:
         dates = set(summary_dates or [])
         refs = {s: _reference_date(paths["qlib"], cal, s) for s in REF_SYMS}
         q["reference_dates"] = refs
-        if len(set(refs.values())) == 1 and None not in refs.values():
-            dates.add(next(iter(refs.values())))
+        common_date = next(iter(refs.values()), None)
+        if common_date is not None and all(day == common_date for day in refs.values()):
+            dates.add(common_date)
         core_rows = (snap.get("core_market") or {}).get("rows") or []
         if core_rows:
             dates.add(core_rows[-1]["date"])
@@ -424,6 +739,9 @@ def collect(paths: dict, summary_dates: list[str] | None = None) -> dict:
                 sums.append(qlib_summary(paths["qlib"], cal, insts, d, tag=q.get("tag")))
             except Exception as e:  # noqa: BLE001
                 sums.append({"ok": False, "date": d, "error": type(e).__name__})
+    if stamp != _catalog_stamp(paths["qlib"]):
+        q.update(ok=False, error="catalog_changed_during_read")
+        sums = []
     snap["qlib_summary"] = sums
     snap["duration_s"] = round(time.monotonic() - t0, 2)
     return snap
@@ -451,7 +769,11 @@ def main(argv=None) -> int:
     tmp.write_text(json.dumps(snap, ensure_ascii=False, separators=(",", ":")))
     os.chmod(tmp, 0o640)
     tmp.replace(out)
-    print(json.dumps({"ok": True, "duration_s": snap["duration_s"], "bytes": out.stat().st_size}))
+    # OnSuccess hands diagnostic snapshots to ingest too, so the failed attempt is audited.
+    issues = snapshot_issues(snap)
+    print(
+        json.dumps({"ok": not issues, "issues": issues, "duration_s": snap["duration_s"], "bytes": out.stat().st_size})
+    )
     return 0
 
 

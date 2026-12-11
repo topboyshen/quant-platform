@@ -24,8 +24,9 @@ from sqlalchemy.orm import Session
 
 from qp.models.chain import ChainBatch, ChainSnapshot
 from qp.models.market import TradingDay
-from qp.models.signals import EodRun, ShadowOutcome, ShadowSignal, TargetDecision
+from qp.models.signals import ShadowOutcome, ShadowSignal, TargetDecision
 from qp.signals import chain_compare
+from qp.signals.chain_base import scheduled_run
 
 WINDOW_SESSIONS = 5
 CST = dt.timezone(dt.timedelta(hours=8))
@@ -115,18 +116,15 @@ def _set_status(row: dict[str, Any], status: str, reason: str) -> dict[str, Any]
 
 
 def _day_row(session: Session, day: dt.date, *, now: dt.datetime, as_of: dt.date, today: dt.date) -> dict[str, Any]:
-    run = session.scalar(
-        select(EodRun)
-        .where(EodRun.decision_date == day)
-        .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
-        .limit(1)
-    )
+    run = scheduled_run(session, day)
     states = dict(
         session.execute(
             select(TargetDecision.decision_state, func.count())
-            .where(TargetDecision.decision_date == day)
+            .where(TargetDecision.decision_date == day, TargetDecision.run_id == (run.run_id if run else None))
             .group_by(TargetDecision.decision_state)
-        ).all()
+        )
+        .tuples()
+        .all()
     )
     snapshot = session.scalar(
         select(ChainSnapshot)

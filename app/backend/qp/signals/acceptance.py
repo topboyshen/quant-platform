@@ -9,6 +9,7 @@ materialised, and the daily notification actually sent.
 from __future__ import annotations
 
 import datetime as dt
+import json
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -27,6 +28,7 @@ from qp.models.signals import (
     TrendSignal,
 )
 from qp.signals import shadow as shadow_channel
+from qp.signals.chain_base import scheduled_run, scheduled_run_filter, scheduled_run_ids
 from qp.signals.universe import TARGETS
 
 CST = ZoneInfo("Asia/Shanghai")
@@ -39,15 +41,6 @@ STRATEGY_WINDOW_SESSIONS = 20
 
 def _check(cid: str, status: str, detail: str, **metrics: Any) -> dict[str, Any]:
     return {"id": cid, "status": status, "detail": detail, "metrics": metrics}
-
-
-def _latest_run(session: Session, day: dt.date) -> EodRun | None:
-    return session.scalar(
-        select(EodRun)
-        .where(EodRun.decision_date == day)
-        .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
-        .limit(1)
-    )
 
 
 def _open_days(session: Session, today: dt.date) -> list[dt.date]:
@@ -71,11 +64,12 @@ def _strategy_summary(session: Session, today: dt.date) -> dict[str, Any]:
     open_days = _open_days(session, today)
     position = {d: i for i, d in enumerate(open_days)}
     window = open_days[-STRATEGY_WINDOW_SESSIONS:]
+    selected = TargetDecision.run_id.in_(scheduled_run_ids(today))
     counts: dict[str, int] = {}
     if window:
         for state, n in session.execute(
             select(TargetDecision.decision_state, func.count())
-            .where(TargetDecision.decision_date.in_(window))
+            .where(selected, TargetDecision.decision_date.in_(window))
             .group_by(TargetDecision.decision_state)
         ).all():
             counts[str(state)] = int(n)
@@ -87,12 +81,12 @@ def _strategy_summary(session: Session, today: dt.date) -> dict[str, Any]:
 
     last_allowed = session.scalar(
         select(func.max(TargetDecision.decision_date)).where(
-            TargetDecision.decision_state == "allowed", TargetDecision.decision_date <= today
+            selected, TargetDecision.decision_state == "allowed", TargetDecision.decision_date <= today
         )
     )
     last_trigger = session.scalar(
         select(func.max(TargetDecision.decision_date)).where(
-            TargetDecision.raw_trigger_count > 0, TargetDecision.decision_date <= today
+            selected, TargetDecision.raw_trigger_count > 0, TargetDecision.decision_date <= today
         )
     )
     return {
@@ -118,6 +112,7 @@ def _outcome_backlog(session: Session, today: dt.date) -> dict[str, Any]:
     position = {d: i for i, d in enumerate(open_days)}
     window_start = open_days[max(0, len(open_days) - OUTCOME_LOOKBACK_SESSIONS)] if open_days else None
 
+    selected = TargetDecision.run_id.in_(scheduled_run_ids(today))
     allowed: dict[dt.date, int] = {}
     if window_start is not None:
         allowed = {
@@ -126,6 +121,7 @@ def _outcome_backlog(session: Session, today: dt.date) -> dict[str, Any]:
                 select(TargetDecision.decision_date, func.count())
                 .where(
                     TargetDecision.decision_state == "allowed",
+                    selected,
                     TargetDecision.decision_date >= window_start,
                     TargetDecision.decision_date <= today,
                 )
@@ -140,6 +136,7 @@ def _outcome_backlog(session: Session, today: dt.date) -> dict[str, Any]:
             .join(DecisionOutcome, DecisionOutcome.decision_id == TargetDecision.id)
             .where(
                 TargetDecision.decision_state == "allowed",
+                selected,
                 TargetDecision.decision_date >= window_start,
                 TargetDecision.decision_date <= today,
             )
@@ -271,6 +268,30 @@ def delivery_summary(session: Session, outbox: Outbox) -> dict[str, Any]:
     }
 
 
+def _report_matches(session: Session, outbox: Outbox, run: EodRun) -> bool:
+    """Both daily report formats carry the EOD attempt in the stored JSON."""
+    try:
+        body = json.loads(outbox.body)
+    except (ValueError, TypeError):
+        return False
+    if not isinstance(body, dict):
+        return False
+    if "attempts" not in body and "report_type" not in body:
+        # Pre-v2 deliveries have no attempt field. Only an unambiguous day
+        # can be attributed from the date in the delivery key alone.
+        return (
+            session.scalar(select(func.count()).select_from(EodRun).where(EodRun.decision_date == run.decision_date))
+            == 1
+        )
+    attempts = body.get("attempts")
+    latest = attempts.get("latest") if isinstance(attempts, dict) else None
+    return (
+        isinstance(latest, dict)
+        and latest.get("run_id") == run.run_id
+        and body.get("trade_date") == run.decision_date.isoformat()
+    )
+
+
 def formal_evaluation(run: JobRun | None, day: dt.date) -> bool:
     if run is None or run.job_name != "signals.acceptance" or run.trigger != "timer":
         return False
@@ -283,8 +304,9 @@ def evaluate(
 ) -> dict[str, Any]:
     today = today or dt.date.today()
     checks: list[dict[str, Any]] = []
-    run = _latest_run(session, day)
-    decisions = list(session.scalars(select(TargetDecision).where(TargetDecision.decision_date == day)))
+    run = scheduled_run(session, day)
+    current = (TargetDecision.decision_date == day, TargetDecision.run_id == (run.run_id if run else None))
+    decisions = list(session.scalars(select(TargetDecision).where(*current)))
     by_state: dict[str, int] = {}
     for row in decisions:
         by_state[row.decision_state] = by_state.get(row.decision_state, 0) + 1
@@ -379,7 +401,20 @@ def evaluate(
     # A6 — stored trend signals are consistent with the decisions that triggered
     signals = list(session.scalars(select(TrendSignal).where(TrendSignal.decision_date == day)))
     triggered_codes = {row.code for row in triggered if row.data_status == "ok"}
-    orphans = sorted({s.code for s in signals} - triggered_codes)
+    # TrendSignal has no run_id and is deduplicated across runs. Do not
+    # count signals attributable only to a different attempt as this one's.
+    other_triggers = set(
+        session.scalars(
+            select(TargetDecision.code).where(
+                TargetDecision.decision_date == day,
+                TargetDecision.run_id != (run.run_id if run else None),
+                TargetDecision.data_status == "ok",
+                TargetDecision.raw_trigger_count > 0,
+            )
+        )
+    )
+    orphans = sorted({s.code for s in signals} - triggered_codes - other_triggers)
+    signals = [signal for signal in signals if signal.code in triggered_codes]
     if run is None:
         checks.append(_check("A6_signals", "FAIL", "no run"))
     elif orphans:
@@ -463,6 +498,10 @@ def evaluate(
         and dt.datetime.fromisoformat(delivery["last_ok_at"]) > evaluation.started_at
     ):
         checks.append(_check("A8_notify", "FAIL", "delivery receipt after formal acceptance cutoff", delivery=delivery))
+    elif formal and run is not None and not _report_matches(session, outbox, run):
+        checks.append(
+            _check("A8_notify", "FAIL", "daily report does not attest to this EOD attempt", delivery=delivery)
+        )
     elif outbox.status == "sent":
         attempts = delivery["successful"] if delivery is not None else 0
         recovery = delivery["recovery"] if delivery is not None else "unknown"
@@ -492,12 +531,9 @@ def evaluate(
 
     # A9 — one decision per code, one row per attempt number
     dup_codes = session.execute(
-        select(TargetDecision.code, func.count())
-        .where(TargetDecision.decision_date == day)
-        .group_by(TargetDecision.code)
-        .having(func.count() > 1)
+        select(TargetDecision.code, func.count()).where(*current).group_by(TargetDecision.code).having(func.count() > 1)
     ).all()
-    runs = list(session.scalars(select(EodRun).where(EodRun.decision_date == day)))
+    runs = list(session.scalars(select(EodRun).where(EodRun.decision_date == day, scheduled_run_filter())))
     attempts = [r.attempt_no for r in runs]
     ok = not dup_codes and len(set(attempts)) == len(attempts)
     checks.append(
@@ -580,4 +616,6 @@ def evaluate(
 
 
 def latest_decision_date(session: Session, on_or_before: dt.date) -> dt.date | None:
-    return session.scalar(select(func.max(EodRun.decision_date)).where(EodRun.decision_date <= on_or_before))
+    return session.scalar(
+        select(func.max(EodRun.decision_date)).where(EodRun.decision_date <= on_or_before, scheduled_run_filter())
+    )

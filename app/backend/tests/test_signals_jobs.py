@@ -53,11 +53,11 @@ def test_eod_retry_job_paths(monkeypatch, ctx):
     assert signals.eod_retry_job(ctx)["retried"] is False
 
     monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (True, "calendar"))
-    monkeypatch.setattr(signals, "latest_retryable_run", lambda _s, _d: (None, False))
+    monkeypatch.setattr(signals, "latest_retryable_run", lambda _s, _d, **_kw: (None, False))
     out = signals.eod_retry_job(ctx)
     assert out["retried"] is False and out["reason"] == "not_retryable"
 
-    monkeypatch.setattr(signals, "latest_retryable_run", lambda _s, _d: (None, True))
+    monkeypatch.setattr(signals, "latest_retryable_run", lambda _s, _d, **_kw: (None, True))
     monkeypatch.setattr(signals, "previous_open_day", lambda _s, _d: None)
     monkeypatch.setattr(signals, "run_eod", lambda *_a, **_k: {"status": "success"})
     out = signals.eod_retry_job(ctx)

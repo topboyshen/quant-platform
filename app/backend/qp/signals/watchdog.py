@@ -45,6 +45,7 @@ from qp.models.signals import (
     TargetDecision,
     TrendSignal,
 )
+from qp.signals.chain_base import scheduled_run_filter, scheduled_run_ids
 from qp.signals.eod import CST, now_cst, trading_day_status
 
 RETRY_ALERT_CUTOFF = dt.time(15, 48)
@@ -130,22 +131,20 @@ def retryable_data_failure(run: dict[str, Any], *, decision_date: str | None = N
     )
 
 
-def latest_retryable_run(session: Session, decision_date: dt.date) -> tuple[EodRun | None, bool]:
+def latest_retryable_run(
+    session: Session, decision_date: dt.date, *, timer_only: bool = False
+) -> tuple[EodRun | None, bool]:
     """Return the newest run and whether the same-day 15:48 retry may run.
 
     Mirrors the legacy ``check_swing_eod_retry.py`` ExecCondition: never start a
     first run, and only retry a same-day ``data_unavailable`` gap whose signal
     counts are all zero.
     """
-    latest = (
-        session.execute(
-            select(EodRun)
-            .where(EodRun.decision_date == decision_date)
-            .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
-        )
-        .scalars()
-        .first()
-    )
+    stmt = select(EodRun).where(EodRun.decision_date == decision_date)
+    if timer_only:
+        # A manual backfill must neither initiate nor suppress the scheduled retry.
+        stmt = stmt.where(EodRun.legacy_run_id.is_(None), EodRun.details["batch_source"].astext == "timer")
+    latest = session.scalar(stmt.order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc()).limit(1))
     if latest is None:
         return None, False
     return latest, retryable_data_failure(_run_view(latest), decision_date=decision_date.isoformat())
@@ -157,7 +156,7 @@ def inspect_terminal_audit(
     rows = list(
         session.execute(
             select(EodRun)
-            .where(EodRun.decision_date == decision_date)
+            .where(EodRun.decision_date == decision_date, scheduled_run_filter())
             .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
         ).scalars()
     )
@@ -292,7 +291,7 @@ def _signal_reading(raw: int, dedup: int, retained: int) -> str:
     return f"信号：新增留存{retained} 条（原始检测{raw} / 去重丢弃{dedup}）"
 
 
-def _outcome_rows(session: Session, state: str) -> list[tuple[float, float]]:
+def _outcome_rows(session: Session, state: str, as_of: dt.date) -> list[tuple[float, float]]:
     """Allowed/blocked raw-signal decisions with a mature, filled 20-session outcome."""
     rows = session.execute(
         select(DecisionOutcome.net_return, DecisionOutcome.excess_return)
@@ -303,6 +302,7 @@ def _outcome_rows(session: Session, state: str) -> list[tuple[float, float]]:
             TargetDecision.raw_trigger_count > 0,
             TargetDecision.validation_split.in_(("live_oos", "walk_forward_oos")),
             EodRun.status == "success",
+            EodRun.run_id.in_(scheduled_run_ids(as_of)),
             DecisionOutcome.horizon_sessions == VALIDITY_HORIZON,
             DecisionOutcome.fill_status == "filled",
             DecisionOutcome.net_return.is_not(None),
@@ -311,10 +311,10 @@ def _outcome_rows(session: Session, state: str) -> list[tuple[float, float]]:
     return [(float(net), float(excess) if excess is not None else math.nan) for net, excess in rows]
 
 
-def validity_card(session: Session) -> dict[str, Any]:
+def validity_card(session: Session, *, as_of: dt.date = dt.date.max) -> dict[str, Any]:
     """Conservative effectiveness card; exact metrics stay hidden below 30 samples."""
-    allowed = _outcome_rows(session, "allowed")
-    blocked = _outcome_rows(session, "blocked")
+    allowed = _outcome_rows(session, "allowed", as_of)
+    blocked = _outcome_rows(session, "blocked", as_of)
     sample = len(allowed)
     nets = [net for net, _ in allowed]
     excess = [value for _, value in allowed if not math.isnan(value)]
@@ -550,7 +550,7 @@ def build_daily_report(session: Session, *, result: dict[str, Any], now: dt.date
     macro_text = "宏观数据：完整" if not missing else "宏观数据：部分缺失 " + "；".join(missing)
     macro_line = _macro_line(macro)
     funnel = _funnel_text(counts, raw, dedup)
-    card = validity_card(session)
+    card = validity_card(session, as_of=trade_date)
     if status == "success":
         research_text = (
             f"研究资格：批次成功；合格成熟 {card['sample_size']} 条"
@@ -561,8 +561,15 @@ def build_daily_report(session: Session, *, result: dict[str, Any], now: dt.date
             f"研究资格：因批次完整性要求（{status or 'unknown'}："
             f"{'、'.join(reasons) if reasons else status or 'unknown'}），未计入有效样本"
         )
+    trigger_codes = select(TargetDecision.code).where(
+        TargetDecision.run_id == (run["run_id"] if run else None), TargetDecision.raw_trigger_count > 0
+    )
     today_signals = (
-        session.scalar(select(func.count()).select_from(TrendSignal).where(TrendSignal.decision_date == trade_date))
+        session.scalar(
+            select(func.count())
+            .select_from(TrendSignal)
+            .where(TrendSignal.decision_date == trade_date, TrendSignal.code.in_(trigger_codes))
+        )
         or 0
     )
     terminal_ok = bool(result.get("ok"))

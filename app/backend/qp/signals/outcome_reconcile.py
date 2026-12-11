@@ -113,7 +113,7 @@ def reconcile_recorded(
         .join(DecisionOutcome, DecisionOutcome.decision_id == TargetDecision.id)
         .where(TargetDecision.decision_state == "allowed")
         .distinct()
-        .order_by(TargetDecision.decision_date, TargetDecision.code)
+        .order_by(TargetDecision.decision_date, TargetDecision.code, TargetDecision.id)
         .limit(max(1, int(limit)))
     )
     if decision_date is not None:
@@ -194,17 +194,21 @@ def reconcile_recorded(
             }
             _apply_storage_precision(session, recomputed)
             gaps.extend(decision_gaps)
-            uid = chain.decision_uid_for(session, decision.decision_date, decision.code)
+            binding = chain.outcome_binding(session, decision)
+            if binding is None:
+                summary["unavailable"] += len(stored.keys() & recomputed.keys())
+                continue
+            window = [day for day in sessions if day > decision.decision_date]
             current = {
                 r["horizon_sessions"]: r
                 for r in session.execute(
                     text("""
-                        SELECT horizon_sessions, revision, expected_maturity_date, execution_state, result_state,
+                        SELECT horizon_sessions, revision, source_attempt_id, source_kind, execution_state, result_state,
                                entry_date, exit_date, fill_reason, entry_fill AS entry_price, exit_fill AS exit_price,
                                gross_return, net_return, benchmark_return, excess_return
                         FROM signals.chain_decision_current_outcome WHERE decision_uid = :uid
                     """),
-                    {"uid": uid},
+                    {"uid": binding.decision_uid},
                 ).mappings()
             }
             for horizon, row in sorted(recomputed.items()):
@@ -212,11 +216,22 @@ def reconcile_recorded(
                 if stored_row is None:
                     continue
                 latest = current.get(horizon)
-                if latest is None:
+                # Older retry batches may have only the first attempt's
+                # pending row. Use its existence to allow a correction, never
+                # its metrics. outcome_binding already verified this attempt.
+                if latest is None and not session.scalar(
+                    select(ChainOutcome.revision)
+                    .where(
+                        ChainOutcome.decision_uid == binding.decision_uid,
+                        ChainOutcome.horizon_sessions == horizon,
+                    )
+                    .limit(1)
+                ):
                     summary["unavailable"] += 1
                     continue
                 if (
-                    latest["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
+                    latest is not None
+                    and latest["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
                     and row["fill_reason"] != PRICE_BASIS_CONFLICT_REASON
                     and not decision_close_matches_reference(
                         code_bars,
@@ -228,9 +243,15 @@ def reconcile_recorded(
                 ):
                     summary["waiting_data"] += 1
                     continue
-                before = _published_metrics(latest)
+                before = _published_metrics(dict(latest)) if latest is not None else None
                 after = _published_metrics(row)
-                if before == after:
+                # Legacy imports intentionally have no attempt on the original revision.
+                # Native rows predating source attribution require one verified correction.
+                same_source = latest is not None and (
+                    latest["source_attempt_id"] == binding.attempt_id
+                    or (latest["source_attempt_id"] is None and latest["source_kind"] == "migrated_v1")
+                )
+                if before == after and same_source:
                     summary["unchanged"] += 1
                     continue
                 summary["affected"] += 1
@@ -247,7 +268,9 @@ def reconcile_recorded(
                         "exit_date": stored_row.exit_date.isoformat() if stored_row.exit_date else None,
                         "fill_status": stored_row.fill_status,
                     },
-                    "latest_revision": latest["revision"],
+                    "latest_revision": latest["revision"] if latest is not None else None,
+                    "previous_attempt_id": latest["source_attempt_id"] if latest is not None else None,
+                    "source_attempt_id": binding.attempt_id,
                     "published": before,
                     "recomputed": recomputed_metrics,
                 }
@@ -257,10 +280,11 @@ def reconcile_recorded(
                     continue
                 if chain.append_outcome_revision(
                     session,
-                    decision_uid=uid,
+                    decision_uid=binding.decision_uid,
+                    source_attempt_id=binding.attempt_id,
                     horizon=horizon,
                     row=row,
-                    expected=latest["expected_maturity_date"],
+                    expected=window[horizon - 1],
                     as_of=as_of,
                 ):
                     summary["revised"] += 1

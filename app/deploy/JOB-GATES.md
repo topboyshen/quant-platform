@@ -22,8 +22,8 @@ an env-only change to `0` plus a `qp-job@` restart; no schema change.
 
 | Downstream | Upstream | Max age |
 |---|---|---:|
-| `signals.rule_shadow` | `signals.eod` | 8h |
-| `signals.chain_snapshot` | `signals.eod` | 8h |
+| `signals.rule_shadow` | `signals.eod` or an executed `signals.eod_retry` | 8h |
+| `signals.chain_snapshot` | same EOD sources, with a verified timer batch | 8h |
 | `signals.chain_window` | `signals.chain_snapshot` | 8h |
 | `signals.acceptance` | `signals.outcomes` | 8h |
 
@@ -43,12 +43,41 @@ The date is read from explicit result fields (`decision_date`, `as_of`,
 `business_date`, `data_cutoff`, ...); callers that require same-day input must
 pass `expected_date`.
 
-A later failed or blocked run is always reported in the gate result as
+For the generic job gate, a later failed or blocked run is reported as
 `later_failure` and `latest_status`; it does not invalidate an older valid
 artifact by default. Callers that know the later failure invalidates their
 artifact can pass `require_latest_success=True` to get
 `upstream_superseded`. This avoids the opposite mistake of blocking every
 downstream job after a harmless retry failure.
+
+## EOD recovery
+
+`require_eod_success()` selects the most recent actual timer attempt across
+both EOD jobs. A successful retry with `retried=false` supplies no data and
+leaves the previous attempt in effect. A later running, failed or blocked
+attempt blocks consumption. The original failure remains in the job log.
+
+The selected job must point to a complete, successful `signals.eod_run`
+for the same open business day. The snapshot additionally verifies that
+every target belongs to the selected run's canonical timer batch and checks
+both the batch key and the run ID before writing a snapshot. If the two jobs
+finish out of start order, a mismatch between the selected job and the latest
+scheduled EOD attempt blocks the downstream job. Its gate records the job ID,
+`eod_run_id` and `batch_key` separately.
+
+Manual and API invocations receive separate manual batch keys. A scheduled
+retry requires an earlier EOD run marked `details.batch_source=timer` for
+that date. Historical rows without this marker cannot initiate that retry.
+The regression suite in `tests/test_eod_retry_gate_p1.py` exercises recovery,
+no-op retries, missing batches, closed days and mismatched attempts.
+
+The daily report, acceptance checks and shadow comparison use the same
+scheduled attempt for each day. Earlier attempts are retained for audit.
+For cumulative progress, the 15:50 Shanghai snapshot includes the day's
+scheduled decisions as pending. Prior days use only revisions visible before
+the cutoff. A retry owns its own pending horizons. Reconciling an older
+retry that lacks those records appends evidence only for the bound attempt.
+Two writers computing the same snapshot reuse one stored artifact.
 
 ## Evidence
 

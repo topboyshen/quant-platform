@@ -35,6 +35,8 @@ def legacy(tmp_path):
     ]
     (root / "instruments/all.txt").write_text("".join(f"{a}\t{b}\t{c}\n" for a, b, c in insts))
     (root / "instruments/csi300.txt").write_text("SH600000\t2026-11-02\t2026-11-10\nSH600519\t2026-11-02\t2026-11-10\n")
+    for name in ("csi500", "csi800", "csi1000"):
+        (root / f"instruments/{name}.txt").write_text("")
     closes = {
         "sh600000": [10, 10.5, 10.4, 10.6, 10.8, 11.0, 11.2],
         "sz000001": [5, 5, 5, 5, 5, 5, 4.9],

@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from qp.config import get_settings
-from qp.jobs.gates import require_job_success
+from qp.jobs.gates import require_eod_success, require_job_success
 from qp.jobs.registry import JobContext, job
 from qp.models.market import TradingDay
 from qp.signals.approved import build_previous_day_digest
@@ -33,7 +33,16 @@ def _gate(
     max_age_hours: float = 8.0,
     expected_date: dt.date | None = None,
     require_latest_success: bool = False,
+    require_chain: bool = False,
 ) -> dict:
+    if upstream == "signals.eod" and expected_date is not None:
+        return require_eod_success(
+            ctx.engine,
+            now=now_cst(),
+            expected_date=expected_date,
+            max_age_hours=max_age_hours,
+            require_chain=require_chain,
+        )
     return require_job_success(
         ctx.engine,
         upstream,
@@ -64,7 +73,12 @@ def eod_job(ctx: JobContext) -> dict:
             out["ok"] = True
             return out
         previous = previous_open_day(session, today)
-        out = run_eod(session, decision_date=today, previous_session=previous)
+        out = run_eod(
+            session,
+            decision_date=today,
+            previous_session=previous,
+            batch_source="timer" if ctx.trigger == "timer" else "manual",
+        )
         session.commit()
     out["calendar_source"] = calendar_source
     out["previous_session"] = previous.isoformat() if previous else None
@@ -83,7 +97,7 @@ def eod_retry_job(ctx: JobContext) -> dict:
         is_open, calendar_source = trading_day_status(session, today)
         if not is_open:
             return {"ok": True, "retried": False, "reason": "non_trading_day", "calendar_source": calendar_source}
-        latest, retryable = latest_retryable_run(session, today)
+        latest, retryable = latest_retryable_run(session, today, timer_only=ctx.trigger == "timer")
         if not retryable:
             return {
                 "ok": True,
@@ -93,7 +107,12 @@ def eod_retry_job(ctx: JobContext) -> dict:
                 "latest_outcome": getattr(latest, "decision_outcome", None),
             }
         previous = previous_open_day(session, today)
-        out = run_eod(session, decision_date=today, previous_session=previous)
+        out = run_eod(
+            session,
+            decision_date=today,
+            previous_session=previous,
+            batch_source="timer" if ctx.trigger == "timer" else "manual",
+        )
         session.commit()
     out.update({"ok": out["status"] != "failed", "retried": True, "calendar_source": calendar_source})
     return out
@@ -147,13 +166,24 @@ def chain_snapshot_job(ctx: JobContext) -> dict:
 
     if not chain.enabled():
         return {"ok": True, "skipped": "record_chain_disabled"}
-    gate = _gate(ctx, "signals.eod", expected_date=now_cst().date())
+    today = now_cst().date()
+    gate = _gate(ctx, "signals.eod", expected_date=today, require_chain=True)
     blocked = _blocked(gate)
     if blocked:
         return blocked
-    today = now_cst().date()
     with Session(ctx.engine) as session:
-        out = chain.build_snapshot(session, business_date=today)
+        out = chain.build_snapshot(
+            session,
+            business_date=today,
+            expected_batch_key=gate.get("batch_key"),
+            expected_run_id=gate.get("eod_run_id"),
+        )
+        if gate.get("batch_key") and out.get("reason") in ("no_batch", "upstream_eod_batch_mismatch"):
+            return {
+                "ok": False,
+                "blocked": "upstream_gate",
+                "gate": {**gate, "ok": False, "reason": "upstream_eod_batch_mismatch"},
+            }
         if out.get("ok"):
             from qp.signals import chain_compare
 

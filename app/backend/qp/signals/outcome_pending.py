@@ -82,9 +82,9 @@ def _pending_decisions(
         stmt = stmt.where(TargetDecision.decision_state == "allowed")
     if allowed_only and as_of is not None:
         # due-date queue: never let old incomplete decisions consume the limit
-        stmt = stmt.order_by(TargetDecision.decision_date, TargetDecision.code).limit(5000)
+        stmt = stmt.order_by(TargetDecision.decision_date, TargetDecision.code, TargetDecision.id).limit(5000)
         return _filter_due(session, list(session.execute(stmt).scalars()), as_of)[: max(1, int(limit))]
-    stmt = stmt.order_by(TargetDecision.decision_date, TargetDecision.code).limit(max(1, int(limit)))
+    stmt = stmt.order_by(TargetDecision.decision_date, TargetDecision.code, TargetDecision.id).limit(max(1, int(limit)))
     return list(session.execute(stmt).scalars())
 
 
@@ -297,6 +297,7 @@ def evaluate_pending(
     summary: dict[str, Any] = {
         "checked": 0,
         "inserted": 0,
+        "chain_unavailable": 0,
         "not_mature": 0,
         "waiting_data": 0,
         "unfilled": 0,
@@ -401,18 +402,25 @@ def evaluate_pending(
             summary["inserted"] += len(inserted)
             summary["unfilled"] += sum(1 for status in inserted.values() if status == "unfilled")
             if chain_on and inserted:
-                uid = chain.decision_uid_for(session, decision.decision_date, decision.code)
-                if uid:
-                    by_horizon = {row["horizon_sessions"]: row for row in outcomes}
-                    for horizon in inserted:
-                        chain.append_outcome_revision(
-                            session,
-                            decision_uid=uid,
-                            horizon=int(horizon),
-                            row=by_horizon[int(horizon)],
-                            expected=chain.expected_maturity(session, uid, int(horizon)),
-                            as_of=as_of,
-                        )
+                binding = chain.outcome_binding(session, decision)
+                if binding is None:
+                    summary["chain_unavailable"] += len(inserted)
+                    continue
+                window = [day for day in sessions_for_eval if day > decision.decision_date]
+                for row in outcomes:
+                    horizon = int(row["horizon_sessions"])
+                    if horizon not in inserted:
+                        continue
+                    if not chain.append_outcome_revision(
+                        session,
+                        decision_uid=binding.decision_uid,
+                        source_attempt_id=binding.attempt_id,
+                        horizon=horizon,
+                        row=row,
+                        expected=window[horizon - 1],
+                        as_of=as_of,
+                    ):
+                        summary["chain_unavailable"] += 1
         except Exception:
             summary["failed"] += 1
     summary["invalid_bars"] = invalid_bars[:DETAIL_LIMIT]

@@ -10,22 +10,18 @@ import datetime as dt
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from qp.models.chain import (
-    ChainAttempt,
     ChainBatch,
-    ChainDecision,
-    ChainEligibility,
-    ChainOutcome,
     ChainSnapshot,
     ChainSnapshotItem,
-    ChainState,
     ChainUniverseMember,
 )
 from qp.models.signals import EodRun
+from qp.signals import chain_read
 from qp.signals.chain_base import (
     CST,
     ELIGIBILITY_POLICY,
@@ -57,34 +53,27 @@ def _latest(rows: Iterable[Any], key, order) -> dict[Any, Any]:
     return best
 
 
-def _cumulative_progress(session: Session, cutoff: dt.datetime) -> dict[str, Any]:
-    """Verification progress across all decisions under the frozen eligibility policy.
+def _scheduled_decisions(session: Session, day: dt.date) -> list[dict[str, Any]]:
+    # The current EOD batch may be registered late (e.g. after a retry).
+    # Its T+20 result can never be due on the decision date itself.
+    return chain_read.decision_rows(session, horizon=max(HORIZONS), start=day, end=day, natural_only=True)
 
-    One row per eligible decision (latest eligibility, latest primary-horizon
-    outcome), independent of the snapshot's business date.  Legacy imports are
-    counted but reported separately so old and new rules stay distinguishable.
-    """
-    rows = (
-        session.execute(
-            text("""
-        SELECT d.decision_uid, d.trade_date, d.origin,
-               o.execution_state, o.result_state, o.expected_maturity_date
-        FROM signals.chain_decision d
-        JOIN signals.chain_decision_current_eligibility e
-          ON e.decision_uid = d.decision_uid AND e.policy_version = :policy
-        LEFT JOIN LATERAL (
-            SELECT execution_state, result_state, expected_maturity_date
-            FROM signals.chain_outcome
-            WHERE decision_uid = d.decision_uid AND horizon_sessions = :horizon
-            ORDER BY revision DESC LIMIT 1
-        ) o ON TRUE
-        WHERE e.verdict = 'eligible'
-    """),
-            {"policy": ELIGIBILITY_POLICY, "horizon": max(HORIZONS)},
+
+def _cumulative_progress(
+    session: Session, cutoff: dt.datetime, *, today: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Count today's admitted batch and earlier eligible decisions visible at cutoff."""
+    day = cutoff.astimezone(CST).date()
+    if today is None:
+        today = _scheduled_decisions(session, day)
+    rows = [
+        row
+        for row in chain_read.decision_rows(
+            session, horizon=max(HORIZONS), end=day - dt.timedelta(days=1), cutoff_at=cutoff, eligible_only=True
         )
-        .mappings()
-        .all()
-    )
+        if row["batch_source"] in ("timer", "legacy")
+    ]
+    rows.extend(row for row in today if row["verdict"] == "eligible")
     matured = waiting = expired = invalid = legacy = 0
     next_maturity: dt.date | None = None
     last_eligible: dt.date | None = None
@@ -93,13 +82,16 @@ def _cumulative_progress(session: Session, cutoff: dt.datetime) -> dict[str, Any
             last_eligible = row["trade_date"]
         if row["origin"] == "migrated_v1":
             legacy += 1
-        result = row["result_state"]
+        result = "pending_maturity" if row["trade_date"] == day else row["result_state"]
         expected = row["expected_maturity_date"]
-        if result == "matured":
+        if result == "matured" and row["execution_state"] == "filled" and not chain_read.unverified_native_fill(row):
             matured += 1
-        elif result == "expired_uncollected" or (expected is not None and expected < cutoff.date()):
+        elif result == "expired_uncollected":
             expired += 1
-        elif result in (None, "pending_maturity") or row["execution_state"] == "unverified":
+        elif result in (None, "pending_maturity"):
+            if expected is not None and expected < day:
+                expired += 1
+                continue
             waiting += 1
             if expected is not None and (next_maturity is None or expected < next_maturity):
                 next_maturity = expected
@@ -133,109 +125,70 @@ def _snapshot_body(
     session: Session, business_date: dt.date, batch: ChainBatch, cutoff: dt.datetime
 ) -> tuple[dict[str, Any], list[tuple[str, str, str | None, str | None]]]:
     """Assemble the deterministic snapshot body plus its expandable items."""
-    decisions = list(
-        session.scalars(
-            select(ChainDecision).where(
-                ChainDecision.trade_date == business_date, ChainDecision.batch_key == batch.batch_key
-            )
-        )
-    )
-    uids = [d.decision_uid for d in decisions]
+    decisions = [
+        row
+        for row in _scheduled_decisions(session, business_date)
+        if row["batch_key"] == batch.batch_key and row["universe_version"] == batch.universe_version
+    ]
     members = list(
         session.scalars(
             select(ChainUniverseMember).where(ChainUniverseMember.universe_version == batch.universe_version)
         )
     )
-    states = list(session.scalars(select(ChainState).where(ChainState.decision_uid.in_(uids)))) if uids else []
-    current_state = _latest(states, lambda r: (r.decision_uid, r.aspect), lambda r: r.state_seq)
-    eligibility = (
-        list(
-            session.scalars(
-                select(ChainEligibility).where(
-                    ChainEligibility.decision_uid.in_(uids), ChainEligibility.policy_version == ELIGIBILITY_POLICY
-                )
-            )
-        )
-        if uids
-        else []
-    )
-    current_eligibility = _latest(eligibility, lambda r: r.decision_uid, lambda r: r.evaluation_seq)
-    outcomes = list(session.scalars(select(ChainOutcome).where(ChainOutcome.decision_uid.in_(uids)))) if uids else []
-    latest_outcome = _latest(outcomes, lambda r: (r.decision_uid, r.horizon_sessions), lambda r: r.revision)
-    runs = (
-        session.execute(
-            select(EodRun.status, EodRun.finished_at)
-            .join(ChainAttempt, ChainAttempt.run_id == EodRun.run_id)
-            .where(ChainAttempt.decision_uid.in_(uids))
-        ).all()
-        if uids
-        else []
-    )
-    terminal = any(finished is not None for _, finished in runs)
+    run_ids = sorted({row["run_id"] for row in decisions})
+    finished = list(session.scalars(select(EodRun.finished_at).where(EodRun.run_id.in_(run_ids))))
+    terminal = bool(run_ids) and len(finished) == len(run_ids) and all(finished)
 
     funnel = {"checked": len(members), "triggered": 0, "risk_blocked": 0, "risk_allowed": 0, "admitted": 0}
     sample = {bucket: 0 for bucket in SAMPLE_BUCKETS}
     items: list[tuple[str, str, str | None, str | None]] = []
-    uid_by_code = {d.code: d.decision_uid for d in decisions}
+    uid_by_code = {d["code"]: d["decision_uid"] for d in decisions}
     for member in members:
         items.append(("funnel", "checked", uid_by_code.get(member.code), member.code))
 
     without_eligibility = 0
     matured_without_result = 0
     for decision in decisions:
-        uid = decision.decision_uid
-        signal = current_state.get((uid, "signal"))
-        risk = current_state.get((uid, "risk"))
-        triggered = bool(signal and signal.state == "triggered")
-        allowed = bool(risk and risk.state == "allowed")
-        entry = current_eligibility.get(uid)
+        uid, code = decision["decision_uid"], decision["code"]
+        triggered = decision["signal_state_source"] == "chain" and decision["signal_state"] == "triggered"
+        allowed = decision["risk_state_source"] == "chain" and decision["risk_state"] == "allowed"
+        verdict = decision["verdict"]
         if triggered:
             funnel["triggered"] += 1
-            items.append(("funnel", "triggered", uid, decision.code))
+            items.append(("funnel", "triggered", uid, code))
             if allowed:
                 funnel["risk_allowed"] += 1
-                items.append(("funnel", "risk_allowed", uid, decision.code))
+                items.append(("funnel", "risk_allowed", uid, code))
             else:
                 funnel["risk_blocked"] += 1
-                items.append(("funnel", "risk_blocked", uid, decision.code))
-        if entry is None:
+                items.append(("funnel", "risk_blocked", uid, code))
+        if verdict is None:
             if triggered:
                 without_eligibility += 1
+                items.append(("loss", "signal_decisions_without_eligibility", uid, code))
                 if allowed:
                     sample["attribution_pending"] += 1
-                    items.append(("sample", "attribution_pending", uid, decision.code))
+                    items.append(("sample", "attribution_pending", uid, code))
             continue
         if not (triggered and allowed):
             continue
-        if entry.verdict == "eligible":
+        if verdict == "eligible":
             funnel["admitted"] += 1
-            items.append(("funnel", "admitted", uid, decision.code))
-            outcome = latest_outcome.get((uid, max(HORIZONS)))
-            if outcome is None or outcome.result_state == "pending_maturity" or outcome.execution_state == "unverified":
-                bucket = "waiting_maturity"
-            elif outcome.result_state == "matured":
-                bucket = "qualified_matured"
-            elif outcome.result_state == "expired_uncollected":
-                bucket = "expired_uncollected"
-            else:
-                bucket = "invalid"
-            if (
-                outcome is not None
-                and outcome.expected_maturity_date
-                and outcome.expected_maturity_date < cutoff.date()
-                and bucket == "waiting_maturity"
-            ):
+            items.append(("funnel", "admitted", uid, code))
+            bucket = "waiting_maturity"
+            expected = decision["expected_maturity_date"]
+            if expected is not None and expected < business_date:
                 matured_without_result += 1
-        elif entry.verdict == "excluded":
+        elif verdict == "excluded":
             bucket = (
                 "historical_excluded"
-                if decision.origin == "migrated_v1" and entry.reason_code == "run_incomplete"
+                if decision["origin"] == "migrated_v1" and decision["reason_code"] == "run_incomplete"
                 else "other_excluded"
             )
         else:
             bucket = "attribution_pending"
         sample[bucket] += 1
-        items.append(("sample", bucket, uid, decision.code))
+        items.append(("sample", bucket, uid, code))
 
     loss = {
         "universe_members_without_decision": max(0, len(members) - len(decisions)),
@@ -245,11 +198,6 @@ def _snapshot_body(
     for member in members:
         if member.code not in uid_by_code:
             items.append(("loss", "universe_members_without_decision", None, member.code))
-    for decision in decisions:
-        if decision.decision_uid not in current_eligibility and (
-            current_state.get((decision.decision_uid, "signal")) is not None
-        ):
-            items.append(("loss", "signal_decisions_without_eligibility", decision.decision_uid, decision.code))
 
     body = {
         "business_date": business_date.isoformat(),
@@ -258,16 +206,24 @@ def _snapshot_body(
         "eligibility_policy_version": ELIGIBILITY_POLICY,
         "universe_version": batch.universe_version,
         "batch_keys": [batch.batch_key],
+        "eod_run_ids": run_ids,
         "status": "complete" if terminal else "incomplete",
         "funnel": funnel,
         "sample": sample,
-        "progress": _cumulative_progress(session, cutoff),
+        "progress": _cumulative_progress(session, cutoff, today=decisions),
         "loss": loss,
     }
     return body, items
 
 
-def build_snapshot(session: Session, *, business_date: dt.date, now: dt.datetime | None = None) -> dict[str, Any]:
+def build_snapshot(
+    session: Session,
+    *,
+    business_date: dt.date,
+    now: dt.datetime | None = None,
+    expected_batch_key: str | None = None,
+    expected_run_id: int | None = None,
+) -> dict[str, Any]:
     """Generate (or reuse) the single snapshot for a business day."""
     now = now or dt.datetime.now(dt.UTC)
     batch = session.scalar(
@@ -280,29 +236,17 @@ def build_snapshot(session: Session, *, business_date: dt.date, now: dt.datetime
         return {"ok": False, "reason": "no_batch"}
     cutoff = dt.datetime.combine(business_date, dt.time(15, 50), tzinfo=CST)
     body, items = _snapshot_body(session, business_date, batch, cutoff)
+    if (expected_batch_key is not None and batch.batch_key != expected_batch_key) or (
+        expected_run_id is not None and body["eod_run_ids"] != [expected_run_id]
+    ):
+        return {"ok": False, "reason": "upstream_eod_batch_mismatch"}
     digest = sha256_hex(canonical_json(body))
     snapshot_id = "snp_" + digest[:32]
-    existing = session.scalar(
-        select(ChainSnapshot.snapshot_id)
-        .where(
-            ChainSnapshot.business_date == business_date,
-            ChainSnapshot.protocol_version == PROTOCOL_VERSION,
-            ChainSnapshot.cutoff_at == cutoff,
-            ChainSnapshot.digest == digest,
-        )
-        .limit(1)
-    )
-    if existing:
-        return {
-            "ok": True,
-            "snapshot_id": existing,
-            "digest": digest,
-            "reused": True,
-            "status": body["status"],
-            "body": body,
-        }
-    session.add(
-        ChainSnapshot(
+    # The deterministic digest lets concurrent callers agree on ownership.
+    # PostgreSQL waits for the winning transaction to persist all its items.
+    inserted = session.scalar(
+        pg_insert(ChainSnapshot)
+        .values(
             snapshot_id=snapshot_id,
             business_date=business_date,
             cutoff_at=cutoff,
@@ -315,8 +259,26 @@ def build_snapshot(session: Session, *, business_date: dt.date, now: dt.datetime
             generated_at=now,
             generator_version=ENGINE_VERSION,
         )
+        .on_conflict_do_nothing()
+        .returning(ChainSnapshot.snapshot_id)
     )
-    session.flush()
+    if inserted is None:
+        existing = session.scalars(
+            select(ChainSnapshot.snapshot_id).where(
+                ChainSnapshot.business_date == business_date,
+                ChainSnapshot.protocol_version == PROTOCOL_VERSION,
+                ChainSnapshot.cutoff_at == cutoff,
+                ChainSnapshot.digest == digest,
+            )
+        ).one()
+        return {
+            "ok": True,
+            "snapshot_id": existing,
+            "digest": digest,
+            "reused": True,
+            "status": body["status"],
+            "body": body,
+        }
     for section, bucket, uid, code in items:
         session.execute(
             pg_insert(ChainSnapshotItem)

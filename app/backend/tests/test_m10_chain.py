@@ -825,7 +825,7 @@ def test_due_queue_skips_decisions_without_due_horizons(engine):
         from qp.signals.outcomes import _filter_due
 
         with Session(engine) as session:
-            decisions = list(session.scalars(select(TargetDecision)))
+            decisions = list(session.scalars(select(TargetDecision).where(TargetDecision.id.in_([old_id, new_id]))))
             due = _filter_due(session, decisions, DAY + dt.timedelta(days=4))
         assert [d.id for d in due] == [new_id]
         assert old_id not in {d.id for d in due}
@@ -1482,3 +1482,92 @@ def test_etf_pool_defaults_to_legacy_when_switch_is_off(engine, client, chain_on
     assert len(body["items"]) == 40
     states = {item["code"]: item["state"] for item in body["items"]}
     assert states["510300"] == "allowed" and states["159915"] == "blocked"
+
+
+def test_concurrent_reconciliation_publishes_one_revision_with_its_attempt(engine, chain_on):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    _cleanup(engine)
+    _calendar(engine, DAY)
+    run_id = _run(engine)
+    _insert_targets(engine, run_id)
+    end = DAY + dt.timedelta(days=1)
+    start = Barrier(2)
+
+    def prices(close):
+        return _BarSource([DailyBar(DAY, 1, 1, 1, 1, 1000), DailyBar(end, 1, 1.1, 1, close, 1000)])
+
+    def worker(_):
+        with Session(engine) as session:
+            start.wait(timeout=10)
+            out = reconcile_recorded(session, decision_date=DAY, as_of=end, fetcher=prices(1.05))
+            session.commit()
+            return out
+
+    try:
+        with Session(engine) as session:
+            chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+            assert evaluate_pending(session, decision_date=DAY, as_of=end, fetcher=prices(1))["inserted"] == 1
+            session.commit()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(worker, range(2)))
+        assert all(r["ok"] for r in results)
+        assert sorted(r["revised"] for r in results) == [0, 1]
+        with Session(engine) as session:
+            rows = session.execute(
+                select(ChainOutcome.revision, ChainAttempt.run_id)
+                .outerjoin(ChainAttempt, ChainAttempt.attempt_id == ChainOutcome.source_attempt_id)
+                .where(ChainOutcome.horizon_sessions == 1)
+                .order_by(ChainOutcome.revision)
+            ).all()
+            assert rows == [(1, run_id), (2, run_id), (3, run_id)]
+    finally:
+        _cleanup(engine)
+        with Session(engine) as session:
+            session.execute(
+                DecisionOutcome.__table__.delete().where(
+                    DecisionOutcome.decision_id.in_(select(TargetDecision.id).where(TargetDecision.run_id == run_id))
+                )
+            )
+            session.commit()
+
+
+def test_two_concurrent_snapshot_writers_reuse_the_same_artifact(engine, chain_on):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy import event
+
+    from qp.models.chain import ChainSnapshot
+
+    _cleanup(engine)
+    _calendar(engine, DAY)
+    run_id = _run(engine)
+    with Session(engine) as session:
+        chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+        session.commit()
+
+    before_insert = Barrier(2)
+
+    def synchronize(_conn, _cursor, statement, *_args):
+        if statement.startswith("INSERT INTO signals.chain_snapshot ("):
+            before_insert.wait(timeout=10)
+
+    def generate(_):
+        with Session(engine) as session:
+            out = chain.build_snapshot(session, business_date=DAY)
+            session.commit()
+            return out
+
+    event.listen(engine, "before_cursor_execute", synchronize)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(generate, range(2)))
+        assert {out["reused"] for out in results} == {True, False}
+        assert len({out["snapshot_id"] for out in results}) == 1
+        with Session(engine) as session:
+            assert session.scalar(select(func.count()).select_from(ChainSnapshot)) == 1
+    finally:
+        event.remove(engine, "before_cursor_execute", synchronize)
+        _cleanup(engine)

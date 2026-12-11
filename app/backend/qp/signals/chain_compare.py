@@ -15,31 +15,41 @@ from sqlalchemy.orm import Session
 
 from qp.models.chain import ChainSnapshot
 from qp.models.signals import DecisionOutcome, EodRun, TargetDecision
+from qp.signals.chain_base import scheduled_run, scheduled_run_filter
 
 
 def _legacy_counts(session: Session, business_date: dt.date) -> dict[str, int]:
+    run = scheduled_run(session, business_date)
+    # Count every target of the selected run, including any missing from the
+    # chain. The separate run count retains evidence of earlier attempts.
+    scope = (TargetDecision.decision_date == business_date, TargetDecision.run_id == (run.run_id if run else None))
     rows = dict(
         session.execute(
-            select(TargetDecision.decision_state, func.count())
-            .where(TargetDecision.decision_date == business_date)
-            .group_by(TargetDecision.decision_state)
-        ).all()
+            select(TargetDecision.decision_state, func.count()).where(*scope).group_by(TargetDecision.decision_state)
+        )
+        .tuples()
+        .all()
     )
     triggered = (
         session.scalar(
-            select(func.count())
-            .select_from(TargetDecision)
-            .where(TargetDecision.decision_date == business_date, TargetDecision.raw_trigger_count > 0)
+            select(func.count()).select_from(TargetDecision).where(*scope, TargetDecision.raw_trigger_count > 0)
         )
         or 0
     )
-    runs = session.scalar(select(func.count()).select_from(EodRun).where(EodRun.decision_date == business_date)) or 0
+    runs = (
+        session.scalar(
+            select(func.count())
+            .select_from(EodRun)
+            .where(EodRun.decision_date == business_date, scheduled_run_filter())
+        )
+        or 0
+    )
     outcomes = (
         session.scalar(
             select(func.count())
             .select_from(DecisionOutcome)
             .join(TargetDecision, TargetDecision.id == DecisionOutcome.decision_id)
-            .where(TargetDecision.decision_date == business_date)
+            .where(*scope)
         )
         or 0
     )

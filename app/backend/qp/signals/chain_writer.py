@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -32,7 +32,6 @@ from qp.signals.chain_base import (
     RULE_VERSION,
     WINDOW_EARLIEST,
     _append_state,
-    _attempt_run_statuses,
     _ensure_batch,
     _ensure_policies,
     _ensure_universe,
@@ -125,6 +124,7 @@ def _append_eligibility(
             rule_version=RULE_VERSION,
             universe_version=universe,
             evaluated_at=now,
+            created_at=now,
             evaluation_seq=seq,
         )
     )
@@ -141,25 +141,45 @@ def _materialise_outcomes(
     sessions: Sequence[dt.date],
     now: dt.datetime,
 ) -> int:
-    existing = set(
-        session.scalars(select(ChainOutcome.horizon_sessions).where(ChainOutcome.decision_uid == decision_uid)).all()
+    # Revisions are numbered across the decision, but a retry needs its own
+    # pending evidence. A delayed, non-canonical registration must not reset it.
+    canonical = session.scalar(
+        text("SELECT attempt_id FROM signals.chain_decision_canonical_attempt WHERE decision_uid = :uid"),
+        {"uid": decision_uid},
     )
+    if canonical != attempt_id:
+        return 0
+    existing = {
+        horizon: (revision, seen)
+        for horizon, revision, seen in session.execute(
+            select(
+                ChainOutcome.horizon_sessions,
+                func.max(ChainOutcome.revision),
+                func.bool_or(ChainOutcome.source_attempt_id == attempt_id),
+            )
+            .where(ChainOutcome.decision_uid == decision_uid)
+            .group_by(ChainOutcome.horizon_sessions)
+        )
+    }
     created = 0
     for horizon in HORIZONS:
-        if horizon in existing:
+        latest, seen = existing.get(horizon, (0, False))
+        if seen:
             continue
+        revision = latest + 1
         session.add(
             ChainOutcome(
-                outcome_uid=_uid("oc_", {"decision_uid": decision_uid, "horizon": horizon, "revision": 1}),
+                outcome_uid=_uid("oc_", {"decision_uid": decision_uid, "horizon": horizon, "revision": revision}),
                 decision_uid=decision_uid,
                 source_attempt_id=attempt_id,
                 horizon_sessions=horizon,
-                revision=1,
+                revision=revision,
                 execution_state="unverified",
                 result_state="pending_maturity",
                 expected_maturity_date=sessions[horizon - 1] if len(sessions) >= horizon else None,
                 source_kind="native",
-                revision_reason="initial",
+                revision_reason="initial" if revision == 1 else "retry",
+                created_at=now,
             )
         )
         created += 1
@@ -244,7 +264,7 @@ def register_run(
     batch_key = _ensure_batch(session, run, universe, source, now)
     sessions = _upcoming_open_days(session, run.decision_date)
     counts = {"decisions": 0, "attempts": 0, "states": 0, "eligible": 0, "outcomes": 0, "evidence_links": 0}
-    for row in decisions:
+    for row in sorted(decisions, key=lambda row: str(row["code"])):
         code = str(row["code"])
         uid = decision_uid(run.decision_date, code, batch_key, RULE_VERSION, universe)
         expected = input_evidence_digest(
@@ -274,6 +294,10 @@ def register_run(
             )
             .on_conflict_do_nothing(index_elements=["decision_uid"])
         )
+        # Multiple run_ids may append to the same decision. Serialize the
+        # sequence allocation with collectors and other attempts before
+        # inserting child rows (which acquire their own FK locks).
+        session.scalar(select(ChainDecision.decision_uid).where(ChainDecision.decision_uid == uid).with_for_update())
         counts["decisions"] += 1
         if _record_decision_evidence(session, run=run, code=code, decision_uid=uid, expected_sha256=expected, now=now):
             counts["evidence_links"] += 1
@@ -319,7 +343,6 @@ def register_run(
                 basis=basis,
             ):
                 counts["states"] += 1
-        statuses = _attempt_run_statuses(session, uid)
         eligibility_id = _append_eligibility(
             session,
             decision_uid=uid,
@@ -327,7 +350,7 @@ def register_run(
             run=run,
             batch_key=batch_key,
             universe=universe,
-            statuses=statuses,
+            statuses=[run.status],
             now=now,
         )
         if (
@@ -347,6 +370,37 @@ def register_run(
     return {"enabled": True, "batch_key": batch_key, "universe_version": universe, "run_status": run_status, **counts}
 
 
+class OutcomeBinding(NamedTuple):
+    decision_uid: str
+    attempt_id: str
+
+
+def outcome_binding(session: Session, decision: TargetDecision) -> OutcomeBinding | None:
+    """Resolve the actual source row. Never publish an older retry or infer a batch from its date."""
+    matches = session.execute(
+        text("""
+            SELECT d.origin, a.decision_uid, a.attempt_id, c.attempt_id AS canonical_id
+              FROM signals.chain_attempt a
+              JOIN signals.chain_decision d USING (decision_uid)
+              LEFT JOIN signals.chain_decision_canonical_attempt c USING (decision_uid)
+             WHERE a.run_id = :run_id AND d.trade_date = :day AND d.code = :code
+               AND d.attribution_status = 'confirmed'
+               AND (d.origin = 'native' OR a.source_decision_id = :source_id)
+             ORDER BY (d.origin = 'native') DESC
+             LIMIT 2
+        """),
+        {"run_id": decision.run_id, "day": decision.decision_date, "code": decision.code, "source_id": decision.id},
+    ).all()
+    # An import may mirror an already-native attempt. Only the native decision
+    # receives further revisions. Ambiguity within the same origin fails closed.
+    if not matches or (len(matches) > 1 and matches[0].origin == matches[1].origin):
+        return None
+    match = matches[0]
+    if match.attempt_id != match.canonical_id:
+        return None
+    return OutcomeBinding(match.decision_uid, match.attempt_id)
+
+
 def append_outcome_revision(
     session: Session,
     *,
@@ -356,9 +410,19 @@ def append_outcome_revision(
     expected: dt.date | None,
     as_of: dt.date,
     now: dt.datetime | None = None,
+    source_attempt_id: str | None = None,
 ) -> bool:
-    """Append the result revision for one horizon; the pending row is never updated."""
+    """Append for the canonical attempt only, keeping the original pending row immutable."""
     now = now or dt.datetime.now(dt.UTC)
+    origin = session.scalar(
+        select(ChainDecision.origin).where(ChainDecision.decision_uid == decision_uid).with_for_update()
+    )
+    canonical = session.scalar(
+        text("SELECT attempt_id FROM signals.chain_decision_canonical_attempt WHERE decision_uid = :uid"),
+        {"uid": decision_uid},
+    )
+    if not canonical or (source_attempt_id is not None and source_attempt_id != canonical):
+        return False
     latest = (
         session.scalar(
             select(func.max(ChainOutcome.revision)).where(
@@ -367,14 +431,15 @@ def append_outcome_revision(
         )
         or 0
     )
-    if latest == 0:
+    # History imported before maturity has no synthetic pending revision.
+    if latest == 0 and (origin != "migrated_v1" or source_attempt_id is None):
         return False
     filled = row.get("fill_status") == "filled"
     session.add(
         ChainOutcome(
             outcome_uid=_uid("oc_", {"decision_uid": decision_uid, "horizon": horizon, "revision": latest + 1}),
             decision_uid=decision_uid,
-            source_attempt_id=None,
+            source_attempt_id=canonical,
             horizon_sessions=horizon,
             revision=latest + 1,
             execution_state="filled" if filled else "unfilled",
@@ -391,7 +456,9 @@ def append_outcome_revision(
             excess_return=row.get("excess_return"),
             fill_reason=row.get("fill_reason"),
             invalid_reason=None if filled else (row.get("fill_reason") or "unfilled"),
-            revision_reason="late_result" if expected and as_of > expected else "correction",
+            revision_reason="initial"
+            if latest == 0
+            else ("late_result" if expected and as_of > expected else "correction"),
             source_kind="native",
             created_at=now,
         )
@@ -406,32 +473,31 @@ def reconcile_expired(session: Session, *, as_of: dt.date, now: dt.datetime | No
         return 0
     now = now or dt.datetime.now(dt.UTC)
     rows = session.execute(
-        select(
-            ChainOutcome.decision_uid,
-            ChainOutcome.horizon_sessions,
-            ChainOutcome.expected_maturity_date,
-            ChainOutcome.revision,
-        ).where(ChainOutcome.expected_maturity_date < as_of, ChainOutcome.execution_state == "unverified")
+        text("""
+            SELECT o.decision_uid, o.horizon_sessions, o.expected_maturity_date, o.revision, c.attempt_id
+              FROM signals.chain_decision_current_outcome o
+              JOIN signals.chain_decision_canonical_attempt c USING (decision_uid)
+             WHERE o.expected_maturity_date < :day AND o.execution_state = 'unverified'
+             ORDER BY o.decision_uid, o.horizon_sessions
+        """),
+        {"day": as_of},
     ).all()
-    latest = {
-        (uid, horizon): revision
-        for uid, horizon, _, revision in session.execute(
-            select(
-                ChainOutcome.decision_uid,
-                ChainOutcome.horizon_sessions,
-                ChainOutcome.expected_maturity_date,
-                ChainOutcome.revision,
-            )
-        ).all()
-    }
     appended = 0
-    for uid, horizon, expected, revision in rows:
-        if latest.get((uid, horizon)) != revision:
+    for uid, horizon, expected, revision, attempt_id in rows:
+        # A collector or another sweep may have published while we waited.
+        session.scalar(select(ChainDecision.decision_uid).where(ChainDecision.decision_uid == uid).with_for_update())
+        current = session.scalar(
+            select(func.max(ChainOutcome.revision)).where(
+                ChainOutcome.decision_uid == uid, ChainOutcome.horizon_sessions == horizon
+            )
+        )
+        if current != revision:
             continue
         session.add(
             ChainOutcome(
                 outcome_uid=_uid("oc_", {"decision_uid": uid, "horizon": horizon, "revision": revision + 1}),
                 decision_uid=uid,
+                source_attempt_id=attempt_id,
                 horizon_sessions=horizon,
                 revision=revision + 1,
                 execution_state="expired",
@@ -459,7 +525,7 @@ def expected_maturity(session: Session, decision_uid: str, horizon: int) -> dt.d
 
 
 def decision_uid_for(session: Session, decision_date: dt.date, code: str) -> str | None:
-    """Find the chain identity for a legacy decision row (natural batch first)."""
+    """Date-only lookup for historical read callers. Writers must use outcome_binding."""
     natural = natural_batch_key(decision_date)
     uid = session.scalar(
         select(ChainDecision.decision_uid)

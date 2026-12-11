@@ -3,7 +3,8 @@
 
 C1 = all v1 allowed weekly-MACD events (281), decision = first allowed date.
 C2 = C1 subset with first_level=critical (44), same decision date.
-C3 = never-allowed weekly-MACD events (260), decision = first_decision_date.
+C3 = initially blocked weekly-MACD events (305), decision = first_decision_date.
+The 260 never-allowed events are reported only as a retrospective count.
 C4 (daily MACD) is out of scope this round and does not block C1-C3.
 
 Entry/exit, costs, week clustering and bootstrap are imported unchanged from
@@ -29,6 +30,7 @@ import csv
 import datetime as dt
 import hashlib
 import json
+import math
 import statistics
 import sys
 from collections import Counter, defaultdict
@@ -48,7 +50,9 @@ EXPECTED_SNAPSHOT_SHA256 = qa.EXPECTED_SNAPSHOT_SHA256
 EXPECTED_EVENTS_SHA256 = "bd5b2d47e56bce9f1a632faa2f63c8a32ebef0fe337eaf91a491e1ab5b2a591e"
 EXPECTED_ROWS = 541
 EXPECTED_ALLOWED = 281
-EXPECTED_BLOCKED = 260
+EXPECTED_FIRST_BLOCKED = 305
+EXPECTED_NEVER_ALLOWED = 260
+C3_DEFINITION = "allowed_first=False weekly MACD events; decision=first_decision_date"
 EXPECTED_CRITICAL_ALLOWED = 44
 
 HORIZON = 20
@@ -73,8 +77,9 @@ def load_rows(path: Path) -> list[dict]:
         return list(csv.DictReader(handle))
 
 
-def event_from_row(row: dict, decision_date: dt.date) -> qa.Event:
-    allowed_first = str(row.get("allowed_first", "")).strip().lower() == "true"
+def event_from_row(row: dict, decision_date: dt.date, allowed_first: bool) -> qa.Event:
+    # Phase 3 uses first_allowed_date as its entry and clustering anchor.
+    # For the C3 counterfactual that anchor is the first *blocked* decision.
     return qa.Event(
         code=str(row["code"]).strip(),
         name=str(row.get("name", "")).strip(),
@@ -87,25 +92,64 @@ def event_from_row(row: dict, decision_date: dt.date) -> qa.Event:
     )
 
 
+def event_flag(row: dict, field: str) -> bool:
+    value = str(row.get(field, "")).strip().lower()
+    if value not in {"true", "false"}:
+        raise ValueError(f"invalid {field}: {row['code']}@{row['data_date']}")
+    return value == "true"
+
+
 def build_candidates(rows: list[dict]) -> dict[str, list[qa.Event]]:
     c1 = []
     c3 = []
     for row in rows:
-        allowed = str(row.get("allowed_any", "")).strip().lower() == "true"
-        if allowed:
-            dates = sorted(qa.parse_date(item) for item in str(row.get("allowed_dates", "")).split("|") if item.strip())
-            if not dates:
-                raise ValueError(f"allowed_any=True without allowed_dates: {row['code']}@{row['data_date']}")
-            c1.append(event_from_row(row, dates[0]))
-        else:
-            c3.append(event_from_row(row, qa.parse_date(row["first_decision_date"])))
+        first_day = qa.parse_date(row["first_decision_date"])
+        allowed_first = event_flag(row, "allowed_first")
+        if not allowed_first:
+            c3.append(event_from_row(row, first_day, allowed_first))
+
+        # An initially blocked event can subsequently enter C1/C2 at a later date.
+        dates = sorted(qa.parse_date(item) for item in str(row.get("allowed_dates", "")).split("|") if item.strip())
+        if event_flag(row, "allowed_any") != bool(dates):
+            raise ValueError(f"allowed_any disagrees with allowed_dates: {row['code']}@{row['data_date']}")
+        if (dates and dates[0] < first_day) or allowed_first != (first_day in dates):
+            raise ValueError(f"allowed_first disagrees with allowed_dates: {row['code']}@{row['data_date']}")
+        if dates:
+            c1.append(event_from_row(row, dates[0], allowed_first))
     c2 = [event for event in c1 if event.first_level == "critical"]
     return {"C1": c1, "C2": c2, "C3": c3}
 
 
+def weekly_protocol(rows: list[dict]) -> dict:
+    return {
+        "version": "phase4.first-decision.v2",
+        "C3": C3_DEFINITION,
+        "historical_C3": {
+            "definition": "allowed_any=False; retrospective only, excluded from candidate tests",
+            "n_events": sum(not event_flag(row, "allowed_any") for row in rows),
+        },
+    }
+
+
+def write_analysis(path: Path, output: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as handle:
+        json.dump(output, handle, ensure_ascii=False, indent=2, default=str)
+
+
 def compute_horizon(events: list[qa.Event], calendar, bars, cost):
     benchmark = bars.get(qa.BENCHMARK_CODE, {})
-    return [qa.horizon_result(event, HORIZON, calendar, bars, benchmark, cost) for event in events]
+    results = [qa.horizon_result(event, HORIZON, calendar, bars, benchmark, cost) for event in events]
+    for item in results:
+        if item.status == "missing_benchmark" and item.net is not None:
+            # Phase 4 tests absolute returns. Only the auxiliary excess needs a benchmark.
+            item.status = "matured"
+        if item.status in {"missing_price", "unfillable"}:
+            # Phase 3 collapses missing entry and missing exit into one status.
+            # Recover entry feasibility without consulting the future exit price.
+            entry = bars.get(item.event.code, {}).get(item.entry_date)
+            item.entry_price = entry.open if entry and qa.simulate(entry.open, entry.open, cost) else None
+    return results
 
 
 def cluster_values(results, cost_name: str) -> list[dict]:
@@ -124,25 +168,31 @@ def leave_one_year_out(clusters: list[dict]) -> dict:
     return out
 
 
-def capacity_count(results) -> dict:
-    """Maximum number of non-overlapping 20-trading-day full positions.
-
-    Greedy earliest entry first; equal holding lengths make it optimal.
-    """
-    matured = [item for item in results if item.status == "matured" and item.net is not None]
-    matured.sort(key=lambda item: (item.entry_date, item.event.code, item.event.data_date))
+def capacity_slots(results) -> list[qa.HorizonResult]:
+    """Reserve each fillable entry through T+20, even if its eventual return is unknown."""
+    entries = [
+        item for item in results
+        if item.entry_date is not None and item.exit_date is not None and item.entry_price is not None
+    ]
+    entries.sort(key=lambda item: (item.entry_date, item.event.code, item.event.data_date))
     selected = []
     last_exit = None
-    for item in matured:
+    for item in entries:
         if last_exit is None or item.entry_date > last_exit:
             selected.append(item)
             last_exit = item.exit_date
+    return selected
+
+
+def capacity_count(results) -> dict:
+    selected = capacity_slots(results)
     per_year = Counter(item.entry_date.year for item in selected)
     years = {str(year): per_year.get(year, 0) for year in (*FULL_YEARS, PARTIAL_YEAR)}
     full_values = [per_year.get(year, 0) for year in FULL_YEARS]
     return {
         "rule": "one 300k position at a time; earliest entry first; skip signals while a position is open",
-        "n_matured_events": len(matured),
+        "n_matured_events": sum(item.status == "matured" for item in results),
+        "n_unpriced_selected": sum(item.net is None for item in selected),
         "n_selected": len(selected),
         "per_year": years,
         "full_year_median": statistics.median(full_values),
@@ -153,52 +203,46 @@ def capacity_count(results) -> dict:
     }
 
 
-def capacity_compounding(results) -> dict:
-    """Compound net returns of capacity-selected trades within each full year."""
-    matured = [item for item in results if item.status == "matured" and item.net is not None]
-    matured.sort(key=lambda item: (item.entry_date, item.event.code, item.event.data_date))
-    selected = []
-    last_exit = None
-    for item in matured:
-        if last_exit is None or item.entry_date > last_exit:
-            selected.append(item)
-            last_exit = item.exit_date
-    per_year: dict[int, list[float]] = defaultdict(list)
+def capacity_compounding(results, *, include_partial=True) -> dict:
+    """An unknown selected exit invalidates its year's and any enclosing period's return."""
+    selected = capacity_slots(results)
+    per_year: dict[int, list[float | None]] = defaultdict(list)
     for item in selected:
         per_year[item.entry_date.year].append(item.net)
     years = {}
     compound = 1.0
-    for year in (*FULL_YEARS, PARTIAL_YEAR):
+    for year in (*FULL_YEARS, PARTIAL_YEAR) if include_partial else FULL_YEARS:
         values = per_year.get(year, [])
-        if values:
-            product = 1.0
-            for value in values:
-                product *= 1.0 + value
-            years[str(year)] = {
-                "n_trades": len(values),
-                "compounded_return": product - 1.0,
-                "profit_300k": (product - 1.0) * NOTIONAL,
-            }
-            if year in FULL_YEARS:
-                compound *= product
-        else:
-            years[str(year)] = {"n_trades": 0, "compounded_return": 0.0, "profit_300k": 0.0}
+        product = None if None in values else math.prod(1.0 + value for value in values)
+        years[str(year)] = {
+            "n_trades": len(values),
+            "compounded_return": product - 1.0 if product is not None else None,
+            "profit_300k": (product - 1.0) * NOTIONAL if product is not None else None,
+        }
+        if year in FULL_YEARS:
+            compound = compound * product if compound is not None and product is not None else None
     return {
         "rule": "compound selected trade net returns within each year; one 300k position at a time",
         "years": years,
-        "compound_2020_2025": compound - 1.0,
-        "annualized_2020_2025": compound ** (1.0 / len(FULL_YEARS)) - 1.0,
-        "profit_300k_2020_2025": (compound - 1.0) * NOTIONAL,
+        "compound_2020_2025": compound - 1.0 if compound is not None else None,
+        "annualized_2020_2025": compound ** (1.0 / len(FULL_YEARS)) - 1.0 if compound is not None else None,
+        "profit_300k_2020_2025": (compound - 1.0) * NOTIONAL if compound is not None else None,
         "n_selected": len(selected),
     }
 
 
-def holm(entries: dict[str, float], alpha: float = 0.05) -> dict:
-    ordered = sorted(entries.items(), key=lambda item: item[1])
-    total = len(ordered)
+def holm(entries: dict[str, float | None], alpha: float = 0.05) -> dict:
+    ordered = sorted(entries.items(), key=lambda item: item[1] if item[1] is not None else math.inf)
+    total = len(entries)
     adjusted_so_far = 0.0
     out = {}
     for rank, (name, p_value) in enumerate(ordered, start=1):
+        if p_value is None:
+            out[name] = {
+                "p_two_sided": None, "rank": None, "holm_threshold": None,
+                "holm_adjusted_p": None, "reject": False,
+            }
+            continue
         threshold = alpha / (total - rank + 1)
         adjusted = min(1.0, p_value * (total - rank + 1))
         adjusted_so_far = max(adjusted_so_far, adjusted)
@@ -226,20 +270,21 @@ def summarize(name: str, events: list[qa.Event], calendar, bars) -> dict:
     double_median_boot = qa.bootstrap_stat(double_values, statistics.median)
     loo = leave_one_year_out(clusters)
     capacity = capacity_count(primary)
-    single_amount = statistics.median(values) * NOTIONAL
-    annual_amount = capacity["full_year_median"] * single_amount
+    single_amount = median_boot["value"] * NOTIONAL if values else None
+    annual_amount = capacity["full_year_median"] * single_amount if single_amount is not None else None
     years_with_sample = sorted({cluster["year"] for cluster in clusters})
 
     return {
         "definition": {
             "C1": "v1 allowed_any=True weekly MACD events; decision=first allowed date",
             "C2": "C1 subset with first_level=critical; decision=first allowed date",
-            "C3": "allowed_any=False weekly MACD events; decision=first_decision_date",
+            "C3": C3_DEFINITION,
         }[name],
         "n_events": len(events),
         "n_matured": sum(1 for item in primary if item.status == "matured"),
         "n_pending": sum(1 for item in primary if item.status == "pending"),
         "n_missing_price": sum(1 for item in primary if item.status == "missing_price"),
+        "n_missing_benchmark": sum(item.net is not None and item.benchmark_net is None for item in primary),
         "n_clusters": len(clusters),
         "years_with_sample": years_with_sample,
         "n_years": len(years_with_sample),
@@ -263,7 +308,7 @@ def summarize(name: str, events: list[qa.Event], calendar, bars) -> dict:
             "median_ci_high": double_median_boot["ci_high"],
         },
         "leave_one_year_out_mean": loo,
-        "leave_one_year_out_all_positive": all(value is not None and value > 0 for value in loo.values()),
+        "leave_one_year_out_all_positive": bool(loo) and all(value is not None and value > 0 for value in loo.values()),
         "capacity": capacity,
         "compounding": capacity_compounding(primary),
         "money": {
@@ -271,11 +316,11 @@ def summarize(name: str, events: list[qa.Event], calendar, bars) -> dict:
             "annual_count_full_year_median": capacity["full_year_median"],
             "annual_amount": annual_amount,
             "annual_target": ANNUAL_TARGET,
-            "coverage_ratio": annual_amount / ANNUAL_TARGET,
+            "coverage_ratio": annual_amount / ANNUAL_TARGET if annual_amount is not None else None,
         },
         "sample_ok": len(clusters) >= MIN_CLUSTERS[name] and len(years_with_sample) >= 3,
-        "positive_ok": mean_boot["value"] > 0 and median_boot["value"] > 0,
-        "double_positive_ok": double_mean_boot["value"] > 0 and double_median_boot["value"] > 0,
+        "positive_ok": bool(values) and mean_boot["value"] > 0 and median_boot["value"] > 0,
+        "double_positive_ok": bool(double_values) and double_mean_boot["value"] > 0 and double_median_boot["value"] > 0,
     }
 
 
@@ -283,20 +328,22 @@ def cmd_selfcheck(args) -> int:
     print(f"events_sha256: {sha256_file(args.events)}")
     print(f"snapshot_sha256: {sha256_file(args.snapshot)}")
     rows = load_rows(args.events)
-    allowed = [row for row in rows if str(row.get("allowed_any", "")).strip().lower() == "true"]
-    blocked = [row for row in rows if str(row.get("allowed_any", "")).strip().lower() != "true"]
-    critical_allowed = [row for row in allowed if row.get("first_level") == "critical"]
+    candidates = build_candidates(rows)
+    allowed, critical_allowed, first_blocked = (candidates[key] for key in ("C1", "C2", "C3"))
+    historical = weekly_protocol(rows)["historical_C3"]
     print(f"rows: {len(rows)}")
     print(f"allowed: {len(allowed)}")
-    print(f"blocked: {len(blocked)}")
+    print(f"first_blocked: {len(first_blocked)}")
+    print(f"never_allowed (retrospective): {historical['n_events']}")
     print(f"critical_allowed: {len(critical_allowed)}")
-    print(f"blocked_first_level: {dict(Counter(row.get('first_level') for row in blocked))}")
+    print(f"blocked_first_level: {dict(Counter(event.first_level for event in first_blocked))}")
     checks = [
         (sha256_file(args.snapshot) == EXPECTED_SNAPSHOT_SHA256, "snapshot hash"),
         (sha256_file(args.events) == EXPECTED_EVENTS_SHA256, "events hash"),
         (len(rows) == EXPECTED_ROWS, "rows 541"),
         (len(allowed) == EXPECTED_ALLOWED, "allowed 281"),
-        (len(blocked) == EXPECTED_BLOCKED, "blocked 260"),
+        (len(first_blocked) == EXPECTED_FIRST_BLOCKED, "first blocked 305"),
+        (historical["n_events"] == EXPECTED_NEVER_ALLOWED, "never allowed 260"),
         (len(critical_allowed) == EXPECTED_CRITICAL_ALLOWED, "critical allowed 44"),
     ]
     for ok, label in checks:
@@ -308,6 +355,8 @@ def cmd_analyze(args) -> int:
     if not args.confirm_analysis:
         print("refusing to run without --confirm-analysis", file=sys.stderr)
         return 2
+    if args.out.exists():
+        raise SystemExit(f"output already exists: {args.out}")
     rows = load_rows(args.events)
     if sha256_file(args.snapshot) != EXPECTED_SNAPSHOT_SHA256:
         raise SystemExit("snapshot hash mismatch")
@@ -315,7 +364,7 @@ def cmd_analyze(args) -> int:
         raise SystemExit("events hash mismatch")
 
     candidates = build_candidates(rows)
-    expected = {"C1": EXPECTED_ALLOWED, "C2": EXPECTED_CRITICAL_ALLOWED, "C3": EXPECTED_BLOCKED}
+    expected = {"C1": EXPECTED_ALLOWED, "C2": EXPECTED_CRITICAL_ALLOWED, "C3": EXPECTED_FIRST_BLOCKED}
     for name, events in candidates.items():
         if len(events) != expected[name]:
             raise SystemExit(f"{name} event count {len(events)} != {expected[name]}")
@@ -344,6 +393,7 @@ def cmd_analyze(args) -> int:
     output = {
         "meta": {
             "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "weekly_protocol": weekly_protocol(rows),
             "phase3_protocol_sha256": qa.EXPECTED_PROTOCOL_SHA256,
             "events_path": str(args.events),
             "events_sha256": sha256_file(args.events),
@@ -361,8 +411,7 @@ def cmd_analyze(args) -> int:
         },
         "candidates": summaries,
     }
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(output, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    write_analysis(args.out, output)
     print(f"analysis written to {args.out}")
     print_console(summaries, holm_result)
     return 0
@@ -373,10 +422,19 @@ def pct(value) -> str:
 
 
 def money(value) -> str:
-    return f"{value:+,.0f}"
+    return "n/a" if value is None else f"{value:+,.0f}"
+
+
+def pvalue(value) -> str:
+    return "n/a" if value is None else f"{value:.4f}"
+
+
+def coverage(value) -> str:
+    return "n/a" if value is None else f"{value:.1%}"
 
 
 def print_console(summaries: dict, holm_result: dict) -> None:
+    print(f"C3: {C3_DEFINITION}")
     print("\nT+20 net return after costs (week clusters, adj snapshot)")
     print(f"{'cand':4} {'events':>6} {'mat':>5} {'clusters':>8} {'mean':>10} {'median':>10} "
           f"{'mean2x':>10} {'med2x':>10} {'p':>7} {'holm':>5}")
@@ -384,7 +442,7 @@ def print_console(summaries: dict, holm_result: dict) -> None:
         print(f"{name:4} {summary['n_events']:>6} {summary['n_matured']:>5} {summary['n_clusters']:>8} "
               f"{pct(summary['primary']['mean_net']):>10} {pct(summary['primary']['median_net']):>10} "
               f"{pct(summary['double_cost']['mean_net']):>10} {pct(summary['double_cost']['median_net']):>10} "
-              f"{summary['primary']['p_two_sided_mean']:>7.4f} {str(holm_result[name]['reject']):>5}")
+              f"{pvalue(summary['primary']['p_two_sided_mean']):>7} {str(holm_result[name]['reject']):>5}")
     print("\nMoney scale: 300,000 per full position, one position at a time")
     print(f"{'cand':4} {'yr_med':>6} {'per-year counts':>24} {'single':>10} {'annual':>12} {'vs 360k':>8}")
     for name, summary in summaries.items():
@@ -392,7 +450,7 @@ def print_console(summaries: dict, holm_result: dict) -> None:
         print(f"{name:4} {summary['capacity']['full_year_median']:>6} {counts:>24} "
               f"{money(summary['money']['single_amount_from_median']):>10} "
               f"{money(summary['money']['annual_amount']):>12} "
-              f"{summary['money']['coverage_ratio']*100:>7.1f}%")
+              f"{coverage(summary['money']['coverage_ratio']):>8}")
     print("\nCriteria")
     for name, summary in summaries.items():
         print(f"{name}: positive={summary['positive_ok']} double={summary['double_positive_ok']} "

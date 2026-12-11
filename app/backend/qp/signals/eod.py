@@ -715,7 +715,6 @@ def run_eod(
     batch_source: str = "timer",
 ) -> dict[str, Any]:
     """Execute one EOD attempt. The caller owns the transaction."""
-    now = time.time() if now is None else now
     fetcher = fetcher or KlineFetcher()
     if macro_slice is None:
         try:
@@ -736,6 +735,9 @@ def run_eod(
         previous_session=previous_session,
         daily_breakout_enabled=daily_breakout_enabled,
     )
+    # A live refresh may complete after the request started. Record when
+    # the risk decision is taken, keeping an explicitly supplied replay clock.
+    decision_at = dt.datetime.fromtimestamp(time.time() if now is None else now, tz=UTC)
     blocked_ids = apply_risk_gate(evaluations, level)
     decisions = target_decisions(evaluations, blocked_ids, level)
 
@@ -767,6 +769,7 @@ def run_eod(
         }
     )
     details = {
+        "batch_source": batch_source,
         "risk_state": {
             "level": level,
             "message": message[:200],
@@ -787,7 +790,7 @@ def run_eod(
     run_id = None
     if run is not None:
         persist_macro(session, decision_date, macro_slice)
-        persist_risk_snapshot(session, run.run_id, risk_state, decision_at=dt.datetime.fromtimestamp(now, tz=UTC))
+        persist_risk_snapshot(session, run.run_id, risk_state, decision_at=decision_at)
         persist_decisions(session, run.run_id, decision_date, decisions)
         persist_signals(session, decision_date, plan.records)
         finish_run(run, audit, details=details)

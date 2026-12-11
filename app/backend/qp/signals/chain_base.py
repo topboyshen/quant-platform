@@ -13,7 +13,7 @@ import json
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, Select, and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,7 @@ from qp.config import get_settings
 from qp.models.chain import (
     ChainAttempt,
     ChainBatch,
+    ChainDecision,
     ChainPolicy,
     ChainState,
     ChainUniverse,
@@ -177,13 +178,51 @@ def _ensure_universe(session: Session, trade_date: dt.date, rows: Sequence[dict[
     return version
 
 
+def scheduled_run_filter() -> ColumnElement[bool]:
+    """Keep pre-marker runs unless their chain proves a manual invocation."""
+    manual = (
+        select(ChainAttempt.attempt_id)
+        .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
+        .join(ChainBatch, ChainBatch.batch_key == ChainDecision.batch_key)
+        .where(ChainAttempt.run_id == EodRun.run_id, ChainBatch.source == "manual")
+        .correlate(EodRun)
+        .exists()
+    )
+    return and_(
+        EodRun.legacy_run_id.is_(None),
+        func.coalesce(EodRun.details["batch_source"].astext, "timer") == "timer",
+        ~manual,
+    )
+
+
+def scheduled_run_ids(today: dt.date) -> Select[tuple[int]]:
+    """One operational attempt per day, even when the latest one failed."""
+    return (
+        select(EodRun.run_id)
+        .where(EodRun.decision_date <= today, scheduled_run_filter())
+        .distinct(EodRun.decision_date)
+        .order_by(EodRun.decision_date, EodRun.attempt_no.desc(), EodRun.run_id.desc())
+    )
+
+
+def scheduled_run(session: Session, business_date: dt.date) -> EodRun | None:
+    """The last scheduled attempt is authoritative, even if a previous one succeeded."""
+    return session.scalar(
+        select(EodRun)
+        .where(EodRun.decision_date == business_date, scheduled_run_filter())
+        .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
+        .limit(1)
+    )
+
+
 def _ensure_batch(session: Session, run: EodRun, universe: str, source: str, now: dt.datetime) -> str:
     started = run.started_at.astimezone(CST) if run.started_at else now.astimezone(CST)
     if source == "manual":
         key = f"manual:{run.decision_date.isoformat()}:{started.strftime('%H%M')}:{run.run_id}"
     else:
         key = natural_batch_key(run.decision_date)
-    scheduled = dt.datetime.combine(run.decision_date, dt.time(15, 30), tzinfo=CST)
+    # The timer and its retry share a slot. Each manual invocation has its own.
+    scheduled = started if source == "manual" else dt.datetime.combine(run.decision_date, dt.time(15, 30), tzinfo=CST)
     session.execute(
         pg_insert(ChainBatch)
         .values(
@@ -250,6 +289,7 @@ def _append_state(
             evidence_refs=evidence or [],
             protocol_version=PROTOCOL_VERSION,
             observed_at=observed_at,
+            created_at=observed_at,
             state_seq=seq,
         )
     )
