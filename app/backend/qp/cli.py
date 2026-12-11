@@ -455,7 +455,7 @@ def cmd_signals_shadow_outcomes(a) -> int:
         out = shadow.collect(s, as_of=as_of)
         s.commit()
     print(json.dumps(out, ensure_ascii=False, default=str))
-    return 0
+    return 0 if shadow.collection_ok(out) else 1
 
 
 def cmd_signals_outcomes(a) -> int:

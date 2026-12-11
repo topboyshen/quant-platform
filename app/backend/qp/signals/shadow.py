@@ -12,6 +12,7 @@ fed to the record chain.
 from __future__ import annotations
 
 import datetime as dt
+from bisect import bisect_right
 from typing import Any
 
 from sqlalchemy import ColumnElement, Select, and_, func, or_, select
@@ -123,21 +124,27 @@ def record(session: Session, *, since: dt.date | None = None, decision_date: dt.
     return {"ok": True, "inserted": inserted, "total": total}
 
 
-def _pending(session: Session, *, as_of: dt.date, limit: int) -> list[ShadowSignal]:
+def _incomplete_samples(as_of: dt.date) -> Select[tuple[ShadowSignal]]:
     counts = (
         select(ShadowOutcome.shadow_id.label("shadow_id"), func.count().label("n"))
+        .where(ShadowOutcome.horizon_sessions.in_(HORIZONS))
         .group_by(ShadowOutcome.shadow_id)
         .subquery()
     )
-    rows = list(
-        session.execute(
-            select(ShadowSignal)
-            .outerjoin(counts, counts.c.shadow_id == ShadowSignal.id)
-            .where(ShadowSignal.id.in_(active_sample_ids()), func.coalesce(counts.c.n, 0) < len(HORIZONS))
-            .order_by(ShadowSignal.decision_date, ShadowSignal.code)
-            .limit(5000)
-        ).scalars()
+    return (
+        select(ShadowSignal)
+        .outerjoin(counts, counts.c.shadow_id == ShadowSignal.id)
+        .where(
+            ShadowSignal.decision_date < as_of,
+            ShadowSignal.id.in_(active_sample_ids()),
+            func.coalesce(counts.c.n, 0) < len(HORIZONS),
+        )
     )
+
+
+def _pending(session: Session, *, as_of: dt.date, limit: int) -> list[ShadowSignal]:
+    query = _incomplete_samples(as_of).order_by(ShadowSignal.decision_date, ShadowSignal.code).limit(5000)
+    rows = list(session.scalars(query))
     if not rows:
         return []
     completed: dict[int, set[int]] = {}
@@ -168,19 +175,8 @@ def _pending(session: Session, *, as_of: dt.date, limit: int) -> list[ShadowSign
     return due[: max(1, int(limit))]
 
 
-def _incomplete_sample_dates(session: Session) -> list[dt.date]:
-    counts = (
-        select(ShadowOutcome.shadow_id.label("shadow_id"), func.count().label("n"))
-        .group_by(ShadowOutcome.shadow_id)
-        .subquery()
-    )
-    return list(
-        session.scalars(
-            select(ShadowSignal.decision_date)
-            .outerjoin(counts, counts.c.shadow_id == ShadowSignal.id)
-            .where(ShadowSignal.id.in_(active_sample_ids()), func.coalesce(counts.c.n, 0) < len(HORIZONS))
-        ).all()
-    )
+def _incomplete_sample_dates(session: Session, *, as_of: dt.date = dt.date.max) -> list[dt.date]:
+    return list(session.scalars(_incomplete_samples(as_of).with_only_columns(ShadowSignal.decision_date)))
 
 
 def _persist(session: Session, rows: list[dict[str, Any]]) -> dict[int, str]:
@@ -212,6 +208,68 @@ def _persist(session: Session, rows: list[dict[str, Any]]) -> dict[int, str]:
     return inserted
 
 
+def outcome_coverage(
+    session: Session,
+    *,
+    as_of: dt.date,
+    missing_by_id: dict[int, list[int]] | None = None,
+    sample_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """Compare all effective samples with persisted horizons, independent of the collection limit."""
+    samples: dict[int, tuple[dt.date, dict[int, str]]] = {}
+    query = (
+        select(ShadowSignal.id, ShadowSignal.decision_date, ShadowOutcome.horizon_sessions, ShadowOutcome.fill_status)
+        .outerjoin(ShadowOutcome, ShadowOutcome.shadow_id == ShadowSignal.id)
+        .where(ShadowSignal.decision_date < as_of, ShadowSignal.id.in_(active_sample_ids()))
+    )
+    if sample_ids is not None:
+        query = query.where(ShadowSignal.id.in_(sample_ids))
+    for sid, day, horizon, status in session.execute(query):
+        _, outcomes = samples.setdefault(sid, (day, {}))
+        if horizon is not None:
+            outcomes[horizon] = status
+    calendar, days, _ = calendar_coverage(session, decision_dates=(day for day, _ in samples.values()), as_of=as_of)
+    if calendar in ("missing", "incomplete"):
+        # Never infer maturity from the benchmark, or report unknown coverage as zero missing.
+        return dict(
+            calendar=calendar, expected=None, recorded=None, uncertain=None, missing=None, oldest_missing_date=None
+        )
+    expected = recorded = uncertain = 0
+    oldest: dt.date | None = None
+    for sid, (day, outcomes) in samples.items():
+        start = bisect_right(days, day)
+        for horizon in HORIZONS:
+            if start + horizon > len(days):
+                continue
+            expected += 1
+            if horizon in outcomes:
+                recorded += 1
+                uncertain += int(outcomes[horizon] == "uncertain")
+            else:
+                due = days[start + horizon - 1]
+                oldest = min(oldest, due) if oldest else due
+                if missing_by_id is not None:
+                    missing_by_id.setdefault(sid, []).append(horizon)
+    return {
+        "calendar": calendar,
+        "expected": expected,
+        "recorded": recorded,
+        "uncertain": uncertain,
+        "missing": expected - recorded,
+        "oldest_missing_date": oldest.isoformat() if oldest else None,
+    }
+
+
+def collection_ok(result: dict[str, Any]) -> bool:
+    """Apply the same quality checks to new results and pre-upgrade job records."""
+    coverage = result.get("coverage")
+    if result.get("ok") is False or result.get("benchmark_ok") is not True or result.get("failed"):
+        return False
+    if isinstance(coverage, dict):
+        return coverage.get("missing") == 0
+    return not (result.get("data_gap_count") or result.get("waiting_data"))
+
+
 def collect(
     session: Session,
     *,
@@ -220,12 +278,26 @@ def collect(
     fetcher: Any | None = None,
     settings: OutcomeSettings | None = None,
 ) -> dict[str, Any]:
+    day = as_of or now_cst().date()
+    result = _collect(session, as_of=day, limit=limit, fetcher=fetcher, settings=settings)
+    result["coverage"] = outcome_coverage(session, as_of=day)
+    result["ok"] = collection_ok(result)
+    return result
+
+
+def _collect(
+    session: Session,
+    *,
+    as_of: dt.date,
+    limit: int,
+    fetcher: Any | None,
+    settings: OutcomeSettings | None,
+) -> dict[str, Any]:
     """Record matured forward returns for shadow samples; idempotent per horizon."""
     settings = settings or OutcomeSettings()
-    as_of = as_of or now_cst().date()
     fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
     pending = _pending(session, as_of=as_of, limit=limit)
-    sample_dates = _incomplete_sample_dates(session)
+    sample_dates = _incomplete_sample_dates(session, as_of=as_of)
     summary: dict[str, Any] = {
         "checked": 0,
         "inserted": 0,

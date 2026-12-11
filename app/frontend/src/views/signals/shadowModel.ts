@@ -27,6 +27,7 @@ export interface ShadowSample {
   risk_level: string | null
   reason_code: string
   raw_trigger_count: number
+  missing_horizons?: number[] | null
   outcomes: Record<string, ShadowCell>
 }
 
@@ -44,9 +45,12 @@ export function returnRoleLabel(role: string | null | undefined): string {
   return RETURN_ROLE_LABEL[role] || role
 }
 
-export function horizonCell(sample: { outcomes: Record<string, ShadowCell> }, horizon: number): string {
+export function horizonCell(sample: Pick<ShadowSample, 'outcomes' | 'missing_horizons'>, horizon: number): string {
   const value = sample.outcomes[String(horizon)]
-  if (!value) return '待到期'
+  if (!value) {
+    if (sample.missing_horizons === null) return '日历待核'
+    return sample.missing_horizons?.includes(horizon) ? '到期待采' : '待到期'
+  }
   if (value.fill_status === 'uncertain') {
     if (value.explanation?.reason_class === 'price_basis_conflict') return '价格口径冲突'
     if (value.explanation?.reason_class === 'queue_uncertain') return '排队不确定'

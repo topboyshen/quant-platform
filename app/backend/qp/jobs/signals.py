@@ -405,7 +405,7 @@ def shadow_outcomes_job(ctx: JobContext) -> dict:
         for attempt in out.get("benchmark_attempts") or []
         if attempt.get("error")
     ]
-    out["ok"] = bool(out.get("benchmark_ok"))
+    out["ok"] = shadow.collection_ok(out)
     return out
 
 

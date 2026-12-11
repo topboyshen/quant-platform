@@ -318,7 +318,8 @@ def shadow_samples(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Counterfactual blocked-but-triggered entries (validation only)."""
-    from qp.signals.shadow import active_sample_ids
+    from qp.signals import eod
+    from qp.signals.shadow import active_sample_ids, outcome_coverage
 
     current = ShadowSignal.id.in_(active_sample_ids())
     total = db.scalar(select(func.count()).select_from(ShadowSignal).where(current)) or 0
@@ -332,7 +333,14 @@ def shadow_samples(
         ).scalars()
     )
     outcomes: dict[int, dict[str, Any]] = {}
+    missing: dict[int, list[int]] = {}
+    calendar_known = True
     if shadows:
+        # Today's close cannot be due intraday. Leave weekends and holidays to the trading calendar.
+        now = eod.now_cst()
+        as_of = now.date() if now.time() >= dt.time(15) else now.date() - dt.timedelta(days=1)
+        coverage = outcome_coverage(db, as_of=as_of, sample_ids=[s.id for s in shadows], missing_by_id=missing)
+        calendar_known = coverage["missing"] is not None
         shadow_by_id = {shadow.id: shadow for shadow in shadows}
         for row in db.execute(
             select(ShadowOutcome).where(ShadowOutcome.shadow_id.in_([s.id for s in shadows]))
@@ -362,6 +370,7 @@ def shadow_samples(
                 "reason_code": s.reason_code,
                 "raw_trigger_count": s.raw_trigger_count,
                 "reference_close": _num(s.reference_close),
+                "missing_horizons": missing.get(s.id, []) if calendar_known else None,
                 "outcomes": outcomes.get(s.id, {}),
             }
             for s in shadows
