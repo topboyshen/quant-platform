@@ -184,13 +184,16 @@ def _sample_calendar(session: Session, decision_dates: Iterable[dt.date], as_of:
 
 
 def _incomplete_samples(as_of: dt.date) -> Select[tuple[int, dt.date, Sequence[int]]]:
+    # Project the effective-source join directly. Re-checking every ID against
+    # that same table can cause a nested scan per sample after a large backfill.
     return (
-        select(ShadowSignal.id, ShadowSignal.decision_date, func.array_agg(ShadowOutcome.horizon_sessions))
+        active_sample_ids()
+        .with_only_columns(ShadowSignal.id, ShadowSignal.decision_date, func.array_agg(ShadowOutcome.horizon_sessions))
         .outerjoin(
             ShadowOutcome,
             and_(ShadowOutcome.shadow_id == ShadowSignal.id, ShadowOutcome.horizon_sessions.in_(HORIZONS)),
         )
-        .where(ShadowSignal.decision_date < as_of, ShadowSignal.id.in_(active_sample_ids()))
+        .where(ShadowSignal.decision_date < as_of)
         .group_by(ShadowSignal.id, ShadowSignal.decision_date)
         .having(func.count(ShadowOutcome.id) < len(HORIZONS))
     )
@@ -200,14 +203,16 @@ def _incomplete_sample_dates(session: Session, *, as_of: dt.date = dt.date.max) 
     return list(session.scalars(_incomplete_samples(as_of).with_only_columns(ShadowSignal.decision_date).distinct()))
 
 
-def _pending(session: Session, *, as_of: dt.date, limit: int, calendar: _Calendar) -> list[ShadowSignal]:
+def _pending(session: Session, *, as_of: dt.date, limit: int) -> tuple[_Calendar, list[ShadowSignal]]:
     # Inspect only IDs and maturity metadata before limiting. A cap on candidates
     # would hide current maturities behind indefinitely unfillable old positions.
+    candidates = session.execute(_incomplete_samples(as_of).order_by(ShadowSignal.id)).all()
+    calendar = _sample_calendar(session, (day for _, day, _ in candidates), as_of)
     if not calendar.days:
-        return []
+        return calendar, []
     fresh: list[int] = []
     backlog: list[int] = []
-    for sid, day, completed in session.execute(_incomplete_samples(as_of).order_by(ShadowSignal.id)):
+    for sid, day, completed in candidates:
         window = calendar.windows.get(day)
         if not window:
             continue
@@ -227,8 +232,9 @@ def _pending(session: Session, *, as_of: dt.date, limit: int, calendar: _Calenda
         backlog = backlog[cursor:] + backlog[:cursor]
     chosen.extend(backlog[:slots])
     if not chosen:
-        return []
-    return list(session.scalars(select(ShadowSignal).where(ShadowSignal.id.in_(chosen)).order_by(ShadowSignal.id)))
+        return calendar, []
+    rows = session.scalars(select(ShadowSignal).where(ShadowSignal.id.in_(chosen)).order_by(ShadowSignal.id))
+    return calendar, list(rows)
 
 
 def _persist(session: Session, rows: list[dict[str, Any]]) -> dict[int, str]:
@@ -372,7 +378,6 @@ def _collect(
     """Record matured forward returns for shadow samples; idempotent per horizon."""
     settings = settings or OutcomeSettings()
     fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
-    sample_dates = _incomplete_sample_dates(session, as_of=as_of)
     summary: dict[str, Any] = {
         "checked": 0,
         "inserted": 0,
@@ -394,8 +399,7 @@ def _collect(
         "data_gaps": [],
         "data_gap_count": 0,
     }
-    calendar = _sample_calendar(session, sample_dates, as_of)
-    pending = _pending(session, as_of=as_of, limit=limit, calendar=calendar)
+    calendar, pending = _pending(session, as_of=as_of, limit=limit)
     if calendar.holes:
         summary["calendar_holes"] = [day.isoformat() for day in calendar.holes]
     if not pending:

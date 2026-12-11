@@ -3,7 +3,7 @@
 import datetime as dt
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 from test_m12_shadow import BENCHMARK, CODE, DAY, SESSIONS, FakeFetcher, bar, business_days
 from test_shadow_outcome_integrity import record
@@ -87,6 +87,13 @@ def test_calendar_gap_in_older_window_does_not_change_other_rows_across_pages(db
 @pytest.mark.parametrize("old_count", [500, 5001])
 def test_expired_history_does_not_consume_the_entire_scheduled_budget(db, monkeypatch, old_count):
     # Fill the run budget and also exercise the former 5,000-candidate scan boundary.
+    if old_count > 5000:
+        # Reproduce stale planner statistics immediately after an empty table is backfilled.
+        record(db)
+        db.execute(delete(ShadowSignal))
+        db.execute(delete(EodRun))
+        db.execute(text("ANALYZE signals.shadow_signal, signals.target_decision, signals.eod_run"))
+        db.execute(text("SET LOCAL statement_timeout = '20s'"))
     batches = (old_count + 39) // 40
     days = business_days(DAY, batches + 450)
     _close(monkeypatch, days[-1])
@@ -149,8 +156,6 @@ def test_unresolved_backlog_rotates_across_trading_sessions(db):
     # An unchanged oldest-first queue would retry one ID forever.
     seen = set()
     for day in more[-3:]:
-        dates = shadow._incomplete_sample_dates(db, as_of=day)
-        calendar = shadow._sample_calendar(db, dates, day)
-        (row,) = shadow._pending(db, as_of=day, limit=1, calendar=calendar)
+        _, (row,) = shadow._pending(db, as_of=day, limit=1)
         seen.add(row.id)
     assert seen == old
