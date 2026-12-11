@@ -228,6 +228,15 @@ def _generation_valid(q: dict, cal: list[str]) -> bool:
 
 def _inventory_matches_incremental(q: dict) -> bool:
     """Match the producer's per-session denominator, counting first-day listings separately."""
+    raw = q.get("instruments_text")
+    if (
+        not isinstance(raw, str)
+        or not _valid_json(raw)
+        or sha256_bytes(raw.encode()) != q["instruments_sha256"]
+        or [line.split() for line in raw.splitlines() if line.strip()] != q["instruments"]
+        or canon(sorted("|".join(row) for row in q["instruments"])) != q["instruments_checksum"]
+    ):
+        return False
     for report in q["incremental"]["priceValidation"]["daily_coverage"]:
         day = report["target_date"]
         eligible = {symbol for symbol, start, end in q["instruments"] if start < day <= end}
@@ -442,8 +451,23 @@ def _valid_source(name: str, source: dict, rows: list) -> bool:
     return True
 
 
-def _summaries_match_incremental(doc: dict, summaries: list[dict]) -> bool:
+def _valid_leaders(summary: dict, eligible: set[str]) -> bool:
+    """All three lists can only draw from this day's usable observations."""
+    for name in ("topAmount", "topGainers", "topLosers"):
+        entries = summary.get(name)
+        if not isinstance(entries, list) or len(entries) != min(10, len(eligible)):
+            return False
+        symbols = [_object(entry).get("sym") for entry in entries]
+        if not all(isinstance(symbol, str) and symbol in eligible for symbol in symbols):
+            return False
+        if len(set(symbols)) != len(entries):
+            return False
+    return True
+
+
+def _summaries_match_incremental(q: dict, summaries: list[dict]) -> bool:
     """The target must be observed. Any other added sessions we publish need the same checks."""
+    doc = q["incremental"]
     reports = {row["target_date"]: row for row in doc["priceValidation"]["daily_coverage"]}
     observed = set()
     for summary in summaries:
@@ -452,11 +476,15 @@ def _summaries_match_incremental(doc: dict, summaries: list[dict]) -> bool:
             continue
         report = reports[day]
         counts = _object(summary.get("coverage"))
+        reasons = {sym: sorted(codes) for sym, codes in report["invalid_reasons"].items()}
+        valid = {s.lower() for s, start, end in q["instruments"] if start < day <= end and s not in reasons}
         if (
             day in observed
             or summary.get("ok") is not True
             or summary.get("structure_errors") != 0
             or summary.get("invalid_symbols") != sorted(report["invalid_symbols"])
+            or summary.get("invalid_reasons") != reasons
+            or not _valid_leaders(summary, valid)
             or any(
                 type(counts.get(key)) is not int or counts[key] != report[key]
                 for key in ("eligible", "valid", "invalid")
@@ -494,12 +522,7 @@ def snapshot_issues(snap: dict) -> list[dict]:
     catalog_issues = _catalog_issues(q)
     if (q.get("ok") is not True or not isinstance(q.get("root"), str)) and not catalog_issues:
         catalog_issues.append({"item": "qlib_calendar", "path": str(q.get("root") or "qlib"), "reason": "unavailable"})
-    if (
-        not issues
-        and not catalog_issues
-        and "incremental" in q
-        and not _summaries_match_incremental(q["incremental"], summaries)
-    ):
+    if not issues and not catalog_issues and "incremental" in q and not _summaries_match_incremental(q, summaries):
         issues.append({"item": READER_CHECK, "path": "qlib_summary", "reason": "incremental_coverage_mismatch"})
     return issues + catalog_issues
 
@@ -574,6 +597,7 @@ def qlib_catalog(root: Path, status_path: Path) -> dict:
         if catalog["release"] != tag:
             catalog["error"] = "release_tag_mismatch"
     if incremental:
+        catalog["instruments_text"] = inventory_text
         try:
             doc = qlib_incremental.parse_manifest(_read(manifest, 65_536) or b"")
             # Do not attach an unencodable document to the diagnostic handoff.
@@ -614,9 +638,31 @@ class _Bin:
             return struct.unpack("<f", fh.read(4))[0]
 
 
-def _usable_quote(prior: float, close: float, high: float, low: float, amount: float) -> bool:
+def _usable_current(close: float, high: float, low: float, amount: float) -> bool:
     # Match the producer's price constraints on the fields in the reader contract.
-    return 0 < prior < math.inf and 0 < low <= close <= high < math.inf and 0 <= amount < math.inf
+    return 0 < low <= close <= high < math.inf and 0 <= amount < math.inf
+
+
+def _usable_quote(prior: float, close: float, high: float, low: float, amount: float) -> bool:
+    return 0 < prior < math.inf and _usable_current(close, high, low, amount)
+
+
+def _absence_reasons(prior: float, current: tuple[float, ...], others: list[_Bin], offset: int) -> list[str]:
+    """Only all-NaN slots after listing are evidence of a missing source day.
+
+    A recovery still requires a usable current quote. A partial or corrupt
+    slot cannot corroborate either absence, even if the symbol count agrees.
+    """
+    reasons = []
+    if all(map(math.isnan, current)):
+        reasons.append("source_absent_today")
+    elif not _usable_current(*current):
+        return []
+    if math.isnan(prior) and offset > 1 and all(math.isnan(field.at(offset - 1)) for field in others):
+        reasons.append("prior_close_source_absent")
+    elif not 0 < prior < math.inf:
+        return []
+    return sorted(reasons)
 
 
 def _reference_date(root: Path, cal: list[str], sym: str, *, incremental: bool = False) -> str | None:
@@ -654,6 +700,7 @@ def qlib_summary(root: Path, cal: list[str], insts: list[list[str]], date: str, 
     di = cal.index(date)
     up = down = flat = eligible = 0
     invalid = []
+    reasons = {}
     rows = []
     errors = 0
     for sym, sd, ed in insts:
@@ -682,6 +729,7 @@ def qlib_summary(root: Path, cal: list[str], insts: list[list[str]], date: str, 
         h, lo, am = (b.at(li) for b in others)
         if not _usable_quote(c0, c1, h, lo, am):
             invalid.append(sym)
+            reasons[sym] = _absence_reasons(c0, (c1, h, lo, am), others, li)
             continue
         chg = _f32(_f32(c1 / c0) - 1.0)
         if chg > 1e-4:
@@ -698,6 +746,7 @@ def qlib_summary(root: Path, cal: list[str], insts: list[list[str]], date: str, 
         "date": date,
         "coverage": {"valid": len(rows), "eligible": eligible, "invalid": len(invalid), "ratio": round(coverage, 6)},
         "invalid_symbols": sorted(invalid),
+        "invalid_reasons": reasons,
         "breadth": {"up": up, "down": down, "flat": flat, "total": up + down + flat},
         "structure_errors": errors,
         "topGainers": [{"sym": r[0], "chg": round(r[1] * 100, 2)} for r in rows[:10]],

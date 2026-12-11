@@ -211,12 +211,20 @@ def test_inconsistent_incremental_feature_or_handoff_is_rejected(mirror, tmp_pat
     _assert_rejected(mirror, snap, "market.reader")
 
 
-def test_partial_increment_requires_exactly_the_proven_absence(mirror, tmp_path):
+def _partial_tree(tmp_path, *, today=True, previous=False):
     paths, doc = _tree(tmp_path)
     root = paths["qlib"]
-    doc["sourceAbsence"]["dates"] = {EXTRA: [DAY]}
+    dates, reasons = [], []
+    if previous:
+        dates.append(doc["baseDate"])
+        reasons.append("prior_close_source_absent")
+    if today:
+        dates.append(DAY)
+        reasons.append("source_absent_today")
+    quoted = DAY if not today else ("2026-12-09" if previous else doc["baseDate"])
+    doc["sourceAbsence"]["dates"] = {EXTRA: dates}
     price = doc["priceValidation"]
-    price.update(sourceAbsentDates={EXTRA: [DAY]}, lastQuotedDate={EXTRA: doc["baseDate"]})
+    price.update(sourceAbsentDates={EXTRA: dates}, lastQuotedDate={EXTRA: quoted})
     for row in (price, *price["daily_coverage"]):
         row.update(
             status="partial",
@@ -224,11 +232,17 @@ def test_partial_increment_requires_exactly_the_proven_absence(mirror, tmp_path)
             invalid=1,
             coverage=0.8,
             invalid_symbols=[EXTRA],
-            invalid_reasons={EXTRA: ["source_absent_today"]},
+            invalid_reasons={EXTRA: reasons},
         )
     (root / INCREMENTAL).write_text(json.dumps(doc))
     for field in (root / "features" / EXTRA.lower()).glob("*.day.bin"):
-        field.write_bytes(struct.pack("<4f", 0, 10, 11, float("nan")))
+        field.write_bytes(struct.pack("<4f", 0, 10, float("nan") if previous else 11, float("nan") if today else 14))
+    return paths
+
+
+@pytest.mark.parametrize(("today", "previous"), [(True, False), (True, True), (False, True)])
+def test_partial_increment_requires_exactly_the_proven_absence(mirror, tmp_path, today, previous):
+    paths = _partial_tree(tmp_path, today=today, previous=previous)
     snap = _snapshot(paths)
     assert _publish(mirror, snap)["ok"]
     assert snap["qlib_summary"][0]["coverage"] == {"eligible": 5, "valid": 4, "invalid": 1, "ratio": 0.8}
@@ -264,3 +278,53 @@ def test_diagnostic_dates_cannot_displace_incremental_target(tmp_path):
     snap = collect(paths, summary_dates=["2026-12-14", "2026-12-15", "2026-12-16"])
     assert len(snap["qlib_summary"]) == 3
     assert [row["date"] for row in snap["qlib_summary"] if row["ok"]] == [DAY]
+
+
+def test_non_index_handoff_rows_are_bound_to_the_collected_inventory(mirror, tmp_path):
+    paths, doc = _tree(tmp_path)
+    _index_evidence(paths["qlib"], doc)
+    snap = _snapshot(paths)
+    assert _publish(mirror, snap)["ok"]
+    q = snap["qlib"]
+    next(row for row in q["instruments"] if row[0] == EXTRA)[0] = "SH688888"
+    q["instruments_checksum"] = canon(sorted("|".join(row) for row in q["instruments"]))
+    _assert_rejected(mirror, snap, "qlib_instruments")
+    with Session(mirror) as reader:
+        assert reader.get(Instrument, EXTRA).in_qlib
+        assert reader.get(Instrument, "SH688888") is None
+        assert (
+            reader.get(MarketSummary, ("qp", dt.date.fromisoformat(DAY))).data["topAmount"][0]["sym"] == EXTRA.lower()
+        )
+
+
+@pytest.mark.parametrize("board", ["topAmount", "topGainers", "topLosers"])
+def test_published_leaders_must_have_an_eligible_valid_quote(mirror, tmp_path, board):
+    paths = _partial_tree(tmp_path)
+    snap = _snapshot(paths)
+    assert _publish(mirror, snap)["ok"]
+    for invalid in (EXTRA.lower(), "sh688888"):
+        snap["qlib_summary"][0][board][0]["sym"] = invalid
+        _assert_rejected(mirror, snap, "market.reader")
+
+
+@pytest.mark.parametrize(
+    "fault", ["wrong_day", "partial_nan", "prior_corrupt", "prior_partial_nan", "recovery_corrupt"]
+)
+def test_absence_must_match_both_physical_days_for_the_same_symbol(mirror, tmp_path, fault):
+    recovered = fault in ("prior_partial_nan", "recovery_corrupt")
+    paths = _partial_tree(tmp_path, today=not recovered, previous=recovered)
+    assert _publish(mirror, _snapshot(paths))["ok"]
+    folder = paths["qlib"] / "features" / EXTRA.lower()
+    nan = float("nan")
+    if fault == "wrong_day":
+        for field in folder.glob("*.day.bin"):
+            field.write_bytes(struct.pack("<4f", 0, 10, nan, 14))
+    else:
+        field, prior, current = {
+            "partial_nan": ("amount", 11, 14),
+            "prior_corrupt": ("close", 0, nan),
+            "prior_partial_nan": ("high", 11, 14),
+            "recovery_corrupt": ("close", nan, 0),
+        }[fault]
+        (folder / f"{field}.day.bin").write_bytes(struct.pack("<4f", 0, 10, prior, current))
+    _assert_rejected(mirror, _snapshot(paths), "market.reader")
