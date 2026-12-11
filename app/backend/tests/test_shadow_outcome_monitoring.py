@@ -8,7 +8,7 @@ import json
 import pytest
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
-from test_m12_shadow import BENCHMARK, CODE, DAY, SESSIONS, FakeFetcher, cleanup, seed
+from test_m12_shadow import BENCHMARK, CODE, DAY, SESSIONS, FakeFetcher, bar, cleanup, seed
 
 import qp.api.main  # noqa: F401
 from qp.api import overview
@@ -32,6 +32,7 @@ def sample(engine, monkeypatch):
     feed = FakeFetcher()
     monkeypatch.setattr(shadow, "KlineFetcher", lambda **_: feed)
     monkeypatch.setattr(signals, "now_cst", lambda: NOW)
+    monkeypatch.setattr(shadow, "now_cst", lambda: NOW)
     with Session(engine) as session:
         previous = session.scalar(select(func.max(JobRun.id))) or 0
         assert shadow.record(session, decision_date=DAY)["inserted"] == 1
@@ -118,6 +119,7 @@ def test_no_due_horizons_or_manual_sample_is_not_backlog(engine, sample, monkeyp
         session.get(EodRun, run_id).details = {"batch_source": "manual"}
         session.commit()
     monkeypatch.setattr(signals, "now_cst", lambda: NOW)
+    monkeypatch.setattr(shadow, "now_cst", lambda: NOW)
     manual = run_job(engine, JOB, trigger="timer")
     assert manual.status == "succeeded" and manual.result["coverage"]["expected"] == 0
 
@@ -177,3 +179,36 @@ def test_manual_success_cannot_hide_consecutive_timer_failures(engine, sample):
         session.flush()
         assert f"job_consecutive:{JOB}" in evaluate_alerts(session, 0, now=NOW)["enqueued"]
         assert not any(item["job_name"] == JOB for item in overview._same_day_failures(session, NOW.date()))
+
+
+@pytest.mark.parametrize("mode", ["default", "today", "future", "manual", "collector"])
+def test_intraday_observation_never_preempts_the_scheduled_close(engine, sample, monkeypatch, capsys, mode):
+    feed, _ = sample
+    now = dt.datetime.combine(SESSIONS[0], dt.time(14, 59), tzinfo=overview.CST)
+    monkeypatch.setattr(shadow, "now_cst", lambda: now)
+    monkeypatch.setattr(signals, "now_cst", lambda: now)
+    if mode == "manual":
+        run = run_job(engine, JOB, trigger="manual")
+        assert run.status == "succeeded"
+        early = run.result
+    elif mode == "collector":
+        with Session(engine) as session:
+            early = shadow.collect(session, fetcher=feed)
+            session.commit()
+    else:
+        args = ["signals", "shadow-outcomes"]
+        if mode != "default":
+            day = SESSIONS[0] if mode == "today" else SESSIONS[1]
+            args.extend(["--as-of", day.isoformat()])
+        assert main(args) == 0
+        early = json.loads(capsys.readouterr().out)
+    with Session(engine) as session:
+        assert not list(session.scalars(select(ShadowOutcome)))
+    assert early["as_of"] == DAY.isoformat() and early["coverage"]["expected"] == 0
+    now = now.replace(hour=16, minute=15)
+    feed.bars[CODE][1] = bar(SESSIONS[0], open_=10.0, close=10.24)
+    late = run_job(engine, JOB, trigger="timer")
+    assert late.status == "succeeded" and late.result["inserted"] == 1
+    with Session(engine) as session:
+        row = session.scalars(select(ShadowOutcome)).one()
+        assert float(row.exit_price) == 10.24
