@@ -79,6 +79,19 @@ the cutoff. A retry owns its own pending horizons. Reconciling an older
 retry that lacks those records appends evidence only for the bound attempt.
 Two writers computing the same snapshot reuse one stored artifact.
 
+Manual runs retain their own decisions and risk snapshots. They cannot replace
+scheduled signals, update the shared macro or risk cache, or supply a scheduled
+shadow comparison. A skipped manual run also carries its source. The amount
+repair job checks the selected timer run again after fetching its input.
+
+EOD registration and snapshot publication use transaction advisory locks keyed
+by business date. With the gate enabled, publication requires PostgreSQL
+`READ COMMITTED`. After computing the snapshot and comparison, the publisher
+reads the gate again on the same connection. A change in the job, EOD run or
+batch rolls back both writes. A comparison for another run cannot satisfy
+acceptance even when all aggregate counts match. See the
+[PR 166 regression record](P1-PR166-2026-12-11.md) for verification steps.
+
 ## Evidence
 
 - `blocked` is stored in `ops.job_run.status`; the overview reports failed and
