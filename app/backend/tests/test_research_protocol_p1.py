@@ -318,6 +318,72 @@ def test_c3_capacity_does_not_replace_a_trade_using_future_data(research, blocke
     assert count(results)["n_selected"] == compounding["n_selected"] == 1
 
 
+@pytest.fixture(params=["net_income_compare", "run_phase4_comparison"])
+def capacity_market(research, request):
+    weekly = research("net_income_compare")
+    compare = research(request.param)
+    qa = weekly.qa
+    start = dt.date(2023, 1, 2)
+    days = [start + dt.timedelta(days=i) for i in range(35)]
+    sessions = [day for day in days if day.weekday() < 5]
+    events = [
+        qa.Event(code, code, code, day, day, (day,), "critical", False)
+        for code, day in zip(("A", "B"), sessions[:2], strict=True)
+    ]
+    bars = {
+        code: {day: qa.Bar(day, 1, 1.1, 1, 1.1, 1000) for day in sessions} for code in ("A", "B", qa.BENCHMARK_CODE)
+    }
+    count = compare.capacity_count if compare is weekly else compare.capacity_counts
+    return weekly, sessions, events, bars, count, compare.capacity_compounding
+
+
+@pytest.mark.parametrize("missing_exit", [True, False])
+@pytest.mark.parametrize("open_price,volume", [(1, 0), (1, -1), (1, float("inf")), (float("nan"), 1000), (1e6, 1000)])
+def test_c3_unfillable_entry_does_not_take_capacity(capacity_market, missing_exit, open_price, volume):
+    weekly, days, events, bars, count, compound = capacity_market
+    qa = weekly.qa
+    bars["A"][days[1]] = qa.Bar(days[1], open_price, 1.1, 1, 1.1, volume)
+    if missing_exit:
+        del bars["A"][days[20]]
+    rows = weekly.compute_horizon(events, days, bars, qa.PRIMARY_COST)
+    assert [item.event.code for item in weekly.capacity_slots(rows)] == ["B"]
+    assert rows[0].net is None
+    assert count(rows)["n_matured_events"] == 1
+    assert compound(rows)["years"]["2023"]["compounded_return"] == pytest.approx(rows[1].net)
+
+
+@pytest.mark.parametrize("close,volume", [(1, 0), (float("inf"), 1000), (float("nan"), 1000)])
+def test_c3_unfillable_exit_keeps_entry_without_fabricating_returns(capacity_market, close, volume):
+    weekly, days, events, bars, count, compound = capacity_market
+    qa = weekly.qa
+    bars["A"][days[20]] = qa.Bar(days[20], 1, 1.1, 1, close, volume)
+    rows = weekly.compute_horizon(events, days, bars, qa.PRIMARY_COST)
+    assert [item.event.code for item in weekly.capacity_slots(rows)] == ["A"]
+    assert rows[0].net is None
+    assert count(rows)["n_unpriced_selected"] == 1
+    assert compound(rows)["years"]["2023"]["compounded_return"] is None
+
+
+def test_c3_already_entered_position_stays_in_capacity_at_sample_end(capacity_market):
+    weekly, days, events, bars, count, compound = capacity_market
+    for length in (20, 21, 2, 1):
+        rows = weekly.compute_horizon(events, days[:length], bars, weekly.qa.PRIMARY_COST)
+        selected = weekly.capacity_slots(rows)
+        assert [item.event.code for item in selected] == (["A"] if length > 1 else [])
+        capacity = count(rows)
+        assert capacity["n_selected"] == compound(rows)["n_selected"] == int(length > 1)
+        assert capacity["n_unpriced_selected"] == int(1 < length < 21)
+        assert capacity["n_pending_selected"] == int(1 < length < 21)
+        year = compound(rows)["years"]["2023"]
+        if 1 < length < 21:
+            assert selected[0].entry_date == days[1]
+            assert selected[0].exit_date is None
+            assert year == {"n_trades": 1, "compounded_return": None, "profit_300k": None}
+            assert compound(rows)["compound_2020_2025"] is None
+        elif length == 21:
+            assert year["compounded_return"] == pytest.approx(rows[0].net)
+
+
 @pytest.mark.parametrize("script", ["net_income_compare", "run_phase4_comparison"])
 @pytest.mark.parametrize("missing", ["none", "benchmark", "exit"])
 def test_c3_sparse_analysis_preserves_net_returns_and_full_holm_family(
@@ -411,8 +477,8 @@ def test_c13_historical_calendar_switches_at_2020_without_borrowing_newer_quotes
         db.close()
 
 
-@pytest.mark.parametrize("open_price, close_price", [(float("inf"), 1), (1, float("inf"))])
-def test_c13_unusable_prices_cannot_enter_momentum_or_portfolio(research, open_price, close_price):
+@pytest.mark.parametrize("open_price", [float("inf"), 0, -1])
+def test_c13_unusable_open_cannot_enter_momentum_or_portfolio(research, open_price):
     rotation = research("c13_evaluation")
     db = sqlite3.connect(":memory:")
     try:
@@ -421,7 +487,44 @@ def test_c13_unusable_prices_cannot_enter_momentum_or_portfolio(research, open_p
             CREATE TABLE adjust_factor (code TEXT, date TEXT, adj_open REAL, adj_close REAL);
             INSERT INTO bar VALUES ('510300', '2024-01-02', 1, 1, 100, 10000000);
         """)
-        db.execute("INSERT INTO adjust_factor VALUES ('510300', '2024-01-02', ?, ?)", (open_price, close_price))
+        db.execute("INSERT INTO adjust_factor VALUES ('510300', '2024-01-02', ?, 1)", (open_price,))
         assert rotation.load_bars(db) == {}
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("close", [None, float("inf"), 0, -1])
+def test_c13_invalid_close_preserves_opening_fills_and_stops_valuation(rotation_market, close):
+    rotation, _, days = rotation_market
+    codes = [target.code for target in rotation.qa.TARGETS[:8]]
+    day = days[251]
+    code = codes[-1]
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript("""
+            CREATE TABLE bar (code TEXT, date TEXT, open REAL, close REAL, volume REAL, amount REAL);
+            CREATE TABLE adjust_factor (code TEXT, date TEXT, adj_open REAL, adj_close REAL);
+        """)
+        db.executemany(
+            "INSERT INTO bar VALUES (?, ?, 1, 1, 1000, ?)",
+            [(ticker, d.isoformat(), rotation.MIN_AMOUNT) for ticker in codes for d in days],
+        )
+        clean = rotation.load_bars(db)
+        if close is None:
+            db.execute("UPDATE bar SET close=NULL WHERE code=? AND date=?", (code, day.isoformat()))
+        else:
+            db.execute("INSERT INTO adjust_factor VALUES (?, ?, 1, ?)", (code, day.isoformat(), close))
+        bars = rotation.load_bars(db)
+    finally:
+        db.close()
+    indices = rotation.index_bars(bars)
+    target = rotation.ew_weights(bars, indices, days[250])
+    assert set(target) == set(codes)
+    expected = rotation.trade(rotation.INITIAL, {}, target, clean, rotation.index_bars(clean), day)
+    actual = rotation.trade(rotation.INITIAL, {}, target, bars, indices, day)
+    assert len(expected[1]) == 8
+    assert actual == expected
+    with pytest.raises(ValueError, match=rf"{code}.*{day}.*close"):
+        rotation.run_portfolio(bars, indices, [day])
+    for signal in (day, days[270]):
+        assert code not in rotation.ew_weights(bars, indices, signal)

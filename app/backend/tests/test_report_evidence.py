@@ -1,0 +1,122 @@
+"""Reports, overview and gate must agree on the evidence available at the cutoff."""
+
+import datetime as dt
+
+import test_acceptance_integration_p1 as ac
+import test_go_live_gate as gl
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+from test_acceptance_integration_p1 import conn as conn
+from test_go_live_gate import db as db
+
+import qp.api.main  # noqa: F401
+from qp.api.overview import _signals_module
+from qp.models.chain import ChainOutcome
+from qp.models.market import TradingDay
+from qp.signals import acceptance, go_live_gate
+from qp.signals.chain_writer import append_outcome_revision
+from qp.signals.watchdog import validity_card
+
+
+def test_card_requires_visible_collection_after_exit(db):
+    run = gl._batch(db, count=30)
+    gl._revise(db, run, collected=gl._at(gl.EXIT + gl.ONE))
+    for day in (gl.DAY, gl.EXIT):
+        card = validity_card(db, as_of=day)
+        assert card["sample_size"] == 0 and card["metrics"] is None
+    assert validity_card(db, as_of=gl.EXIT + gl.ONE)["sample_size"] == 30
+
+
+def test_card_honors_corrections_without_rewriting_history(db):
+    run = gl._batch(db, count=30)
+    gl._revise(db, run)
+    gl._revise(db, run, revision=3, negative=True, collected=gl._at(gl.EXIT + gl.ONE))
+    assert validity_card(db, as_of=gl.EXIT)["metrics"]["mean_net"] > 0
+    assert validity_card(db, as_of=gl.EXIT + gl.ONE)["metrics"]["mean_net"] < 0
+
+
+def test_card_does_not_resurrect_withdrawn_results(db):
+    run = gl._batch(db, count=30)
+    gl._revise(db, run)
+    gl._revise(db, run, revision=3, invalid=True, collected=gl._at(gl.EXIT + gl.ONE))
+    assert validity_card(db, as_of=gl.EXIT)["sample_size"] == 30
+    card = validity_card(db, as_of=gl.EXIT + gl.ONE)
+    assert card["sample_size"] == 0 and card["metrics"] is None
+
+
+def _pass_window(s):
+    window = ac._job(s, "signals.chain_window", "timer", ac.SLOT - dt.timedelta(hours=1))
+    window.result = {"verdict": "PASS", "rows": []}
+
+
+def test_overview_timer_blocked_without_date_cannot_be_replaced_by_manual_pass(conn):
+    key = ac._attempt(conn, 1)
+    ac._deliver(conn, key)
+    with Session(conn) as s:
+        timer = ac._job(s, "signals.acceptance", "timer", ac.SLOT)
+        timer.status = "failed"
+        timer.result = {"ok": False, "blocked": "upstream_gate", "gate": {"ok": False}}
+        manual = ac._job(s, "signals.acceptance", "manual", ac.SLOT + dt.timedelta(hours=1))
+        result = acceptance.evaluate(s, ac.DAY, today=ac.DAY, evaluation_run_id=manual.id)
+        assert result["verdict"] == "PASS"
+        manual.result = {**result, "ok": True}
+        _pass_window(s)
+        s.flush()
+        assert "G2_acceptance" in go_live_gate.evaluate(s, as_of=ac.DAY)["blocking"]
+        mod = _signals_module(s, ac.DAY, True)
+        assert mod["status"] == "failed"
+        assert mod["evidence"]["acceptance_job_run_id"] == timer.id
+        assert not mod["metrics"]["natural_pass"]
+
+
+def test_overview_pass_must_belong_to_selected_timer_attempt(conn):
+    first = ac._attempt(conn, 1)
+    ac._deliver(conn, first)
+    with Session(conn) as s:
+        timer = ac._job(s, "signals.acceptance", "timer", ac.SLOT)
+        result = acceptance.evaluate(s, ac.DAY, today=ac.DAY, evaluation_run_id=timer.id)
+        timer.result = {**result, "ok": True, "generated_at": ac.SLOT.isoformat()}
+        _pass_window(s)
+        s.commit()
+        assert _signals_module(s, ac.DAY, True)["metrics"]["natural_pass"]
+    second = ac._attempt(conn, 2)
+    with Session(conn) as s:
+        assert "G2_acceptance" in go_live_gate.evaluate(s, as_of=ac.DAY)["blocking"]
+        mod = _signals_module(s, ac.DAY, True)
+        assert mod["metrics"]["run_id"] == second
+        assert not mod["metrics"]["natural_pass"]
+        assert mod["status"] != "ok" and mod["metrics"]["acceptance_verdict"] != "PASS"
+
+
+def test_twenty_calendar_days_do_not_prove_twenty_trading_sessions(db):
+    run = gl._batch(db, count=30)
+    gl._acceptance(db, run=run)
+    early = gl.ENTRY + 21 * gl.ONE
+    assert (
+        db.scalar(
+            select(func.count())
+            .select_from(TradingDay)
+            .where(TradingDay.origin == "qp", TradingDay.is_open, TradingDay.date.between(gl.ENTRY, early))
+        )
+        == 16
+    )
+    for pending in list(db.scalars(select(ChainOutcome).where(ChainOutcome.horizon_sessions == 20))):
+        assert append_outcome_revision(
+            db,
+            decision_uid=pending.decision_uid,
+            source_attempt_id=pending.source_attempt_id,
+            horizon=20,
+            expected=None,
+            as_of=early,
+            now=gl._at(early),
+            row={
+                "fill_status": "filled",
+                "entry_date": gl.ENTRY,
+                "exit_date": early,
+                "net_return": 0.02,
+                "excess_return": 0.01,
+            },
+        )
+    gate = gl._gate(db, early)
+    assert gate["verdict"] == "FAIL"
+    assert gate["sample"]["matured_t20_events"] == 0

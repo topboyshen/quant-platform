@@ -1,6 +1,8 @@
 """A1/A2: a failed legacy import must leave the last published generation intact."""
 
+import datetime as dt
 import json
+import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
@@ -11,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from qp.collect.market import DEFAULTS, INDEX_FILES, canon, collect
+from qp.collect.market import DEFAULTS, INCREMENTAL, INDEX_FILES, REF_SYMS, canon, collect
 from qp.jobs import market
 from qp.jobs.registry import JobContext
 from qp.models.market import (
@@ -466,3 +468,195 @@ def test_active_csi_member_with_historical_price_boundary(mirror, candidate, mod
         assert _publish(mirror, snap)["ok"]
     else:
         _assert_rejected(mirror, snap)
+
+
+def _incremental(paths, *, legacy_symbol=None):
+    """One added session with the full data_health manifest, including optional legacy CSI history."""
+    root = paths["qlib"]
+    base, target, commit = "2026-12-10", "2026-12-11", "a" * 32
+    (root / "calendars/day.txt").write_text(f"2026-12-09\n{base}\n{target}\n")
+    for tag in (root.parent / ".tag", root / ".qlib-release"):
+        tag.write_text(base)
+    for symbol in REF_SYMS:
+        folder = root / "features" / symbol
+        folder.mkdir(parents=True)
+        for field in ("close", "high", "low", "amount"):
+            (folder / f"{field}.day.bin").write_bytes(struct.pack("<4f", 0, 10, 11, 12))
+
+    daily = {
+        "target_date": target,
+        "status": "complete",
+        "eligible": 4,
+        "valid": 4,
+        "invalid": 0,
+        "coverage": 1,
+        "invalid_symbols": [],
+        "invalid_reasons": {},
+        "first_day_listings_checked": 0,
+        "reference_dates": {s.upper(): target for s in REF_SYMS},
+    }
+    index_names = (*INDEX_FILES, "csiall")
+    old = [legacy_symbol] if legacy_symbol else []
+    doc = {
+        "schemaVersion": 1,
+        "kind": "same_source_dolt_incremental",
+        "status": "validated",
+        "sourceRepository": "chenditc/investment_data",
+        "sourceCommit": commit,
+        "generationId": "e" * 32,
+        "baseReleaseTag": base,
+        "baseDate": base,
+        "targetDate": target,
+        "calendarAdded": [target],
+        "sourceRowsSha256": "b" * 64,
+        "historicalPrefixes": {"unchanged": True, "files": 16, "bytes": 192, "sha256": "c" * 64},
+        "sourceAbsence": {"sourceCommit": commit, "dates": {}},
+        "priceValidation": {
+            **daily,
+            "daily_coverage": [daily],
+            "sourceAbsentDates": {},
+            "lastQuotedDate": {},
+            "historical_tail_gaps": {},
+        },
+        "legacyUnquotedCSI": {
+            "sourceCommit": commit,
+            "baseDate": base,
+            "dates": {s: [target] for s in old},
+            "lastQuotedDates": {s: "2026-12-09" for s in old},
+        },
+        "indexPriceValidation": {
+            "status": "partial" if old else "complete",
+            "targetDate": target,
+            "uniqueMembers": 1,
+            "uniqueMembersWithPrices": 1 - len(old),
+            "usableDailyReturnMembers": 1 - len(old),
+            "indexMemberCounts": dict.fromkeys(index_names, 1),
+            "missingQuoteMembers": [],
+            "missingPreviousCloseMembers": [],
+            "firstListingDayMembers": [],
+            "legacyUnquotedMembers": old,
+            "sourceAbsenceSlotsVerified": 0,
+            "legacyUnquotedMeaning": "unchanged_historical_feature_boundary_no_physical_target_quote",
+            "legacyUnquotedBaseDate": base,
+            "sourceAbsenceCommit": commit,
+            "missingQuoteCountsByIndex": dict.fromkeys(index_names, 0),
+            "missingPreviousCloseCountsByIndex": dict.fromkeys(index_names, 0),
+            "legacyUnquotedCountsByIndex": dict.fromkeys(index_names, len(old)),
+            "absenceMeaning": "source_absent_not_confirmed_suspension",
+        },
+    }
+    (root / INCREMENTAL).write_text(json.dumps(doc))
+    return doc
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "sourceRepository",
+        "generationId",
+        "schemaVersion",
+        "sourceRowsSha256",
+        "historicalPrefixes",
+        "sourceAbsence",
+        "priceValidation",
+        "indexPriceValidation",
+        "missing_manifest",
+        "duplicate_field",
+        "short_reference",
+    ],
+)
+def test_consumer_rejects_inconsistent_incremental_identity(mirror, candidate, fault):
+    root = candidate["qlib"]
+    manifest = root / INCREMENTAL
+    doc = _incremental(candidate)
+    if fault == "missing_manifest":
+        manifest.unlink()
+    elif fault == "duplicate_field":
+        manifest.write_text('{"schemaVersion": 0,' + json.dumps(doc)[1:])
+    elif fault == "short_reference":
+        (root / "features/sh600000/close.day.bin").write_bytes(struct.pack("<3f", 0, 10, 11))
+    else:
+        if fault == "sourceRepository":
+            doc[fault] = "someone/else"
+        elif fault == "schemaVersion":
+            doc[fault] = True
+        elif fault == "historicalPrefixes":
+            doc[fault]["unchanged"] = False
+        elif fault == "sourceAbsence":
+            doc[fault]["sourceCommit"] = "f" * 32
+        elif fault == "priceValidation":
+            doc[fault]["daily_coverage"][0]["valid"] = 0
+        elif fault == "indexPriceValidation":
+            doc[fault]["uniqueMembersWithPrices"] = 0
+        else:
+            doc[fault] = None
+        manifest.write_text(json.dumps(doc))
+    snap = _snapshot(candidate)
+    _assert_rejected(mirror, snap, "qlib_calendar")
+    assert snap["qlib"]["ok"] is False and not snap["qlib_summary"]
+
+
+def test_incremental_handoff_keeps_and_rechecks_identity(mirror, candidate):
+    doc = _incremental(candidate)
+    snap = _snapshot(candidate)
+    assert _publish(mirror, snap)["ok"]
+    assert snap["qlib"]["incremental"] == doc
+    snap["qlib"]["incremental"]["sourceRowsSha256"] = None
+    _assert_rejected(mirror, snap, "qlib_calendar")
+    # An older handoff can lose the entire manifest and still carry post-release references.
+    del snap["qlib"]["incremental"]
+    _assert_rejected(mirror, snap, "qlib_calendar")
+
+
+def test_future_timestamp_must_not_block_next_publication(mirror, candidate, tmp_path):
+    snap = _snapshot(candidate)
+    with Session(mirror) as db:
+        now = db.scalar(select(func.clock_timestamp()))
+    snap["collected_at"] = (now + dt.timedelta(days=30)).isoformat()
+    _assert_rejected(mirror, snap, "market.reader")
+    good = _snapshot(_sources(tmp_path, "2026-12-14", "SH600519"))
+    assert _publish(mirror, good)["ok"]
+    with Session(mirror) as db:
+        assert db.scalar(select(Inventory.at).where(Inventory.kind == "market.reader")) == dt.datetime.fromisoformat(
+            good["collected_at"]
+        )
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_csi_case_must_preserve_membership(mirror, candidate, repeat):
+    import qp.api.main  # noqa: F401
+    from qp.api.market import instruments
+
+    path = candidate["qlib"] / "instruments/csi300.txt"
+    original = path.read_text()
+    path.write_text(original.lower() + (original if repeat else ""))
+    snap = _snapshot(candidate)
+    assert _publish(mirror, snap)["ok"]
+    with Session(mirror) as db:
+        detail = instruments(index="csi300", limit=20, offset=0, db=db)
+        assert detail["indexes"]["csi300"] == detail["total"] == 1
+        assert [row["symbol"] for row in detail["rows"]] == ["SZ000001"]
+    assert snap["qlib"]["members"]["csi300"]["rows"] == [original.split()]
+
+
+def test_noncanonical_member_from_old_handoff_cannot_break_index_join(mirror, candidate):
+    snap = _snapshot(candidate)
+    member = snap["qlib"]["members"]["csi300"]
+    member["rows"][0][0] = "sz000001"
+    member["checksum"] = canon(["csi300|" + "|".join(member["rows"][0])])
+    _assert_rejected(mirror, snap, "qlib_members:csi300")
+
+
+@pytest.mark.parametrize("old_reader", [False, True])
+def test_optional_status_must_be_safe_for_jsonb(mirror, candidate, old_reader):
+    status = {"error": {"message": ["non-utf8\x00stale"]}}
+    candidate["qlib_status"].write_text(json.dumps(status))
+    snap = _snapshot(candidate)
+    if old_reader:
+        snap["qlib"]["update_status"] = status
+    assert _publish(mirror, snap)["ok"]
+    with Session(mirror) as db:
+        latest = db.scalar(select(QlibStatus).order_by(QlibStatus.id.desc()))
+        assert latest.data["update_status"] == {"unreadable": True}
+    if not old_reader:
+        assert snap["qlib"]["update_status"] == {"unreadable": True}
