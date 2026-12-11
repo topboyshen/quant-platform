@@ -334,12 +334,10 @@ def shadow_samples(
         ).scalars()
     )
     outcomes: dict[int, dict[str, Any]] = {}
-    missing: dict[int, list[int]] = {}
-    calendar_known = True
+    missing: dict[int, list[int] | None] = {}
     if shadows:
         as_of = closed_through(eod.now_cst())
-        coverage = outcome_coverage(db, as_of=as_of, sample_ids=[s.id for s in shadows], missing_by_id=missing)
-        calendar_known = coverage["missing"] is not None
+        outcome_coverage(db, as_of=as_of, sample_ids=[s.id for s in shadows], missing_by_id=missing)
         shadow_by_id = {shadow.id: shadow for shadow in shadows}
         for row in db.execute(
             select(ShadowOutcome).where(ShadowOutcome.shadow_id.in_([s.id for s in shadows]))
@@ -369,7 +367,7 @@ def shadow_samples(
                 "reason_code": s.reason_code,
                 "raw_trigger_count": s.raw_trigger_count,
                 "reference_close": _num(s.reference_close),
-                "missing_horizons": missing.get(s.id, []) if calendar_known else None,
+                "missing_horizons": missing.get(s.id, []),
                 "outcomes": outcomes.get(s.id, {}),
             }
             for s in shadows
