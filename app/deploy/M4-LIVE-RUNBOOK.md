@@ -186,6 +186,7 @@ sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
 - 先取当日最后一次定时运行，再要求该次运行状态为 success 或 partial，决策满足 `decision_state=blocked`、`raw_trigger_count>0`、`data_status=ok`。后续失败、跳过或放行都使早先的样本退出当前统计。
 - 样本不触发交易通知，不进记录链，不改 `target_decision` 或 `decision_outcome` 的统计。连续两次定时采集失败沿用运维告警。
 - 上海时间 15:00 前，页面和采集入口只核对前一日及以前的到期结果。命令行指定的日期超过该上限时，`requested_as_of` 保留请求日，`as_of` 显示实际截止日。区分“待到期”“到期待采”和“日历待核”。限价无法成交记 `unfilled`，价格冲突或排队不确定记 `uncertain`，均不按零收益处理。
-- 检查任务的 `failed`、`coverage.missing` 和 `coverage.calendar`。手工命令也会提交同批成功结果，失败退出不代表整批已回滚。
+- 检查任务的 `failed`、`coverage.missing` 和 `coverage.calendar`。若 `coverage.unrecorded_samples` 大于零，按 `coverage.unrecorded_decision_ids` 核查记录任务。手工命令也会提交同批成功结果，失败退出不代表整批已回滚。
+- 命令行、定时任务和直接调用采集函数均受上海收盘时间限制。若行情源不可用，先检查 `failures` 和 `data_gaps`。缺少可靠行情的期限保留待采，不能用未成交填平缺口。
 - `source_decision_id` 与 `(shadow_id, horizon)` 分别唯一。同日同标的再次被拦截时，新尝试保留自己的样本，旧记录与结算原样保留。历史行缺少 `source_run_id` 时，按来源决策外键核对运行、日期和代码。
 - API、验收摘要、结果解释和后续采集只读取当前有效的样本。历史窗口按当时可见的运行、记录和结算时间复核。迁移及降级限制见[影子窗口运行手册](CHAIN-SHADOW-RUNBOOK.md)。
