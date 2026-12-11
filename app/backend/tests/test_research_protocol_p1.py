@@ -141,8 +141,10 @@ def test_c13_equal_weight_uses_all_and_only_momentum_eligible_codes(research):
     assert rotation.ew_weights(bars, indices, sessions[-2]) == {}
 
 
-@pytest.mark.parametrize("benchmark_gap", [False, True])
-def test_c13_analysis_shares_each_signal_pool_and_retains_broad_control(research, tmp_path, monkeypatch, benchmark_gap):
+@pytest.mark.parametrize("benchmark_gap,missing_close", [(False, False), (True, False), (False, True)])
+def test_c13_analysis_shares_each_signal_pool_and_retains_broad_control(
+    research, tmp_path, monkeypatch, benchmark_gap, missing_close
+):
     rotation = research("c13_evaluation")
     snapshot = tmp_path / "synthetic.sqlite"
     output = tmp_path / "comparison.json"
@@ -170,6 +172,8 @@ def test_c13_analysis_shares_each_signal_pool_and_retains_broad_control(research
                     yield code, day, price, price, rotation.MIN_AMOUNT
 
         connection.executemany("INSERT INTO bar VALUES (?, ?, ?, ?, 1000, ?)", rows())
+        if missing_close:
+            connection.execute("UPDATE bar SET close=NULL WHERE code=? AND date=?", (recent, sessions[-1]))
         connection.commit()
     finally:
         connection.close()
@@ -186,6 +190,11 @@ def test_c13_analysis_shares_each_signal_pool_and_retains_broad_control(research
         str(output),
         "--confirm-analysis",
     ]
+    if missing_close:
+        with pytest.raises(ValueError, match=rf"{recent}.*{sessions[-1]}.*close"):
+            rotation.main(args)
+        assert not output.exists()
+        return
     assert rotation.main(args) == 0
     result = json.loads(output.read_text())
     assert result["meta"]["comparison_version"] == "phase5.same-pool.v2"
@@ -422,7 +431,22 @@ def test_c3_nonoverlap_opportunities_require_a_fillable_entry(research):
 
 
 @pytest.mark.parametrize("script", ["net_income_compare", "run_phase4_comparison"])
-@pytest.mark.parametrize("missing", ["none", "benchmark", "exit"])
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "none",
+        "benchmark",
+        "exit",
+        "null_open",
+        "null_close",
+        "null_volume",
+        "null_benchmark",
+        "unused_nulls",
+        "adjusted",
+        "null_adj_open",
+        "null_adj_close",
+    ],
+)
 def test_c3_sparse_analysis_preserves_net_returns_and_full_holm_family(
     research, script, blocked_signal, tmp_path, monkeypatch, missing
 ):
@@ -453,6 +477,27 @@ def test_c3_sparse_analysis_preserves_net_returns_and_full_holm_family(
             "INSERT INTO bar VALUES (?, ?, 1, 2, 1, 2, 1000)",
             [(c, day) for c in (code, qa.BENCHMARK_CODE) for day in days if (c, day) != (omit, days[20])],
         )
+        if missing == "null_open":
+            connection.execute("UPDATE bar SET open=NULL WHERE code=? AND date=?", (code, days[1]))
+        elif missing == "null_close":
+            connection.execute("UPDATE bar SET close=NULL WHERE code=? AND date=?", (code, days[20]))
+        elif missing == "null_volume":
+            connection.execute("UPDATE bar SET volume=NULL WHERE code=? AND date=?", (code, days[1]))
+        elif missing == "null_benchmark":
+            connection.execute("UPDATE bar SET volume=NULL WHERE code=? AND date=?", (qa.BENCHMARK_CODE, days[20]))
+        elif missing == "unused_nulls":
+            # A missing high, low or close on the entry day cannot cancel an opening fill.
+            connection.execute(
+                "UPDATE bar SET high=NULL, low=NULL, close=NULL WHERE code=? AND date=?", (code, days[1])
+            )
+        elif missing in {"adjusted", "null_adj_open", "null_adj_close"}:
+            connection.executemany(
+                "INSERT INTO adjust_factor VALUES (?, ?, ?, 4, 1, ?)",
+                [
+                    (code, days[1], None if missing == "null_adj_open" else 2, 3),
+                    (code, days[20], 2, None if missing == "null_adj_close" else 3),
+                ],
+            )
         connection.commit()
     finally:
         connection.close()
@@ -478,12 +523,17 @@ def test_c3_sparse_analysis_preserves_net_returns_and_full_holm_family(
         assert row["holm"]["reject"] is False
         assert row["worth_v2_hypothesis"] is False
     candidate = result["candidates"]["C3"]
-    if missing == "exit":
+    no_entry = missing in {"null_open", "null_volume", "null_adj_open"}
+    no_exit = missing in {"exit", "null_close", "null_adj_close"}
+    assert candidate["capacity"]["n_selected"] == int(not no_entry)
+    assert candidate["capacity"]["n_unpriced_selected"] == int(no_exit)
+    if no_entry or no_exit:
         assert candidate["primary"]["mean_net"] is None
         assert candidate["money"]["single_amount_from_median"] is None
     else:
-        assert candidate["primary"]["mean_net"] == pytest.approx(qa.simulate(1, 2, qa.PRIMARY_COST)["net"])
-    assert candidate["n_missing_benchmark"] == int(missing == "benchmark")
+        prices = (2, 3) if missing == "adjusted" else (1, 2)
+        assert candidate["primary"]["mean_net"] == pytest.approx(qa.simulate(*prices, qa.PRIMARY_COST)["net"])
+    assert candidate["n_missing_benchmark"] == int(missing in {"benchmark", "null_benchmark"})
 
 
 def test_c3_missing_pvalue_does_not_reduce_holm_family_size(research):
@@ -563,5 +613,42 @@ def test_c13_invalid_close_preserves_opening_fills_and_stops_valuation(rotation_
     assert actual == expected
     with pytest.raises(ValueError, match=rf"{code}.*{day}.*close"):
         rotation.run_portfolio(bars, indices, [day])
+    # Selling the position at the open eliminates the need to mark it at the close.
+    shares = {code: 100}
+    cash, fills, _, missing = rotation.trade(0, shares, {}, bars, indices, day)
+    assert shares == {} and not missing and fills[0]["side"] == "sell"
+    assert rotation.mark(cash, shares, bars, indices, day) == cash
     for signal in (day, days[270]):
         assert code not in rotation.ew_weights(bars, indices, signal)
+
+
+@pytest.mark.parametrize("opening,closing", [(20, None), (20, 20), (None, 20), (None, None)])
+def test_c13_partial_adjustment_does_not_mix_price_bases(research, opening, closing):
+    rotation = research("c13_evaluation")
+    day = dt.date(2024, 1, 2)
+    code = "510300"
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript("""
+            CREATE TABLE bar (code TEXT, date TEXT, open REAL, close REAL, volume REAL, amount REAL);
+            CREATE TABLE adjust_factor (code TEXT, date TEXT, adj_open REAL, adj_close REAL);
+            INSERT INTO bar VALUES ('510300', '2024-01-02', 10, 10, 100, 10000000);
+        """)
+        # With no adjustment row the complete raw quote remains usable.
+        assert rotation.load_bars(db)[code][0]["open"] == 10
+        db.execute("INSERT INTO adjust_factor VALUES (?, ?, ?, ?)", (code, day.isoformat(), opening, closing))
+        bars = rotation.load_bars(db)
+    finally:
+        db.close()
+    if opening is None:
+        assert not bars
+        return
+    held = {}
+    indices = rotation.index_bars(bars)
+    cash, fills, _, missing = rotation.trade(rotation.INITIAL, held, {code: 1.0}, bars, indices, day)
+    assert not missing and fills[0]["price"] == pytest.approx(20 * (1 + rotation.SLIPPAGE))
+    if closing is None:
+        with pytest.raises(ValueError, match=rf"{code}.*{day}.*close"):
+            rotation.mark(cash, held, bars, indices, day)
+    else:
+        assert rotation.mark(cash, held, bars, indices, day) == cash + held[code] * closing

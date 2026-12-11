@@ -99,7 +99,8 @@ def decision_week(event: qa.Event) -> tuple[str, int, int]:
 
 
 def nonoverlap_counts(results, calendar) -> dict:
-    selected = qa.nonoverlap_results(results, HORIZON, "primary", calendar)
+    entered = [item for item in results if item.entry_price is not None]
+    selected = qa.nonoverlap_results(entered, HORIZON, "primary", calendar)
     per_year = Counter(item.entry_date.year for item in selected if item.entry_date is not None)
     full = [per_year.get(year, 0) for year in FULL_YEARS]
     return {
@@ -170,6 +171,7 @@ def summarize(name: str, events: list[qa.Event], calendar, bars) -> dict:
         "n_matured": sum(1 for item in primary_results if item.status == "matured"),
         "n_pending": sum(1 for item in primary_results if item.status == "pending"),
         "n_missing_price": sum(1 for item in primary_results if item.status == "missing_price"),
+        "n_unfillable": sum(1 for item in primary_results if item.status == "unfillable"),
         "n_missing_benchmark": sum(item.net is not None and item.benchmark_net is None for item in primary_results),
         "n_clusters": len(clusters),
         "years_with_sample": years,
@@ -304,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
     connection = sqlite3.connect(f"file:{args.snapshot}?mode=ro", uri=True)
     try:
         calendar = qa.load_calendar(connection)
-        bars = qa.load_bars(connection)
+        bars = weekly.load_bars(connection)
     finally:
         connection.close()
 

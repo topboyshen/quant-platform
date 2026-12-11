@@ -73,13 +73,17 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def valid_price(value: float | None) -> bool:
+    return value is not None and 0 < value < math.inf
+
+
 def load_bars(connection: sqlite3.Connection) -> dict[str, list[dict]]:
     codes = sorted({target.code for target in qa.TARGETS} | {BENCHMARK})
     placeholders = ",".join("?" for _ in codes)
     query = f"""
         select b.code, b.date,
-               coalesce(a.adj_open, b.open) as open,
-               coalesce(a.adj_close, b.close) as close,
+               case when a.code is null then b.open else a.adj_open end as open,
+               case when a.code is null then b.close else a.adj_close end as close,
                b.volume, b.amount
         from bar b
         left join adjust_factor a on a.code = b.code and a.date = b.date
@@ -89,13 +93,15 @@ def load_bars(connection: sqlite3.Connection) -> dict[str, list[dict]]:
     rows = connection.execute(query, (*codes, "2013-01-01", "2026-12-31")).fetchall()
     bars: dict[str, list[dict]] = defaultdict(list)
     for code, day, open_, close, volume, amount in rows:
-        if any(value is None or not 0 < float(value) < math.inf for value in (open_, close)):
+        if open_ is None or not valid_price(float(open_)):
             continue
+        # A missing close cannot cancel the earlier opening auction.
+        close = float(close) if close is not None else None
         bars[code].append(
             {
                 "date": qa.parse_date(day),
                 "open": float(open_),
-                "close": float(close),
+                "close": close if valid_price(close) else None,
                 "volume": float(volume or 0),
                 "amount": float(amount or 0),
             }
@@ -158,14 +164,23 @@ def signal_pool(bars, indices, day, *, lookback=LOOKBACK, sessions=None) -> Sign
     broad = []
     for code, series in bars.items():
         j = indices[code]["idx"].get(day)
-        if j is None or j < 19:
+        if j is None or j < 19 or not valid_price(series[j]["close"]):
             continue
         window = series[j - 19 : j + 1]
+        if any(not valid_price(bar["close"]) for bar in window):
+            # The broad control still uses the last 20 valid observations.
+            window = [bar for bar in series[: j + 1] if valid_price(bar["close"])][-20:]
+            if len(window) < 20:
+                continue
         amount = statistics.mean(bar["amount"] for bar in window)
         if not math.isfinite(amount) or amount < MIN_AMOUNT:
             continue
         broad.append(code)
-        if j >= lookback and indices[code]["dates"][j - lookback : j + 1] == expected:
+        if (
+            j >= lookback
+            and indices[code]["dates"][j - lookback : j + 1] == expected
+            and all(valid_price(bar["close"]) for bar in series[j - lookback : j + 1])
+        ):
             score = series[j]["close"] / series[j - lookback]["close"] - 1.0
             ranked.append((score, code))
     return SignalPool(tuple(sorted(ranked, reverse=True)), tuple(sorted(broad)))
@@ -191,7 +206,7 @@ def trade(cash: float, shares: dict[str, int], target: dict[str, float], bars, i
     missing = []
     for code in sorted(needed):
         bar = bar_on(bars, indices, code, day)
-        if bar is None or not math.isfinite(bar["volume"]) or bar["volume"] <= 0:
+        if bar is None or not valid_price(bar["open"]) or not math.isfinite(bar["volume"]) or bar["volume"] <= 0:
             missing.append(code)
     # Keep existing positions when an execution cannot be confirmed.
     target = {code: weight for code, weight in target.items() if code not in missing}
@@ -241,10 +256,13 @@ def mark(cash: float, shares: dict[str, int], bars, indices, day, *, field="clos
     for code, qty in shares.items():
         bar = bar_on(bars, indices, code, day)
         if bar is not None:
-            value += qty * bar[field]
+            price = bar[field]
         else:
             j = indices[code]["idx"][max(d for d in indices[code]["idx"] if d <= day)]
-            value += qty * bars[code][j]["close"]
+            price = bars[code][j]["close"]
+        if not valid_price(price):
+            raise ValueError(f"{code} {day}: invalid {field} for held position")
+        value += qty * price
     return value
 
 

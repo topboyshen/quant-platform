@@ -7,9 +7,8 @@ C3 = initially blocked weekly-MACD events (305), decision = first_decision_date.
 The 260 never-allowed events are reported only as a retrospective count.
 C4 (daily MACD) is out of scope this round and does not block C1-C3.
 
-Entry/exit, costs, week clustering and bootstrap are imported unchanged from
-research/phase3-quality-20261210/quality_analysis.py, so the C1/C2 numbers are
-a direct reproduction of the phase-3 full sample and critical slice.
+Phase 4 validates execution quotes before applying the frozen phase-3 return,
+cost, week-clustering and bootstrap routines.
 
 Money scale adds a portfolio-level capacity count that phase 3 did not have:
 one 300,000 CNY position at a time, earliest available entry first. Events
@@ -31,8 +30,10 @@ import datetime as dt
 import hashlib
 import json
 import math
+import sqlite3
 import statistics
 import sys
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -75,6 +76,30 @@ def sha256_file(path: Path) -> str:
 def load_rows(path: Path) -> list[dict]:
     with path.open("r", encoding="utf-8-sig", newline="") as handle:
         return list(csv.DictReader(handle))
+
+
+def load_bars(connection: sqlite3.Connection) -> dict[str, dict[dt.date, qa.Bar]]:
+    """Retain incomplete bars for per-leg checks before the frozen phase-3 simulation."""
+    codes = sorted({target.code for target in qa.TARGETS} | {qa.BENCHMARK_CODE})
+    placeholders = ",".join("?" for _ in codes)
+    query = f"""
+        select b.code, b.date,
+               case when a.code is null then b.open else a.adj_open end,
+               case when a.code is null then b.high else a.adj_high end,
+               case when a.code is null then b.low else a.adj_low end,
+               case when a.code is null then b.close else a.adj_close end,
+               b.volume
+        from bar b
+        left join adjust_factor a on a.code = b.code and a.date = b.date
+        where b.code in ({placeholders}) and b.date between ? and ?
+        order by b.code, b.date
+    """
+    bars: dict[str, dict[dt.date, qa.Bar]] = defaultdict(dict)
+    for code, stamp, *fields in connection.execute(query, (*codes, qa.BAR_START, qa.BAR_END)):
+        day = qa.parse_date(stamp)
+        # NaN is never tradable. Missing fields unrelated to a fill cannot cancel it.
+        bars[code][day] = qa.Bar(day, *(float(x) if x is not None else math.nan for x in fields))
+    return bars
 
 
 def event_from_row(row: dict, decision_date: dt.date, allowed_first: bool) -> qa.Event:
@@ -137,19 +162,48 @@ def write_analysis(path: Path, output: dict) -> None:
         json.dump(output, handle, ensure_ascii=False, indent=2, default=str)
 
 
-def compute_horizon(events: list[qa.Event], calendar, bars, cost):
+def tradable(bar: qa.Bar | None, field: str) -> bool:
+    return bar is not None and all(
+        value is not None and 0 < value < math.inf for value in (bar.volume, getattr(bar, field))
+    )
+
+
+def horizon_result(event, calendar, bars, cost) -> qa.HorizonResult:
+    """Check execution before phase 3 can simulate a trade or discard its entry."""
+    item = qa.HorizonResult(event, HORIZON, cost.name, "pending")
+    entry_index = bisect_right(calendar, event.first_allowed_date)
+    if entry_index >= len(calendar):
+        return item
+    item.entry_date = calendar[entry_index]
+    exit_index = entry_index + HORIZON - 1
+    if exit_index < len(calendar):
+        item.exit_date = calendar[exit_index]
+
+    series = bars.get(event.code, {})
+    entry = series.get(item.entry_date)
+    if not tradable(entry, "open") or qa.simulate(entry.open, entry.open, cost) is None:
+        item.status = "missing_price" if entry is None else "unfillable"
+        return item
+    item.entry_price = entry.open
+    if item.exit_date is None:
+        return item
+    exit_bar = series.get(item.exit_date)
+    if not tradable(exit_bar, "close"):
+        item.status = "missing_price" if exit_bar is None else "unfillable"
+        return item
+
     benchmark = bars.get(qa.BENCHMARK_CODE, {})
-    results = [qa.horizon_result(event, HORIZON, calendar, bars, benchmark, cost) for event in events]
-    for item in results:
-        if item.status == "missing_benchmark" and item.net is not None:
-            # Phase 4 tests absolute returns. Only the auxiliary excess needs a benchmark.
-            item.status = "matured"
-        if item.status in {"missing_price", "unfillable"}:
-            # Phase 3 collapses missing entry and missing exit into one status.
-            # Recover entry feasibility without consulting the future exit price.
-            entry = bars.get(item.event.code, {}).get(item.entry_date)
-            item.entry_price = entry.open if entry and qa.simulate(entry.open, entry.open, cost) else None
-    return results
+    if not tradable(benchmark.get(item.entry_date), "open") or not tradable(benchmark.get(item.exit_date), "close"):
+        benchmark = {}
+    item = qa.horizon_result(event, HORIZON, calendar, bars, benchmark, cost)
+    if item.status == "missing_benchmark" and item.net is not None:
+        # Phase 4 tests absolute returns. Only the auxiliary excess needs a benchmark.
+        item.status = "matured"
+    return item
+
+
+def compute_horizon(events: list[qa.Event], calendar, bars, cost):
+    return [horizon_result(event, calendar, bars, cost) for event in events]
 
 
 def cluster_values(results, cost_name: str) -> list[dict]:
@@ -170,16 +224,16 @@ def leave_one_year_out(clusters: list[dict]) -> dict:
 
 def capacity_slots(results) -> list[qa.HorizonResult]:
     """Reserve each fillable entry through T+20, even if its eventual return is unknown."""
-    entries = [
-        item for item in results
-        if item.entry_date is not None and item.exit_date is not None and item.entry_price is not None
-    ]
+    entries = [item for item in results if item.entry_date is not None and item.entry_price is not None]
     entries.sort(key=lambda item: (item.entry_date, item.event.code, item.event.data_date))
     selected = []
     last_exit = None
     for item in entries:
         if last_exit is None or item.entry_date > last_exit:
             selected.append(item)
+            if item.exit_date is None:
+                # This position ties up the capital for the rest of the sample.
+                break
             last_exit = item.exit_date
     return selected
 
@@ -193,6 +247,7 @@ def capacity_count(results) -> dict:
         "rule": "one 300k position at a time; earliest entry first; skip signals while a position is open",
         "n_matured_events": sum(item.status == "matured" for item in results),
         "n_unpriced_selected": sum(item.net is None for item in selected),
+        "n_pending_selected": sum(item.status == "pending" for item in selected),
         "n_selected": len(selected),
         "per_year": years,
         "full_year_median": statistics.median(full_values),
@@ -284,6 +339,7 @@ def summarize(name: str, events: list[qa.Event], calendar, bars) -> dict:
         "n_matured": sum(1 for item in primary if item.status == "matured"),
         "n_pending": sum(1 for item in primary if item.status == "pending"),
         "n_missing_price": sum(1 for item in primary if item.status == "missing_price"),
+        "n_unfillable": sum(1 for item in primary if item.status == "unfillable"),
         "n_missing_benchmark": sum(item.net is not None and item.benchmark_net is None for item in primary),
         "n_clusters": len(clusters),
         "years_with_sample": years_with_sample,
@@ -369,12 +425,10 @@ def cmd_analyze(args) -> int:
         if len(events) != expected[name]:
             raise SystemExit(f"{name} event count {len(events)} != {expected[name]}")
 
-    import sqlite3
-
     connection = sqlite3.connect(f"file:{args.snapshot}?mode=ro", uri=True)
     try:
         calendar = qa.load_calendar(connection)
-        bars = qa.load_bars(connection)
+        bars = load_bars(connection)
     finally:
         connection.close()
 
