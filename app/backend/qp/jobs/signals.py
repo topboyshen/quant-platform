@@ -6,11 +6,12 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from qp.config import get_settings
-from qp.jobs.gates import require_job_success
+from qp.jobs.gates import require_eod_success, require_job_success
 from qp.jobs.registry import JobContext, job
 from qp.models.market import TradingDay
 from qp.signals.approved import build_previous_day_digest
@@ -33,7 +34,16 @@ def _gate(
     max_age_hours: float = 8.0,
     expected_date: dt.date | None = None,
     require_latest_success: bool = False,
+    require_chain: bool = False,
 ) -> dict:
+    if upstream == "signals.eod" and expected_date is not None:
+        return require_eod_success(
+            ctx.engine,
+            now=now_cst(),
+            expected_date=expected_date,
+            max_age_hours=max_age_hours,
+            require_chain=require_chain,
+        )
     return require_job_success(
         ctx.engine,
         upstream,
@@ -44,9 +54,38 @@ def _gate(
 
 
 def _blocked(gate: dict) -> dict | None:
-    if gate.get("ok"):
-        return None
+    return None if gate.get("ok") else _gate_failure(gate)
+
+
+def _gate_failure(gate: dict) -> dict:
     return {"ok": False, "blocked": "upstream_gate", "gate": gate}
+
+
+def _publication_isolation_failure(session: Session, gate: dict) -> dict | None:
+    # READ COMMITTED gives the final gate a fresh view after any lock wait.
+    # A fixed transaction snapshot could still see a superseded success.
+    if gate.get("eod_run_id") is not None and session.connection().get_isolation_level() != "READ COMMITTED":
+        return _gate_failure({**gate, "ok": False, "reason": "upstream_gate_isolation"})
+    return None
+
+
+def _final_eod_gate(session: Session, gate: dict, day: dt.date, *, require_chain: bool) -> dict | None:
+    """Recheck after all external work, holding the job lock until commit or rollback."""
+    # Registration and terminal status writes are separate transactions,
+    # outside the EOD day lock. A row lock would not prevent new registrations.
+    session.execute(text("SET LOCAL lock_timeout = '2s'"))
+    try:
+        session.execute(text("LOCK TABLE ops.job_run IN SHARE MODE"))
+    except OperationalError as exc:
+        if getattr(exc.orig, "sqlstate", None) != "55P03":
+            raise
+        return _gate_failure({**gate, "ok": False, "reason": "upstream_job_lock_timeout"})
+    current = require_eod_success(session.connection(), now=now_cst(), expected_date=day, require_chain=require_chain)
+    if not current["ok"]:
+        return _gate_failure(current)
+    if any(current.get(key) != gate.get(key) for key in ("upstream_run_id", "eod_run_id", "batch_key")):
+        return _gate_failure({**current, "ok": False, "reason": "upstream_eod_batch_mismatch"})
+    return None
 
 
 @job(
@@ -59,12 +98,19 @@ def eod_job(ctx: JobContext) -> dict:
     with Session(ctx.engine) as session:
         is_open, calendar_source = trading_day_status(session, today)
         if not is_open:
-            out = record_skipped_run(session, today, source=calendar_source)
+            out = record_skipped_run(
+                session, today, source=calendar_source, batch_source="timer" if ctx.trigger == "timer" else "manual"
+            )
             session.commit()
             out["ok"] = True
             return out
         previous = previous_open_day(session, today)
-        out = run_eod(session, decision_date=today, previous_session=previous)
+        out = run_eod(
+            session,
+            decision_date=today,
+            previous_session=previous,
+            batch_source="timer" if ctx.trigger == "timer" else "manual",
+        )
         session.commit()
     out["calendar_source"] = calendar_source
     out["previous_session"] = previous.isoformat() if previous else None
@@ -83,7 +129,7 @@ def eod_retry_job(ctx: JobContext) -> dict:
         is_open, calendar_source = trading_day_status(session, today)
         if not is_open:
             return {"ok": True, "retried": False, "reason": "non_trading_day", "calendar_source": calendar_source}
-        latest, retryable = latest_retryable_run(session, today)
+        latest, retryable = latest_retryable_run(session, today, timer_only=ctx.trigger == "timer")
         if not retryable:
             return {
                 "ok": True,
@@ -93,7 +139,12 @@ def eod_retry_job(ctx: JobContext) -> dict:
                 "latest_outcome": getattr(latest, "decision_outcome", None),
             }
         previous = previous_open_day(session, today)
-        out = run_eod(session, decision_date=today, previous_session=previous)
+        out = run_eod(
+            session,
+            decision_date=today,
+            previous_session=previous,
+            batch_source="timer" if ctx.trigger == "timer" else "manual",
+        )
         session.commit()
     out.update({"ok": out["status"] != "failed", "retried": True, "calendar_source": calendar_source})
     return out
@@ -147,17 +198,38 @@ def chain_snapshot_job(ctx: JobContext) -> dict:
 
     if not chain.enabled():
         return {"ok": True, "skipped": "record_chain_disabled"}
-    gate = _gate(ctx, "signals.eod", expected_date=now_cst().date())
+    today = now_cst().date()
+    gate = _gate(ctx, "signals.eod", expected_date=today, require_chain=True)
     blocked = _blocked(gate)
     if blocked:
         return blocked
-    today = now_cst().date()
     with Session(ctx.engine) as session:
-        out = chain.build_snapshot(session, business_date=today)
+        blocked = _publication_isolation_failure(session, gate)
+        if blocked:
+            return blocked
+        publication = session.begin_nested() if gate.get("eod_run_id") is not None else None
+        out = chain.build_snapshot(
+            session,
+            business_date=today,
+            now=now_cst(),
+            expected_batch_key=gate.get("batch_key"),
+            expected_run_id=gate.get("eod_run_id"),
+        )
+        if gate.get("batch_key") and out.get("reason") in ("no_batch", "upstream_eod_batch_mismatch"):
+            return {
+                "ok": False,
+                "blocked": "upstream_gate",
+                "gate": {**gate, "ok": False, "reason": "upstream_eod_batch_mismatch"},
+            }
         if out.get("ok"):
             from qp.signals import chain_compare
 
-            out["compare"] = chain_compare.compare(session, today)
+            out["compare"] = chain_compare.compare(session, today, snapshot_id=out.get("snapshot_id"))
+        if publication is not None:
+            blocked = _final_eod_gate(session, gate, today, require_chain=True)
+            if blocked:
+                publication.rollback()
+                return blocked
         session.commit()
     out["upstream_gate"] = gate
     if out.get("reason") == "no_batch":
@@ -256,7 +328,20 @@ def rule_shadow_job(ctx: JobContext) -> dict:
         blocked = _blocked(gate)
         if blocked:
             return blocked
-        out = rule_shadow.generate(session, day=today)
+        blocked = _publication_isolation_failure(session, gate)
+        if blocked:
+            return blocked
+        publication = session.begin_nested() if gate.get("eod_run_id") is not None else None
+        out = rule_shadow.generate(session, day=today, eod_run_id=gate.get("eod_run_id"))
+        if out.get("blocked"):
+            if publication is not None:
+                publication.rollback()
+            return {**out, "ok": False, "inserted": 0, "bound": 0, "upstream_gate": gate}
+        if publication is not None:
+            blocked = _final_eod_gate(session, gate, today, require_chain=False)
+            if blocked:
+                publication.rollback()
+                return {**blocked, "inserted": 0, "bound": 0}
         session.commit()
     out["upstream_gate"] = gate
     out["ok"] = True

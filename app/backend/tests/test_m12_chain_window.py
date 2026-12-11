@@ -183,10 +183,12 @@ def _seed_day(
                 )
             )
         session.flush()
-        chain.register_run(session, run=run, decisions=decisions, run_status=run_status)
+        chain.register_run(
+            session, run=run, decisions=decisions, run_status=run_status, now=run.finished_at or run.started_at
+        )
         session.flush()
         if snapshot:
-            out = chain.build_snapshot(session, business_date=day)
+            out = chain.build_snapshot(session, business_date=day, now=_at(day, 15, 55))
             assert out["ok"], out
         session.commit()
         return run.run_id

@@ -22,7 +22,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from qp.signals.chain import ELIGIBILITY_POLICY, HORIZONS, SAMPLE_THRESHOLD
+from qp.signals.chain import HORIZONS, SAMPLE_THRESHOLD
+from qp.signals.chain_read import decision_rows, unverified_native_fill
 from qp.signals.return_roles import (
     COUNTERFACTUAL_UNGATED,
     EXECUTABLE,
@@ -118,6 +119,7 @@ def _is_matured(row: dict[str, Any]) -> bool:
         row.get("result_state") == "matured"
         and row.get("execution_state") == "filled"
         and row.get("net_return") is not None
+        and not unverified_native_fill(row)
     )
 
 
@@ -277,65 +279,6 @@ def _signal_types(row: dict[str, Any], trend_types: dict[tuple[dt.date, str], se
                     types.add(str(value))
     types.update(trend_types.get((row["trade_date"], str(row["code"])), set()))
     return sorted(types) or ["unknown"]
-
-
-def _fetch_rows(session: Session, *, horizon: int, start: dt.date | None, end: dt.date | None) -> list[dict[str, Any]]:
-    where = []
-    params: dict[str, Any] = {"policy": ELIGIBILITY_POLICY, "horizon": horizon}
-    if start is not None:
-        where.append("d.trade_date >= :start")
-        params["start"] = start
-    if end is not None:
-        where.append("d.trade_date <= :end")
-        params["end"] = end
-    clause = ("WHERE " + " AND ".join(where)) if where else ""
-    sql = text(
-        f"""
-        SELECT d.decision_uid, d.trade_date, d.code, d.name, d.origin,
-               d.universe_version, d.batch_key,
-               e.verdict, e.reason_code,
-               COALESCE(ss.state, CASE WHEN td.raw_trigger_count > 0 THEN 'triggered'
-                                       WHEN td.raw_trigger_count = 0 THEN 'not_triggered' END) AS signal_state,
-               COALESCE(sr.state, CASE WHEN td.decision_state = 'blocked' OR td.risk_action = 'blocked' THEN 'blocked'
-                                       WHEN td.risk_action = 'not_applicable' THEN 'not_applicable'
-                                       WHEN td.decision_state IS NOT NULL THEN 'allowed' END) AS risk_state,
-               CASE WHEN ss.state IS NOT NULL THEN 'chain'
-                    WHEN td.raw_trigger_count IS NOT NULL THEN 'legacy_target_decision'
-                    ELSE 'unknown' END AS signal_state_source,
-               CASE WHEN sr.state IS NOT NULL THEN 'chain'
-                    WHEN td.decision_state IS NOT NULL THEN 'legacy_target_decision'
-                    ELSE 'unknown' END AS risk_state_source,
-               o.horizon_sessions, o.result_state, o.execution_state,
-               o.entry_date, o.exit_date,
-               o.net_return, o.excess_return, o.benchmark_return,
-               o.expected_maturity_date, o.evaluation_as_of,
-               COALESCE(um.sector, td.sector, 'unknown') AS sector,
-               td.raw_signals,
-               c.run_id
-        FROM signals.chain_decision d
-        LEFT JOIN signals.chain_decision_current_eligibility e
-          ON e.decision_uid = d.decision_uid AND e.policy_version = :policy
-        LEFT JOIN signals.chain_decision_current_state ss
-          ON ss.decision_uid = d.decision_uid AND ss.aspect = 'signal'
-        LEFT JOIN signals.chain_decision_current_state sr
-          ON sr.decision_uid = d.decision_uid AND sr.aspect = 'risk'
-        LEFT JOIN signals.chain_decision_current_outcome o
-          ON o.decision_uid = d.decision_uid AND o.horizon_sessions = :horizon
-        LEFT JOIN signals.chain_decision_canonical_attempt c
-          ON c.decision_uid = d.decision_uid
-        LEFT JOIN LATERAL (
-            SELECT td.sector, td.raw_signals, td.raw_trigger_count, td.decision_state, td.risk_action
-            FROM signals.target_decision td
-            WHERE td.run_id = c.run_id AND td.code = d.code
-            ORDER BY td.id DESC
-            LIMIT 1
-        ) td ON TRUE
-        LEFT JOIN signals.chain_universe_member um
-          ON um.universe_version = d.universe_version AND um.code = d.code
-        {clause}
-        """
-    )
-    return [dict(row) for row in session.execute(sql, params).mappings().all()]
 
 
 def _trend_types(
@@ -621,6 +564,7 @@ def build_report(
             "executable_matured": len(executable_rows),
             "unclassified_matured": len(unclassified_rows),
             "native_matured": native_matured,
+            "unverified_native_fills": sum(unverified_native_fill(row) for row in enriched),
             "legacy_matured": len(matured) - native_matured,
             "signal_type_known": signal_type_known,
             "signal_type_unknown": len(matured) - signal_type_known,
@@ -653,8 +597,10 @@ def report(
     if horizon not in HORIZONS:
         raise ValueError(f"horizon must be one of {', '.join(map(str, HORIZONS))}")
     dimensions = _normalise_group_by(group_by)
-    rows = _fetch_rows(session, horizon=horizon, start=start, end=end)
-    trend_types = _trend_types(session, start=start, end=end)
+    rows = decision_rows(session, horizon=horizon, start=start, end=end, as_of=as_of, exclude_import_mirrors=True)
+    # trend_signal has no insertion timestamp. During replay only the raw
+    # signals attached to the visible attempt can prove a signal type.
+    trend_types = _trend_types(session, start=start, end=end) if as_of is None else {}
     for row in rows:
         row["signal_types"] = _signal_types(row, trend_types)
     result = build_report(rows, horizon=horizon, group_by=dimensions, as_of=as_of)

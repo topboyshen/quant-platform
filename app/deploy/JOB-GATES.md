@@ -22,8 +22,8 @@ an env-only change to `0` plus a `qp-job@` restart; no schema change.
 
 | Downstream | Upstream | Max age |
 |---|---|---:|
-| `signals.rule_shadow` | `signals.eod` | 8h |
-| `signals.chain_snapshot` | `signals.eod` | 8h |
+| `signals.rule_shadow` | `signals.eod` or an executed `signals.eod_retry` | 8h |
+| `signals.chain_snapshot` | same EOD sources, with a verified timer batch | 8h |
 | `signals.chain_window` | `signals.chain_snapshot` | 8h |
 | `signals.acceptance` | `signals.outcomes` | 8h |
 
@@ -43,12 +43,61 @@ The date is read from explicit result fields (`decision_date`, `as_of`,
 `business_date`, `data_cutoff`, ...); callers that require same-day input must
 pass `expected_date`.
 
-A later failed or blocked run is always reported in the gate result as
+For the generic job gate, a later failed or blocked run is reported as
 `later_failure` and `latest_status`; it does not invalidate an older valid
 artifact by default. Callers that know the later failure invalidates their
 artifact can pass `require_latest_success=True` to get
 `upstream_superseded`. This avoids the opposite mistake of blocking every
 downstream job after a harmless retry failure.
+
+## EOD recovery
+
+`require_eod_success()` selects the most recent actual timer attempt across
+both EOD jobs. A successful retry with `retried=false` supplies no data and
+leaves the previous attempt in effect. A later running, failed or blocked
+attempt blocks consumption. The original failure remains in the job log.
+
+The selected job must point to a complete, successful `signals.eod_run`
+for the same open business day. The snapshot additionally verifies that
+every target belongs to the selected run's canonical timer batch and checks
+both the batch key and the run ID before writing a snapshot. If the two jobs
+finish out of start order, a mismatch between the selected job and the latest
+scheduled EOD attempt blocks the downstream job. Its gate records the job ID,
+`eod_run_id` and `batch_key` separately.
+
+Manual and API invocations receive separate manual batch keys. A scheduled
+retry requires an earlier EOD run marked `details.batch_source=timer` for
+that date. Historical rows without this marker cannot initiate that retry.
+The regression suite in `tests/test_eod_retry_gate_p1.py` exercises recovery,
+no-op retries, missing batches, closed days and mismatched attempts.
+
+The daily report, acceptance checks and shadow comparison use the same
+scheduled attempt for each day. Earlier attempts are retained for audit.
+For cumulative progress, the 15:50 Shanghai snapshot includes the day's
+scheduled decisions as pending. Prior days use only revisions visible before
+the cutoff. A retry owns its own pending horizons. Reconciling an older
+retry that lacks those records appends evidence only for the bound attempt.
+Two writers computing the same snapshot reuse one stored artifact.
+
+Manual runs retain their own decisions and risk snapshots. They cannot replace
+scheduled signals, update the shared macro or risk cache, or supply a scheduled
+shadow comparison. A skipped manual run also carries its source. The amount
+repair job checks the selected timer run again after fetching its input.
+
+EOD registration and snapshot publication use transaction advisory locks keyed
+by business date. With the gate enabled, publication requires PostgreSQL
+`READ COMMITTED`. After computing the snapshot and comparison, the publisher
+takes a PostgreSQL SHARE lock on `ops.job_run` immediately before the last
+gate read and holds it through commit. This closes the gap where a new job
+could register or finish after that read. Other job writers can wait briefly
+during this interval. Lock acquisition times out after two seconds and blocks
+publication with `upstream_job_lock_timeout`. A change in the job, EOD run or
+batch rolls back both writes. The scheduled `signals.rule_shadow` job uses
+the same transaction and final gate after retrieving quotes, without requiring
+a chain batch. Failure rolls back both new samples and any bindings added to
+offline samples. A comparison for another run cannot satisfy
+acceptance even when all aggregate counts match. See the
+[PR 166 regression record](P1-PR166-2026-12-11.md) for verification steps.
 
 ## Evidence
 

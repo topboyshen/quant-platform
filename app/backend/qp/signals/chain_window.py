@@ -19,13 +19,16 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from qp.models.chain import ChainBatch, ChainSnapshot
+from qp.models.chain import ChainAttempt, ChainBatch, ChainDecision
 from qp.models.market import TradingDay
 from qp.models.signals import EodRun, ShadowOutcome, ShadowSignal, TargetDecision
 from qp.signals import chain_compare
+from qp.signals.chain_base import scheduled_run, scheduled_run_filter
+from qp.signals.chain_snapshot import latest_snapshot
+from qp.signals.shadow import active_sample_ids
 
 WINDOW_SESSIONS = 5
 CST = dt.timezone(dt.timedelta(hours=8))
@@ -115,45 +118,43 @@ def _set_status(row: dict[str, Any], status: str, reason: str) -> dict[str, Any]
 
 
 def _day_row(session: Session, day: dt.date, *, now: dt.datetime, as_of: dt.date, today: dt.date) -> dict[str, Any]:
-    run = session.scalar(
-        select(EodRun)
-        .where(EodRun.decision_date == day)
-        .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
-        .limit(1)
-    )
+    visible = min(now, dt.datetime.combine(as_of, dt.time.max, tzinfo=CST))
+    run = scheduled_run(session, day, started_through=visible) if day <= as_of else None
+    finished_later = bool(run and run.finished_at and run.finished_at > visible)
+    visible_run = run.run_id if run and not finished_later else None
     states = dict(
         session.execute(
             select(TargetDecision.decision_state, func.count())
-            .where(TargetDecision.decision_date == day)
+            .where(TargetDecision.decision_date == day, TargetDecision.run_id == visible_run)
             .group_by(TargetDecision.decision_state)
-        ).all()
-    )
-    snapshot = session.scalar(
-        select(ChainSnapshot)
-        .where(ChainSnapshot.business_date == day)
-        .order_by(ChainSnapshot.generated_at.desc())
-        .limit(1)
-    )
-    shadow_samples = (
-        session.scalar(select(func.count()).select_from(ShadowSignal).where(ShadowSignal.decision_date == day)) or 0
-    )
-    shadow_outcomes = (
-        session.scalar(
-            select(func.count())
-            .select_from(ShadowOutcome)
-            .join(ShadowSignal, ShadowSignal.id == ShadowOutcome.shadow_id)
-            .where(ShadowSignal.decision_date == day)
         )
-        or 0
+        .tuples()
+        .all()
     )
+    snapshot = latest_snapshot(session, day, generated_through=visible) if day <= as_of else None
+    shadow_samples, shadow_outcomes = session.execute(
+        select(func.count(ShadowSignal.id.distinct()), func.count(ShadowOutcome.id))
+        .select_from(ShadowSignal)
+        .outerjoin(
+            ShadowOutcome,
+            (ShadowOutcome.shadow_id == ShadowSignal.id) & (ShadowOutcome.created_at <= visible),
+        )
+        .where(
+            ShadowSignal.decision_date == day,
+            ShadowSignal.recorded_at <= visible,
+            ShadowSignal.id.in_(active_sample_ids(run_ids=[visible_run] if visible_run is not None else [])),
+        )
+    ).one()
 
     body = snapshot.body if snapshot is not None and isinstance(snapshot.body, dict) else {}
     row: dict[str, Any] = {
         "date": day.isoformat(),
-        "run_status": run.status if run is not None else None,
-        "run_outcome": run.decision_outcome if run is not None else None,
+        "run_status": "running" if finished_later else run.status if run is not None else None,
+        "run_outcome": run.decision_outcome if run is not None and not finished_later else None,
         "run_attempt": run.attempt_no if run is not None else None,
-        "run_finished": run.finished_at.isoformat() if run is not None and run.finished_at is not None else None,
+        "run_finished": run.finished_at.isoformat()
+        if run is not None and run.finished_at is not None and not finished_later
+        else None,
         "decisions": sum(int(n) for n in states.values()),
         "allowed": int(states.get("allowed", 0)),
         "blocked": int(states.get("blocked", 0)),
@@ -186,14 +187,14 @@ def _day_row(session: Session, day: dt.date, *, now: dt.datetime, as_of: dt.date
             return _set_status(row, "PENDING", "before_eod")
         return _set_status(row, "RUNNING", "in_progress")
     if day == today and now.time() < WINDOW_DUE:
-        if run is not None and run.status == "running":
+        if row["run_status"] == "running":
             return _set_status(row, "RUNNING", "run_running")
         return _set_status(row, "RUNNING", "eod_window" if run is None else "awaiting_snapshot")
 
     if run is None:
         return _set_status(row, "FAIL", "no_run")
-    if run.status == "running" or run.finished_at is None:
-        return _set_status(row, "RUNNING", "run_running" if run.status == "running" else "run_not_terminal")
+    if row["run_status"] == "running" or run.finished_at is None:
+        return _set_status(row, "RUNNING", "run_running" if row["run_status"] == "running" else "run_not_terminal")
     if run.status not in PASS_RUN_STATUSES:
         return _set_status(row, "FAIL", f"run_{run.status}")
     if snapshot is None:
@@ -203,7 +204,7 @@ def _day_row(session: Session, day: dt.date, *, now: dt.datetime, as_of: dt.date
     if row["loss_total"]:
         return _set_status(row, "FAIL", "engineering_loss")
 
-    comparison = chain_compare.compare(session, day)
+    comparison = chain_compare.compare_snapshot(session, snapshot, run)
     row["compare_ok"] = bool(comparison.get("ok"))
     row["diffs"] = comparison.get("diffs") or []
     return _set_status(row, "PASS" if row["compare_ok"] else "FAIL", "ok" if row["compare_ok"] else "compare_diffs")
@@ -249,11 +250,34 @@ def report(
     today = local_now.date()
     as_of = min(end or today, today)
 
+    first_native: dt.date | None
     if start is not None:
         first_native = start
     else:
+        visible = min(local_now, dt.datetime.combine(as_of, dt.time.max, tzinfo=CST))
+        # Pre-marker manual jobs could have written a timer batch. Exclude
+        # those only when positively identified, keeping unbound batches
+        # visible so missing evidence still fails the window.
+        attempts = (
+            select(ChainAttempt.run_id)
+            .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
+            .join(EodRun, EodRun.run_id == ChainAttempt.run_id)
+            .where(
+                ChainDecision.batch_key == ChainBatch.batch_key,
+                ChainDecision.created_at <= visible,
+                ChainAttempt.created_at <= visible,
+                EodRun.started_at <= visible,
+            )
+            .correlate(ChainBatch)
+        )
+        timer = attempts.where(scheduled_run_filter(cutoff=visible + dt.timedelta(microseconds=1)))
         first_native = session.scalar(
-            select(func.min(ChainBatch.trade_date)).where(ChainBatch.source == "timer", ChainBatch.trade_date <= as_of)
+            select(func.min(ChainBatch.trade_date)).where(
+                ChainBatch.source == "timer",
+                ChainBatch.trade_date <= as_of,
+                ChainBatch.created_at <= visible,
+                or_(~attempts.exists(), timer.exists()),
+            )
         )
     if first_native is None:
         return _not_started(sessions, local_now, as_of)
@@ -296,7 +320,7 @@ def report(
 
 def markdown(report_data: dict[str, Any]) -> str:
     """Small evidence table for a runbook or a manual check."""
-    verdict = report_data.get("verdict")
+    verdict = str(report_data.get("verdict"))
     lines = [
         f"# 记录链影子窗口 {report_data.get('window_start')} → {report_data.get('window_end')}",
         "",

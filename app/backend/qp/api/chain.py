@@ -6,7 +6,7 @@ import datetime as dt
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select, text
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from qp.api.main import Principal, get_db, require_auth, require_scope
@@ -16,10 +16,12 @@ from qp.models.chain import (
     ChainEligibility,
     ChainEvidenceLink,
     ChainOutcome,
-    ChainSnapshot,
     ChainState,
 )
-from qp.models.signals import TargetDecision, TrendSignal
+from qp.models.signals import EodRun, TargetDecision, TrendSignal
+from qp.signals import chain_read
+from qp.signals.chain_base import HORIZONS
+from qp.signals.chain_snapshot import latest_snapshot, snapshot_decisions
 
 router = APIRouter(prefix="/api/signals", dependencies=[Depends(require_scope("signals:read"))])
 
@@ -70,13 +72,17 @@ def _legacy_evidence(db: Session, decision: ChainDecision, evidence: list[ChainE
             "db_state": link.db_state,
             "sidecar_state": link.sidecar_state,
         }
-    signals = list(
-        db.scalars(
-            select(TrendSignal)
-            .where(TrendSignal.decision_date == row.decision_date, TrendSignal.code == code)
-            .order_by(TrendSignal.signal_type)
+    # TrendSignal has no run_id. With more than one attempt only the raw
+    # signals on the bound TargetDecision are attributable to this run.
+    signals = []
+    if db.scalar(select(func.count()).select_from(EodRun).where(EodRun.decision_date == row.decision_date)) == 1:
+        signals = list(
+            db.scalars(
+                select(TrendSignal)
+                .where(TrendSignal.decision_date == row.decision_date, TrendSignal.code == code)
+                .order_by(TrendSignal.signal_type)
+            )
         )
-    )
     return {
         "available": True,
         "source": "legacy_target_decision",
@@ -111,12 +117,7 @@ def _legacy_evidence(db: Session, decision: ChainDecision, evidence: list[ChainE
 def chain_snapshot(
     date: dt.date | None = None, p: Principal = Depends(require_auth), db: Session = Depends(get_db)
 ) -> dict[str, Any]:
-    stmt = (
-        select(ChainSnapshot).order_by(ChainSnapshot.business_date.desc(), ChainSnapshot.generated_at.desc()).limit(1)
-    )
-    if date is not None:
-        stmt = stmt.where(ChainSnapshot.business_date == date)
-    row = db.execute(stmt).scalar_one_or_none()
+    row = latest_snapshot(db, date)
     if row is None:
         raise HTTPException(status_code=404, detail="no snapshot")
     return {
@@ -156,54 +157,45 @@ def chain_decisions(
     p: Principal = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    business_date = date
-    if business_date is None:
-        business_date = db.scalar(
-            select(ChainSnapshot.business_date).order_by(ChainSnapshot.business_date.desc()).limit(1)
-        )
-    if business_date is None:
+    snapshot = latest_snapshot(db, date)
+    if snapshot is not None:
+        business_date = snapshot.business_date
+        decisions = snapshot_decisions(db, snapshot, live_outcomes=True)
+    elif date is not None:
+        # An explicit date is also a supported inspection path before publication.
+        business_date = date
+        decisions = chain_read.decision_rows(db, horizon=max(HORIZONS), start=date, end=date)
+    else:
         raise HTTPException(status_code=404, detail="no snapshot")
-    where = ["d.trade_date = :date"]
-    params: dict[str, Any] = {"date": business_date, "limit": limit, "offset": offset}
-    if eligibility:
-        where.append("e.verdict = :eligibility")
-        params["eligibility"] = eligibility
-    if state:
-        where.append(":state IN (sd.state, ss.state, sr.state)")
-        params["state"] = state
-    base = f"""
-        SELECT d.decision_uid, d.code, d.name, d.origin,
-               sd.state AS data_state, ss.state AS signal_state, sr.state AS risk_state,
-               e.verdict, e.reason_code AS eligibility_reason,
-               o.execution_state, o.result_state, o.expected_maturity_date
-        FROM signals.chain_decision d
-        LEFT JOIN LATERAL (SELECT state FROM signals.chain_state
-                           WHERE decision_uid = d.decision_uid AND aspect = 'data'
-                           ORDER BY state_seq DESC LIMIT 1) sd ON TRUE
-        LEFT JOIN LATERAL (SELECT state FROM signals.chain_state
-                           WHERE decision_uid = d.decision_uid AND aspect = 'signal'
-                           ORDER BY state_seq DESC LIMIT 1) ss ON TRUE
-        LEFT JOIN LATERAL (SELECT state FROM signals.chain_state
-                           WHERE decision_uid = d.decision_uid AND aspect = 'risk'
-                           ORDER BY state_seq DESC LIMIT 1) sr ON TRUE
-        LEFT JOIN LATERAL (SELECT verdict, reason_code FROM signals.chain_eligibility
-                           WHERE decision_uid = d.decision_uid
-                           ORDER BY evaluation_seq DESC LIMIT 1) e ON TRUE
-        LEFT JOIN LATERAL (SELECT execution_state, result_state, expected_maturity_date
-                           FROM signals.chain_outcome WHERE decision_uid = d.decision_uid
-                           ORDER BY horizon_sessions DESC, revision DESC LIMIT 1) o ON TRUE
-        WHERE {" AND ".join(where)}
-    """
-    rows = [
-        dict(row) for row in db.execute(text(base + " ORDER BY d.code LIMIT :limit OFFSET :offset"), params).mappings()
-    ]
-    counted = {k: v for k, v in params.items() if k not in ("limit", "offset")}
-    total = db.scalar(text(f"SELECT count(*) FROM ({base}) counted"), counted)
-    return {
-        "business_date": business_date,
-        "total": int(total or 0),
-        "rows": [{k: _iso(v) for k, v in row.items()} for row in rows],
-    }
+    fields = (
+        "decision_uid",
+        "code",
+        "name",
+        "origin",
+        "data_state",
+        "signal_state",
+        "risk_state",
+        "verdict",
+        "execution_state",
+        "result_state",
+        "expected_maturity_date",
+    )
+    rows = []
+    for decision in decisions:
+        row = {key: _iso(decision[key]) for key in fields}
+        row["eligibility_reason"] = decision["reason_code"]
+        if chain_read.unverified_native_fill(decision):
+            row.update(execution_state="unverified", result_state=None)
+        for aspect in ("signal_state", "risk_state"):
+            if decision[f"{aspect}_source"] != "chain":
+                row[aspect] = None
+        if eligibility and row["verdict"] != eligibility:
+            continue
+        if state and state not in (row["data_state"], row["signal_state"], row["risk_state"]):
+            continue
+        rows.append(row)
+    rows.sort(key=lambda item: (item["code"], item["decision_uid"]))
+    return {"business_date": business_date, "total": len(rows), "rows": rows[offset : offset + limit]}
 
 
 @router.get("/chain/decision/{decision_uid}")
@@ -246,7 +238,21 @@ def chain_decision(
             .order_by(ChainEvidenceLink.checked_at.desc())
         )
     )
-    legacy_evidence = _legacy_evidence(db, decision, evidence)
+    snapshot = latest_snapshot(db, decision.trade_date)
+    bound_evidence = evidence
+    if decision.origin == "native":
+        if snapshot is not None and decision.batch_key in snapshot.batch_keys:
+            rows = snapshot_decisions(db, snapshot)
+        else:
+            # Before publication use the same canonical attempt as the listing.
+            rows = chain_read.decision_rows(
+                db, horizon=max(HORIZONS), start=decision.trade_date, end=decision.trade_date
+            )
+        selected = next((r for r in rows if r["decision_uid"] == decision_uid), None)
+        bound_evidence = [
+            link for link in evidence if selected and (link.detail or {}).get("run_id") == selected["run_id"]
+        ]
+    legacy_evidence = _legacy_evidence(db, decision, bound_evidence)
     return {
         "decision": {
             "decision_uid": decision.decision_uid,
@@ -272,6 +278,7 @@ def chain_decision(
         "states": [
             {
                 "aspect": s.aspect,
+                "source_attempt_id": s.source_attempt_id,
                 "state": s.state,
                 "reason_code": s.reason_code,
                 "state_seq": s.state_seq,
@@ -283,6 +290,7 @@ def chain_decision(
         "outcomes": [
             {
                 "horizon_sessions": o.horizon_sessions,
+                "source_attempt_id": o.source_attempt_id,
                 "revision": o.revision,
                 "execution_state": o.execution_state,
                 "result_state": o.result_state,

@@ -34,6 +34,7 @@ from qp.models.signals import (
     TrendSignal,
 )
 from qp.signals.audit import audit_result
+from qp.signals.chain_base import lock_scheduled_day
 from qp.signals.indicators import Bar, volume_breakout, weekly_golden_cross
 from qp.signals.macro import (
     RISK_STATE_MAX_AGE_SEC,
@@ -419,6 +420,7 @@ def load_risk_state(
     now: float | None = None,
     fetch_fn: Callable[..., Any] = http_fetch,
     override_path: str | Path | None = None,
+    publish: bool = True,
 ) -> dict[str, Any]:
     """Override -> fresh published state -> one live refresh -> unavailable (fail-closed)."""
     now = time.time() if now is None else now
@@ -443,6 +445,8 @@ def load_risk_state(
         fetched = fetch_risk_values(fetch_fn, now=now)
         state = evaluate_risk(fetched["values"], previous_state=previous, now=now)
         state = merge_risk_metadata(state, fetched)
+        if not publish:
+            return state
         session.add(
             RiskState(
                 observed_at=dt.datetime.fromtimestamp(now, tz=UTC),
@@ -464,6 +468,9 @@ def load_risk_state(
 def create_run(
     session: Session, decision_date: dt.date, *, data_date: dt.date | None = None, status: str = "running"
 ) -> EodRun:
+    # Manual and timer attempts share the per-date sequence. Snapshot publication
+    # takes the same transaction lock before rechecking the scheduled run.
+    lock_scheduled_day(session, decision_date)
     attempt_no = (
         int(session.scalar(select(func.max(EodRun.attempt_no)).where(EodRun.decision_date == decision_date)) or 0) + 1
     )
@@ -715,7 +722,6 @@ def run_eod(
     batch_source: str = "timer",
 ) -> dict[str, Any]:
     """Execute one EOD attempt. The caller owns the transaction."""
-    now = time.time() if now is None else now
     fetcher = fetcher or KlineFetcher()
     if macro_slice is None:
         try:
@@ -723,7 +729,11 @@ def run_eod(
         except Exception:
             macro_slice = _empty_macro(decision_date)
     if risk_state is None:
-        risk_state = (risk_loader or (lambda: load_risk_state(session, now=now)))()
+        risk_state = (
+            risk_loader()
+            if risk_loader
+            else load_risk_state(session, now=now, publish=batch_source == "timer" and not dry_run)
+        )
     risk_state = risk_state or _state_dict("unavailable", "risk state missing")
     level = str(risk_state.get("level") or "unavailable").lower()
     message = str(risk_state.get("message") or "")
@@ -736,6 +746,9 @@ def run_eod(
         previous_session=previous_session,
         daily_breakout_enabled=daily_breakout_enabled,
     )
+    # A live refresh may complete after the request started. Record when
+    # the risk decision is taken, keeping an explicitly supplied replay clock.
+    decision_at = dt.datetime.fromtimestamp(time.time() if now is None else now, tz=UTC)
     blocked_ids = apply_risk_gate(evaluations, level)
     decisions = target_decisions(evaluations, blocked_ids, level)
 
@@ -767,6 +780,7 @@ def run_eod(
         }
     )
     details = {
+        "batch_source": batch_source,
         "risk_state": {
             "level": level,
             "message": message[:200],
@@ -786,10 +800,13 @@ def run_eod(
 
     run_id = None
     if run is not None:
-        persist_macro(session, decision_date, macro_slice)
-        persist_risk_snapshot(session, run.run_id, risk_state, decision_at=dt.datetime.fromtimestamp(now, tz=UTC))
+        persist_risk_snapshot(session, run.run_id, risk_state, decision_at=decision_at)
         persist_decisions(session, run.run_id, decision_date, decisions)
-        persist_signals(session, decision_date, plan.records)
+        # These tables are keyed by date, unlike the per-attempt audit and decisions.
+        # A replay must not publish, delete, or deduplicate a scheduled signal.
+        if batch_source == "timer":
+            persist_macro(session, decision_date, macro_slice)
+            persist_signals(session, decision_date, plan.records)
         finish_run(run, audit, details=details)
         session.flush()
         run_id = run.run_id
@@ -815,7 +832,7 @@ def run_eod(
         "blocked_signal_count": audit["blocked_signal_count"],
         "generated_signals": generated,
         "deduplicated_signals": plan.deduplicated,
-        "notification_candidates": len(plan.notification_candidates),
+        "notification_candidates": len(plan.notification_candidates) if batch_source == "timer" else 0,
         "risk_level": level,
         "macro_source": macro_slice.get("source") or "none",
         "record_chain": chain_result if run is not None else {"enabled": False},
@@ -823,12 +840,12 @@ def run_eod(
 
 
 def record_skipped_run(
-    session: Session, decision_date: dt.date, *, source: str, now: float | None = None
+    session: Session, decision_date: dt.date, *, source: str, now: float | None = None, batch_source: str = "timer"
 ) -> dict[str, Any]:
     now = time.time() if now is None else now
     run = create_run(session, decision_date, data_date=decision_date, status="skipped")
     audit = audit_result({"skipped": True, "trend_targets": len(TARGETS)})
-    finish_run(run, audit, details={"calendar_source": source})
+    finish_run(run, audit, details={"calendar_source": source, "batch_source": batch_source})
     session.flush()
     return {
         "ok": True,

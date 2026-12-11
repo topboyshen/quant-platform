@@ -63,6 +63,7 @@ def seed_day(
     status: str = "success",
     attempt_no: int = 1,
     risk_level: str | None = "ok",
+    publish_signals: bool = True,
 ) -> int:
     with Session(engine) as session:
         run = EodRun(
@@ -104,11 +105,15 @@ def seed_day(
                     reason_code="test",
                     reference_close=None if data_failed else 10.0,
                     raw_trigger_count=1 if state in ("allowed", "blocked") else 0,
-                    raw_signals=[],
+                    raw_signals=[
+                        {"signal_type": "weekly_breakout", "period": "W", "detail": {"data_date": day.isoformat()}}
+                    ]
+                    if state in ("allowed", "blocked")
+                    else [],
                     validation_split="live_oos",
                 )
             )
-        for state in states:
+        for state in states if publish_signals else ():
             if state in ("allowed", "blocked"):
                 code = next(t.code for t in TARGETS if state_by_code.get(t.code) == state)
                 session.add(

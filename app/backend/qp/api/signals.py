@@ -16,10 +16,7 @@ from sqlalchemy.orm import Session
 from qp.api.main import Principal, get_db, require_auth, require_scope
 from qp.config import get_settings
 from qp.models.chain import (
-    ChainDecision,
-    ChainEligibility,
     ChainSnapshot,
-    ChainState,
     ChainUniverseMember,
 )
 from qp.models.signals import (
@@ -32,6 +29,8 @@ from qp.models.signals import (
     TargetDecision,
     TrendSignal,
 )
+from qp.signals.chain_base import scheduled_run, scheduled_run_filter
+from qp.signals.chain_snapshot import latest_snapshot, snapshot_decisions, snapshot_run_ids
 from qp.signals.entry_basis import compare_entry_basis
 from qp.signals.outcome_explain import (
     explain_decision_outcome,
@@ -319,10 +318,14 @@ def shadow_samples(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Counterfactual blocked-but-triggered entries (validation only)."""
-    total = db.scalar(select(func.count()).select_from(ShadowSignal)) or 0
+    from qp.signals.shadow import active_sample_ids
+
+    current = ShadowSignal.id.in_(active_sample_ids())
+    total = db.scalar(select(func.count()).select_from(ShadowSignal).where(current)) or 0
     shadows = list(
         db.execute(
             select(ShadowSignal)
+            .where(current)
             .order_by(ShadowSignal.decision_date.desc(), ShadowSignal.code)
             .limit(limit)
             .offset(offset)
@@ -366,36 +369,9 @@ def shadow_samples(
     }
 
 
-def _latest_chain_states(db: Session, uids: list[str]) -> dict[tuple[str, str], ChainState]:
-    if not uids:
-        return {}
-    latest: dict[tuple[str, str], ChainState] = {}
-    for row in db.scalars(select(ChainState).where(ChainState.decision_uid.in_(uids))).all():
-        key = (row.decision_uid, row.aspect)
-        current = latest.get(key)
-        if current is None or row.state_seq > current.state_seq:
-            latest[key] = row
-    return latest
-
-
-def _latest_chain_eligibility(db: Session, uids: list[str], policy: str) -> dict[str, ChainEligibility]:
-    if not uids:
-        return {}
-    latest: dict[str, ChainEligibility] = {}
-    for row in db.scalars(
-        select(ChainEligibility).where(
-            ChainEligibility.decision_uid.in_(uids), ChainEligibility.policy_version == policy
-        )
-    ).all():
-        current = latest.get(row.decision_uid)
-        if current is None or row.evaluation_seq > current.evaluation_seq:
-            latest[row.decision_uid] = row
-    return latest
-
-
 def _pool_from_chain(db: Session, day: dt.date | None) -> dict[str, Any]:
     """P7 read path: build the ETF pool from the record-chain snapshot."""
-    empty = {
+    empty: dict[str, Any] = {
         "decision_date": day.isoformat() if day else None,
         "run": None,
         "counts": {},
@@ -408,32 +384,23 @@ def _pool_from_chain(db: Session, day: dt.date | None) -> dict[str, Any]:
     }
     if day is None:
         return empty
-    snapshot = db.scalar(
-        select(ChainSnapshot)
-        .where(ChainSnapshot.business_date == day)
-        .order_by(ChainSnapshot.generated_at.desc())
-        .limit(1)
-    )
+    snapshot = latest_snapshot(db, day)
     if snapshot is None:
         return empty
     body = snapshot.body or {}
-    batch_keys = body.get("batch_keys") or []
-    decisions = (
-        list(db.scalars(select(ChainDecision).where(ChainDecision.batch_key.in_(batch_keys)))) if batch_keys else []
-    )
-    by_code = {d.code: d for d in decisions}
-    uids = [d.decision_uid for d in decisions]
-    states = _latest_chain_states(db, uids)
-    eligibility = _latest_chain_eligibility(db, uids, snapshot.eligibility_policy_version)
+    decisions = snapshot_decisions(db, snapshot)
+    by_code = {row["code"]: row for row in decisions}
+    latest = scheduled_run(db, day)
+    stale = latest is None or snapshot_run_ids(db, snapshot) != [latest.run_id] or body.get("status") != "complete"
     members = {
         m.code: m
         for m in db.scalars(
             select(ChainUniverseMember).where(ChainUniverseMember.universe_version == snapshot.universe_version)
         )
     }
-    codes = list(dict.fromkeys([m.code for m in members.values()] + [d.code for d in decisions]))
+    codes = sorted(members.keys() | by_code.keys())
     counts: dict[str, int] = {}
-    items = []
+    items: list[dict[str, Any]] = []
     for code in codes:
         member = members.get(code)
         decision = by_code.get(code)
@@ -442,38 +409,30 @@ def _pool_from_chain(db: Session, day: dt.date | None) -> dict[str, Any]:
         if decision is None:
             state = "missing"
         else:
-            data_state = states.get((decision.decision_uid, "data"))
-            signal_state = states.get((decision.decision_uid, "signal"))
-            risk_state = states.get((decision.decision_uid, "risk"))
-            if data_state is not None and data_state.state != "complete":
+            data_state = decision["data_state"]
+            signal_state = decision["signal_state"] if decision["signal_state_source"] == "chain" else None
+            risk_action = decision["risk_state"] if decision["risk_state_source"] == "chain" else None
+            if data_state is None or signal_state is None or risk_action is None:
+                state = "missing"
+            elif data_state != "complete":
                 state = "data_failed"
-            elif signal_state is None or signal_state.state != "triggered":
+            elif signal_state != "triggered":
                 state = "no_trigger"
-            elif risk_state is not None and risk_state.state == "blocked":
+            elif risk_action == "blocked":
                 state = "blocked"
             else:
                 state = "allowed"
-            data_status = (
-                "ok"
-                if data_state is not None and data_state.state == "complete"
-                else ("failed" if data_state is not None else None)
-            )
-            risk_action = risk_state.state if risk_state is not None else None
-            risk_level = (risk_state.basis or {}).get("risk_level") if risk_state is not None else None
-            entry = eligibility.get(decision.decision_uid)
-            reason = (
-                entry.reason_code if entry is not None else (risk_state.reason_code if risk_state is not None else None)
-            )
-            trigger_count = (
-                int((signal_state.basis or {}).get("raw_trigger_count") or 0) if signal_state is not None else 0
-            )
+            data_status = "ok" if data_state == "complete" else ("failed" if data_state else None)
+            risk_level = (decision["risk_basis"] or {}).get("risk_level")
+            reason = decision["reason_code"] or decision["risk_reason"]
+            trigger_count = int((decision["signal_basis"] or {}).get("raw_trigger_count") or 0)
         counts[state] = counts.get(state, 0) + 1
         items.append(
             {
                 "code": code,
                 "name": (
-                    decision.name
-                    if decision is not None and decision.name
+                    decision["name"]
+                    if decision is not None and decision["name"]
                     else (member.name if member is not None else code)
                 ),
                 "sector": (member.sector if member is not None and member.sector else ""),
@@ -488,7 +447,6 @@ def _pool_from_chain(db: Session, day: dt.date | None) -> dict[str, Any]:
                 "signals": [],
             }
         )
-    items.sort(key=lambda item: item["code"])
     return {
         "decision_date": day.isoformat(),
         "run": None,
@@ -496,7 +454,7 @@ def _pool_from_chain(db: Session, day: dt.date | None) -> dict[str, Any]:
         "items": items,
         "source": "chain",
         "fallback": False,
-        "stale_or_fallback": False,
+        "stale_or_fallback": stale or bool(counts.get("missing")),
         "chain_snapshot_available": True,
         "snapshot": {
             "snapshot_id": snapshot.snapshot_id,
@@ -508,10 +466,25 @@ def _pool_from_chain(db: Session, day: dt.date | None) -> dict[str, Any]:
     }
 
 
+def _legacy_pool_day(db: Session) -> dt.date | None:
+    return db.scalar(
+        select(func.max(EodRun.decision_date)).where(scheduled_run_filter() | EodRun.legacy_run_id.is_not(None))
+    )
+
+
 def _pool_from_legacy(db: Session, day: dt.date | None) -> dict[str, Any]:
     run = None
     if day is not None:
-        run = db.scalar(select(EodRun).where(EodRun.decision_date == day).order_by(EodRun.attempt_no.desc()).limit(1))
+        run = scheduled_run(db, day)
+        if run is None:
+            # Retain the historical pre-migration view, but never promote a
+            # manual replay into the day-keyed signals of a timer attempt.
+            run = db.scalar(
+                select(EodRun)
+                .where(EodRun.decision_date == day, EodRun.legacy_run_id.is_not(None))
+                .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
+                .limit(1)
+            )
     decisions: dict[str, TargetDecision] = {}
     signals: dict[str, list[dict[str, Any]]] = {}
     if run is not None:
@@ -538,7 +511,7 @@ def _pool_from_legacy(db: Session, day: dt.date | None) -> dict[str, Any]:
         decision = decisions.get(target.code)
         state = decision.decision_state if decision is not None else "missing"
         counts[state] = counts.get(state, 0) + 1
-        code_signals = signals.get(target.code, [])
+        code_signals = signals.get(target.code, []) if decision and decision.raw_trigger_count else []
         items.append(
             {
                 "code": target.code,
@@ -585,7 +558,7 @@ def etf_pool(
         if day is None:
             day = db.scalar(select(func.max(ChainSnapshot.business_date)))
             if day is None and settings.chain_reads_fallback:
-                day = db.scalar(select(func.max(EodRun.decision_date)))
+                day = _legacy_pool_day(db)
         body = _pool_from_chain(db, day)
         if body["chain_snapshot_available"] or not settings.chain_reads_fallback:
             return body
@@ -604,7 +577,7 @@ def etf_pool(
         )
         return legacy
     if day is None:
-        day = db.scalar(select(func.max(EodRun.decision_date)))
+        day = _legacy_pool_day(db)
     return _pool_from_legacy(db, day)
 
 

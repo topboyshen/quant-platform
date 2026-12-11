@@ -51,6 +51,7 @@ from qp.signals.chain_writer import (
     append_outcome_revision,
     decision_uid_for,
     expected_maturity,
+    outcome_binding,
     reconcile_expired,
     register_run,
 )
@@ -93,6 +94,7 @@ __all__ = [
     "expected_maturity",
     "input_evidence_digest",
     "natural_batch_key",
+    "outcome_binding",
     "reconcile_expired",
     "register_run",
     "sha256_hex",

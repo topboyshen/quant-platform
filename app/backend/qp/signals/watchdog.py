@@ -31,10 +31,11 @@ import math
 import statistics
 from typing import Any
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select, true
+from sqlalchemy.orm import Session, aliased
 
 from qp.config import get_settings
+from qp.models.chain import ChainAttempt, ChainDecision, ChainOutcome
 from qp.models.market import IndexClose
 from qp.models.signals import (
     DecisionOutcome,
@@ -45,6 +46,8 @@ from qp.models.signals import (
     TargetDecision,
     TrendSignal,
 )
+from qp.signals import chain_read
+from qp.signals.chain_base import OOS_SPLITS, scheduled_run_filter, scheduled_run_ids, session_window_ref
 from qp.signals.eod import CST, now_cst, trading_day_status
 
 RETRY_ALERT_CUTOFF = dt.time(15, 48)
@@ -130,22 +133,20 @@ def retryable_data_failure(run: dict[str, Any], *, decision_date: str | None = N
     )
 
 
-def latest_retryable_run(session: Session, decision_date: dt.date) -> tuple[EodRun | None, bool]:
+def latest_retryable_run(
+    session: Session, decision_date: dt.date, *, timer_only: bool = False
+) -> tuple[EodRun | None, bool]:
     """Return the newest run and whether the same-day 15:48 retry may run.
 
     Mirrors the legacy ``check_swing_eod_retry.py`` ExecCondition: never start a
     first run, and only retry a same-day ``data_unavailable`` gap whose signal
     counts are all zero.
     """
-    latest = (
-        session.execute(
-            select(EodRun)
-            .where(EodRun.decision_date == decision_date)
-            .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
-        )
-        .scalars()
-        .first()
-    )
+    stmt = select(EodRun).where(EodRun.decision_date == decision_date)
+    if timer_only:
+        # A manual backfill must neither initiate nor suppress the scheduled retry.
+        stmt = stmt.where(EodRun.legacy_run_id.is_(None), EodRun.details["batch_source"].astext == "timer")
+    latest = session.scalar(stmt.order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc()).limit(1))
     if latest is None:
         return None, False
     return latest, retryable_data_failure(_run_view(latest), decision_date=decision_date.isoformat())
@@ -157,7 +158,7 @@ def inspect_terminal_audit(
     rows = list(
         session.execute(
             select(EodRun)
-            .where(EodRun.decision_date == decision_date)
+            .where(EodRun.decision_date == decision_date, scheduled_run_filter())
             .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
         ).scalars()
     )
@@ -292,32 +293,150 @@ def _signal_reading(raw: int, dedup: int, retained: int) -> str:
     return f"信号：新增留存{retained} 条（原始检测{raw} / 去重丢弃{dedup}）"
 
 
-def _outcome_rows(session: Session, state: str) -> list[tuple[float, float]]:
-    """Allowed/blocked raw-signal decisions with a mature, filled 20-session outcome."""
-    rows = session.execute(
-        select(DecisionOutcome.net_return, DecisionOutcome.excess_return)
+def _outcome_rows(
+    session: Session, as_of: dt.date, cutoff: dt.datetime
+) -> tuple[list[tuple[float, float]], list[float]]:
+    """Use the selected revision, never the original fill of a chained run."""
+    selected = scheduled_run_ids(as_of, cutoff=cutoff).where(EodRun.started_at < cutoff)
+    timer_ids = set(session.scalars(selected))
+    allowed: list[tuple[float, float]] = []
+    blocked: list[float] = []
+    rows = chain_read.decision_rows(
+        session, horizon=VALIDITY_HORIZON, as_of=as_of, cutoff_at=cutoff, natural_only=True, eligible_only=True
+    )
+    for row in rows:
+        if (
+            row["run_id"] in timer_ids
+            and row["run_status"] == "success"
+            and row["eligibility_run_id"] == str(row["run_id"])
+            and row["validation_split"] in OOS_SPLITS
+            and row["decision_state"] == "allowed"
+            and row["raw_trigger_count"] > 0
+            and row["risk_state"] == "allowed"
+            and row["signal_state"] == "triggered"
+            and row["source_kind"] == "native"
+            and row["result_state"] == "matured"
+            and row["execution_state"] == "filled"
+            and not chain_read.unverified_native_fill(row)
+            and row["evaluation_as_of"]
+            and row["exit_date"] <= row["evaluation_as_of"]
+            and all(row[k] is not None and math.isfinite(row[k]) for k in ("net_return", "excess_return"))
+        ):
+            allowed.append((float(row["net_return"]), float(row["excess_return"])))
+
+    # With recording disabled, append-only outcomes are the only evidence.
+    # In particular a blocked trade is a counterfactual, never an allowed fill.
+    # A history copy alone cannot replace the evidence of an unchained fill.
+    # A subsequent revision on that copy can, however, revoke the original.
+    correction = aliased(
+        ChainOutcome,
+        (
+            select(ChainOutcome)
+            .join(ChainAttempt, ChainAttempt.attempt_id == ChainOutcome.source_attempt_id)
+            .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
+            .where(
+                ChainAttempt.source_decision_id == TargetDecision.id,
+                ChainAttempt.run_id == TargetDecision.run_id,
+                ChainAttempt.created_at < cutoff,
+                ChainDecision.origin == "migrated_v1",
+                ChainDecision.created_at < cutoff,
+                ChainDecision.imported_at < cutoff,
+                ChainDecision.trade_date == TargetDecision.decision_date,
+                ChainDecision.code == TargetDecision.code,
+                ChainOutcome.decision_uid == ChainAttempt.decision_uid,
+                ChainOutcome.horizon_sessions == VALIDITY_HORIZON,
+                ChainOutcome.source_kind == "native",
+                ChainOutcome.created_at < cutoff,
+                ChainOutcome.evaluation_as_of <= as_of,
+            )
+            .order_by(ChainOutcome.revision.desc())
+            .limit(1)
+            .correlate(TargetDecision)
+            .lateral()
+        ),
+    )
+    superseded = (
+        select(ChainAttempt.attempt_id)
+        .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
+        .where(
+            ChainAttempt.run_id == TargetDecision.run_id,
+            ChainAttempt.created_at < cutoff,
+            ChainDecision.created_at < cutoff,
+            ChainDecision.trade_date == TargetDecision.decision_date,
+            ChainDecision.code == TargetDecision.code,
+            ChainDecision.origin == "native",
+        )
+        .correlate(TargetDecision)
+        .exists()
+    )
+    legacy = session.execute(
+        select(TargetDecision.decision_date, TargetDecision.decision_state, DecisionOutcome, correction)
+        .select_from(DecisionOutcome)
         .join(TargetDecision, DecisionOutcome.decision_id == TargetDecision.id)
+        .outerjoin(correction, true())
         .join(EodRun, TargetDecision.run_id == EodRun.run_id)
         .where(
-            TargetDecision.decision_state == state,
+            TargetDecision.decision_state.in_(("allowed", "blocked")),
             TargetDecision.raw_trigger_count > 0,
-            TargetDecision.validation_split.in_(("live_oos", "walk_forward_oos")),
+            TargetDecision.validation_split.in_(OOS_SPLITS),
             EodRun.status == "success",
+            EodRun.finished_at < cutoff,
+            EodRun.run_id.in_(selected),
+            ~superseded,
             DecisionOutcome.horizon_sessions == VALIDITY_HORIZON,
             DecisionOutcome.fill_status == "filled",
+            DecisionOutcome.exit_date <= as_of,
             DecisionOutcome.net_return.is_not(None),
         )
     ).all()
-    return [(float(net), float(excess) if excess is not None else math.nan) for net, excess in rows]
+    for trade, state, outcome, revised in legacy:
+        try:
+            collected = dt.datetime.fromisoformat(outcome.details["collected_at"])
+            evaluated = dt.date.fromisoformat(outcome.details["evaluation_as_of"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (
+            collected.tzinfo is None
+            or collected >= cutoff
+            or not outcome.entry_date
+            or not outcome.exit_date
+            or not trade < outcome.entry_date <= outcome.exit_date <= evaluated <= as_of
+            or outcome.details.get("calendar_ref")
+            != session_window_ref(VALIDITY_HORIZON, outcome.entry_date, outcome.exit_date)
+            or not math.isfinite(outcome.net_return)
+        ):
+            continue
+        if revised is not None and (
+            revised.execution_state != "filled"
+            or revised.result_state != "matured"
+            or revised.entry_date != outcome.entry_date
+            or revised.exit_date != outcome.exit_date
+            or revised.expected_maturity_date != outcome.exit_date
+            or revised.evaluation_as_of < outcome.exit_date
+            or revised.net_return is None
+            or not math.isfinite(revised.net_return)
+        ):
+            continue
+        verified = revised if revised is not None else outcome
+        if state == "blocked":
+            blocked.append(float(verified.net_return))
+        elif verified.excess_return is not None and math.isfinite(verified.excess_return):
+            allowed.append((float(verified.net_return), float(verified.excess_return)))
+    return allowed, blocked
 
 
-def validity_card(session: Session) -> dict[str, Any]:
+def validity_card(
+    session: Session, *, as_of: dt.date | None = None, cutoff_at: dt.datetime | None = None
+) -> dict[str, Any]:
     """Conservative effectiveness card; exact metrics stay hidden below 30 samples."""
-    allowed = _outcome_rows(session, "allowed")
-    blocked = _outcome_rows(session, "blocked")
+    day = as_of or now_cst().date()
+    cutoff = chain_read.day_end(day)
+    if cutoff_at is not None:
+        cutoff = min(cutoff, cutoff_at)
+    allowed, blocked_returns = _outcome_rows(session, day, cutoff)
     sample = len(allowed)
     nets = [net for net, _ in allowed]
-    excess = [value for _, value in allowed if not math.isnan(value)]
+    excess = [value for _, value in allowed]
     if sample < VALIDITY_MIN_SAMPLES:
         label = "样本不足"
     else:
@@ -331,7 +450,6 @@ def validity_card(session: Session) -> dict[str, Any]:
             "mean_excess": round(statistics.fmean(excess), 8) if excess else None,
             "win_rate": round(sum(1 for value in nets if value > 0) / sample, 6),
         }
-    blocked_returns = [net for net, _ in blocked]
     return {
         "label": label,
         "sample_size": sample,
@@ -345,7 +463,7 @@ def validity_card(session: Session) -> dict[str, Any]:
             "missed_upside": round(sum(max(value, 0.0) for value in blocked_returns), 8),
             "mean_blocked_return": (round(statistics.fmean(blocked_returns), 8) if blocked_returns else None),
         },
-        "note": "同一决策的多个持有期不是多笔交易；不足 30 条不展示精确胜率。",
+        "note": "仅计入可核实采集时间和交易日窗口的收益，缺少证据的历史记录不计入。每个决策只计一次，不足 30 条不展示精确胜率。",
     }
 
 
@@ -426,7 +544,7 @@ def _market_report(session: Session, trade_date: dt.date) -> dict[str, Any]:
             )
         )
     }
-    indices = []
+    indices: list[dict[str, Any]] = []
     for symbol, label in INDEX_LABELS.items():
         row = rows.get(symbol)
         if row is None:
@@ -448,18 +566,52 @@ def _market_report(session: Session, trade_date: dt.date) -> dict[str, Any]:
     return {"date": trade_date.isoformat(), "indices": indices, "text": text}
 
 
-def _risk_report(session: Session) -> dict[str, Any] | None:
-    row = session.scalar(select(RiskState).order_by(RiskState.observed_at.desc()).limit(1))
-    if row is None:
+def _risk_report(session: Session, run: dict[str, Any] | None, now: dt.datetime) -> dict[str, Any] | None:
+    if not run:
         return None
-    values = row.values if isinstance(row.values, dict) else {}
+    snapshot = session.execute(
+        select(RiskSnapshot, EodRun.details)
+        .join(EodRun, RiskSnapshot.run_id == EodRun.run_id)
+        .where(RiskSnapshot.run_id == run["run_id"], EodRun.decision_date == now.date())
+    ).first()
+    if snapshot:
+        row, details = snapshot
+        state = details.get("risk_state") if isinstance(details, dict) else None
+        message = state.get("message") if isinstance(state, dict) else None
+        values, level, observed_at, source = row.values, row.level, row.decision_at, "run_snapshot"
+    else:
+        # Older reports lack per-attempt risk. Label this as context only and
+        # exclude observations made after that EOD (or after the report itself).
+        cutoff = now
+        if run.get("completed_at"):
+            cutoff = min(now, dt.datetime.fromisoformat(run["completed_at"]))
+        cache = session.scalar(
+            select(RiskState)
+            .where(
+                RiskState.observed_at >= dt.datetime.combine(now.date(), dt.time.min, tzinfo=CST),
+                RiskState.observed_at <= cutoff,
+            )
+            .order_by(RiskState.observed_at.desc(), RiskState.id.desc())
+            .limit(1)
+        )
+        if cache is None:
+            return None
+        values, level, message, observed_at, source = (
+            cache.values,
+            cache.level,
+            cache.message,
+            cache.observed_at,
+            "same_day_cache",
+        )
+    values = values if isinstance(values, dict) else {}
     return {
-        "level": row.level,
-        "message": row.message,
+        "level": level,
+        "message": message,
+        "source": source,
         "vix": values.get("vix"),
         "us_10y": values.get("us_10y"),
         "crude_oil": values.get("crude_oil"),
-        "observed_at": _iso(row.observed_at),
+        "observed_at": _iso(observed_at),
     }
 
 
@@ -537,10 +689,11 @@ def build_daily_report(session: Session, *, result: dict[str, Any], now: dt.date
         f"，失败 {counts['failed']} 只" if counts["failed"] else ""
     )
     market_snapshot = _market_report(session, trade_date)
-    risk = _risk_report(session)
+    risk = _risk_report(session, run, local)
     risk_text = "风险：未取得快照"
     if risk:
-        risk_text = f"风险闸门：{risk['level']}"
+        label = "风险闸门" if risk["source"] == "run_snapshot" else "风险参考（缺运行快照）"
+        risk_text = f"{label}：{risk['level']}"
         if risk.get("message"):
             risk_text += f"（{risk['message']}）"
         if risk.get("vix") is not None:
@@ -550,7 +703,7 @@ def build_daily_report(session: Session, *, result: dict[str, Any], now: dt.date
     macro_text = "宏观数据：完整" if not missing else "宏观数据：部分缺失 " + "；".join(missing)
     macro_line = _macro_line(macro)
     funnel = _funnel_text(counts, raw, dedup)
-    card = validity_card(session)
+    card = validity_card(session, as_of=trade_date, cutoff_at=local)
     if status == "success":
         research_text = (
             f"研究资格：批次成功；合格成熟 {card['sample_size']} 条"
@@ -561,8 +714,15 @@ def build_daily_report(session: Session, *, result: dict[str, Any], now: dt.date
             f"研究资格：因批次完整性要求（{status or 'unknown'}："
             f"{'、'.join(reasons) if reasons else status or 'unknown'}），未计入有效样本"
         )
+    trigger_codes = select(TargetDecision.code).where(
+        TargetDecision.run_id == (run["run_id"] if run else None), TargetDecision.raw_trigger_count > 0
+    )
     today_signals = (
-        session.scalar(select(func.count()).select_from(TrendSignal).where(TrendSignal.decision_date == trade_date))
+        session.scalar(
+            select(func.count())
+            .select_from(TrendSignal)
+            .where(TrendSignal.decision_date == trade_date, TrendSignal.code.in_(trigger_codes))
+        )
         or 0
     )
     terminal_ok = bool(result.get("ok"))

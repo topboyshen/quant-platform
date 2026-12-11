@@ -5,10 +5,12 @@ from __future__ import annotations
 import datetime as dt
 import json
 
+import pytest
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from qp.jobs.registry import JOBS
+from qp.models.market import TradingDay
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.signals import (
     EodRun,
@@ -20,8 +22,25 @@ from qp.models.signals import (
 from qp.signals.eod import CST
 from qp.signals.watchdog import build_daily_report, run_watchdog, summarize_attempts
 
-DAY = dt.date(2027, 3, 8)  # Monday, beyond the test calendar fixtures
+DAY = dt.date(2027, 3, 8)  # Monday
 STATE_CODES = {"allowed": "510300", "blocked": "512890", "no_trigger": "159915", "data_failed": "518880"}
+
+
+@pytest.fixture(autouse=True)
+def watchdog_open_day(engine):
+    # A test in another module may already have seeded a later trading calendar.
+    with Session(engine) as session:
+        prior = session.get(TradingDay, ("qp", DAY))
+        old = (prior.is_open, prior.source) if prior else None
+        session.merge(TradingDay(origin="qp", date=DAY, is_open=True, source="watchdog_fixture"))
+        session.commit()
+    yield
+    with Session(engine) as session:
+        if old:
+            session.merge(TradingDay(origin="qp", date=DAY, is_open=old[0], source=old[1]))
+        else:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date == DAY))
+        session.commit()
 
 
 def at(hour: int, minute: int, *, day: dt.date = DAY) -> dt.datetime:
