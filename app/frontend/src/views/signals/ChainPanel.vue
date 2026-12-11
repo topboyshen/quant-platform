@@ -143,7 +143,7 @@
           <n-h4>原始状态修订</n-h4>
           <n-data-table size="small" :bordered="false" :data="detail.states" :columns="stateCols" :pagination="false" />
           <n-h4>结果（按持有期）</n-h4>
-          <n-text v-if="missingOutcome(detail.selected)" depth="3" type="warning" style="display: block; margin-bottom: 8px">
+          <n-text v-if="detail.selected && missingOutcome(detail.selected)" depth="3" type="warning" style="display: block; margin-bottom: 8px">
             缺证：所选尝试的主周期结果缺少有效记录
           </n-text>
           <n-data-table size="small" :bordered="false" :data="detail.outcomes" :columns="outcomeCols" :pagination="false" />
@@ -207,11 +207,12 @@ interface Snap { snapshot_id: string; digest: string; business_date: string; sta
       primary_horizon_sessions: number; last_new_eligible_date: string | null;
       next_expected_maturity: string | null; stall_code: string };
     loss: Record<string, number> } }
-interface Row { decision_uid: string; code: string; name: string | null; data_state: string | null;
+interface Row { decision_uid: string; snapshot_id?: string | null; attempt_id?: string;
+  code: string; name: string | null; data_state: string | null;
   signal_state: string | null; risk_state: string | null; verdict: string | null;
   eligibility_reason: string | null; execution_state: string | null; result_state: string | null;
   expected_maturity_date: string | null }
-interface Detail { decision: { decision_uid: string; code: string; name: string | null; batch_key: string;
+interface Detail { selected?: Row | null; decision: { decision_uid: string; code: string; name: string | null; batch_key: string;
   rule_version: string; universe_version: string }; attempts: { attempt_id: string; run_id: number;
     started_at: string | null; completed_at: string | null; error_code: string | null }[];
   states: { aspect: string; state: string; reason_code: string | null; state_seq: number; observed_at: string }[];
@@ -283,7 +284,8 @@ const rows = ref<Row[]>([])
 const total = ref(0)
 const loading = ref(false), error = ref(''), rowsLoading = ref(false), rowsError = ref('')
 const stateFilter = ref<string | null>(null), eligibilityFilter = ref<string | null>(null)
-const show = ref(false), detail = ref<(Detail & { selected: Row }) | null>(null)
+const show = ref(false), detail = ref<Detail | null>(null)
+let snapshotRequest = 0, rowsRequest = 0, detailRequest = 0
 const emptyText = '还没有记录链快照（15:55 任务运行后生成；历史导入日没有 native 批次）'
 const lossTotal = computed(() => snap.value ? Object.values(snap.value.body.loss).reduce((a, b) => a + b, 0) : 0)
 
@@ -395,42 +397,79 @@ function iso(value: number) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+function clearSelection() {
+  detailRequest++
+  show.value = false
+  detail.value = null
+  rows.value = []
+  total.value = 0
+}
+
 async function loadRows() {
   if (!snap.value) return
+  const request = ++rowsRequest
+  clearSelection()
   rowsLoading.value = true; rowsError.value = ''
   try {
-    const params = new URLSearchParams({ date: snap.value.business_date })
+    const params = new URLSearchParams({ date: snap.value.business_date, snapshot_id: snap.value.snapshot_id })
     if (stateFilter.value) params.set('state', stateFilter.value)
     if (eligibilityFilter.value) params.set('eligibility', eligibilityFilter.value)
     const out = await api<{ total: number; rows: Row[] }>(`/signals/chain/decisions?${params}`)
+    if (request !== rowsRequest) return
     rows.value = out.rows
     total.value = out.total
-  } catch (e) { rowsError.value = e instanceof ApiError ? `${e.status} ${e.message}` : String(e) }
-  finally { rowsLoading.value = false }
+  } catch (e) {
+    if (request === rowsRequest) rowsError.value = e instanceof ApiError ? `${e.status} ${e.message}` : String(e)
+  } finally {
+    if (request === rowsRequest) rowsLoading.value = false
+  }
 }
 
 async function load() {
+  // Invalidate child requests immediately, even before the next snapshot arrives.
+  const request = ++snapshotRequest
+  rowsRequest++
+  rowsLoading.value = false
+  snap.value = null
+  clearSelection()
   loading.value = true; error.value = ''
   try {
     const query = ts.value ? `?date=${iso(ts.value)}` : ''
-    snap.value = await api<Snap>(`/signals/chain/snapshot${query}`)
+    const next = await api<Snap>(`/signals/chain/snapshot${query}`)
+    if (request !== snapshotRequest) return
+    snap.value = next
     await loadRows()
   } catch (e) {
-    if (e instanceof ApiError && e.status === 404) { snap.value = null; rows.value = []; total.value = 0 }
-    else error.value = e instanceof ApiError ? `${e.status} ${e.message}` : String(e)
-  } finally { loading.value = false }
+    if (request !== snapshotRequest || (e instanceof ApiError && e.status === 404)) return
+    error.value = e instanceof ApiError ? `${e.status} ${e.message}` : String(e)
+  } finally {
+    if (request === snapshotRequest) loading.value = false
+  }
 }
 
 watch([stateFilter, eligibilityFilter], loadRows)
 
 function rowProps(row: Row) {
   return { style: 'cursor: pointer', onClick: async () => {
+    const request = ++detailRequest
+    rowsError.value = ''
     try {
-      const history = await api<Detail>(`/signals/chain/decision/${row.decision_uid}`)
-      // The drawer also retains superseded attempts; use the clicked snapshot for the verdict.
-      detail.value = { ...history, selected: row }
+      const query = row.snapshot_id ? `?snapshot_id=${encodeURIComponent(row.snapshot_id)}` : ''
+      const history = await api<Detail>(`/signals/chain/decision/${row.decision_uid}${query}`)
+      if (request !== detailRequest) return
+      const selected = history.selected
+      if (selected && (selected.decision_uid !== row.decision_uid
+        || (row.snapshot_id && selected.snapshot_id !== row.snapshot_id)
+        || (row.attempt_id && selected.attempt_id !== row.attempt_id))) {
+        throw new Error('决策与所选快照不一致，请重新查询')
+      }
+      // Only the server can verify the current 20-session revision for this attempt.
+      if (selected) Object.assign(row, selected)
+      detail.value = history
       show.value = true
-    } catch (e) { rowsError.value = e instanceof ApiError ? `${e.status} ${e.message}` : String(e) }
+    } catch (e) {
+      if (request === detailRequest) rowsError.value = e instanceof ApiError ? `${e.status} ${e.message}` : String(e)
+    }
   } }
 }
 async function loadWindow() {
