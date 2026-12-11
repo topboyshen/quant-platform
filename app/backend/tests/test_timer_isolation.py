@@ -104,4 +104,20 @@ def test_report_uses_risk_snapshot_of_scheduled_run_even_after_cache_refresh(ctx
         audit = watchdog.inspect_terminal_audit(s, decision_date=DAY, now=NOW)
         report = watchdog.build_daily_report(s, result=audit, now=NOW)
         assert report["risk"]["level"] == first["risk_level"]
-        assert report["risk"]["vix"] != 88
+        assert report["risk"]["vix"] == 15
+        assert report["risk"]["source"] == "run_snapshot"
+        assert report["risk"]["message"] == "SYSTEM_OK"
+
+
+def test_legacy_risk_context_stops_at_eod_completion(ctx):
+    with Session(ctx.engine) as session:
+        session.add_all(
+            RiskState(observed_at=NOW.replace(minute=minute), level=level, values={"vix": value})
+            for minute, level, value in [(30, "ok", 15), (45, "critical", 88)]
+        )
+        session.flush()
+        run = {"run_id": -1, "completed_at": NOW.replace(minute=32).isoformat()}
+        report = watchdog.build_daily_report(session, result={"run": run}, now=NOW)
+        assert report["risk"]["source"] == "same_day_cache"
+        assert report["risk"]["vix"] == 15
+        assert "缺运行快照" in report["risk_text"]
