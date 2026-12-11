@@ -186,9 +186,9 @@ def chain_decisions(
         row["eligibility_reason"] = decision["reason_code"]
         if chain_read.unverified_native_fill(decision):
             row.update(execution_state="unverified", result_state=None)
-        for aspect in ("signal_state", "risk_state"):
-            if decision[f"{aspect}_source"] != "chain":
-                row[aspect] = None
+        if decision["signal_state_source"] != "chain":
+            row["signal_state"] = None
+        row["risk_state"] = chain_read.display_risk_action(decision)
         if eligibility and row["verdict"] != eligibility:
             continue
         if state and state not in (row["data_state"], row["signal_state"], row["risk_state"]):

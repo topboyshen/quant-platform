@@ -56,10 +56,10 @@
     <n-space align="center">
       <n-date-picker v-model:value="ts" type="date" clearable placeholder="最新快照" />
       <n-button size="small" @click="load">查询</n-button>
-      <template v-if="snap">
-        <n-tag size="small" :type="snap.status === 'complete' ? 'success' : 'warning'">{{ snap.status }}</n-tag>
-        <n-text depth="3">{{ snap.business_date }} · 截止 15:50 · {{ snap.snapshot_id }}</n-text>
-      </template>
+      <n-tag v-if="snap" key="status" size="small" :type="snap.status === 'complete' ? 'success' : 'warning'">
+        {{ snap.status }}
+      </n-tag>
+      <n-text v-if="snap" key="snapshot" depth="3">{{ snap.business_date }} · 截止 15:50 · {{ snap.snapshot_id }}</n-text>
     </n-space>
     <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !snap" :empty-text="emptyText">
       <template v-if="snap">
@@ -140,11 +140,11 @@
               run {{ a.run_id }} · {{ fmt(a.started_at) }} → {{ fmt(a.completed_at) }}{{ a.error_code ? ' · ' + a.error_code : '' }}
             </n-text>
           </n-space>
-          <n-h4>状态修订</n-h4>
+          <n-h4>原始状态修订</n-h4>
           <n-data-table size="small" :bordered="false" :data="detail.states" :columns="stateCols" :pagination="false" />
           <n-h4>结果（按持有期）</n-h4>
-          <n-text v-if="!detail.outcomes.length" depth="3" type="warning" style="display: block; margin-bottom: 8px">
-            缺证：该决策没有后续结果记录
+          <n-text v-if="missingOutcome(detail.selected)" depth="3" type="warning" style="display: block; margin-bottom: 8px">
+            缺证：所选尝试的主周期结果缺少有效记录
           </n-text>
           <n-data-table size="small" :bordered="false" :data="detail.outcomes" :columns="outcomeCols" :pagination="false" />
           <n-h4>资格</n-h4>
@@ -184,7 +184,7 @@
 <script setup lang="ts">
 import { computed, h, onMounted, ref, watch } from 'vue'
 import { NAlert, NButton, NCard, NDataTable, NDatePicker, NDescriptions, NDescriptionsItem, NDrawer, NDrawerContent,
-  NGi, NGrid, NH4, NSelect, NSpace, NStatistic, NTag, NText } from 'naive-ui'
+  NEmpty, NGi, NGrid, NH4, NSelect, NSpace, NStatistic, NTag, NText } from 'naive-ui'
 import AsyncState from '../../components/AsyncState.vue'
 import { api, ApiError } from '../../api/client'
 import { fmt } from '../../util'
@@ -283,7 +283,7 @@ const rows = ref<Row[]>([])
 const total = ref(0)
 const loading = ref(false), error = ref(''), rowsLoading = ref(false), rowsError = ref('')
 const stateFilter = ref<string | null>(null), eligibilityFilter = ref<string | null>(null)
-const show = ref(false), detail = ref<Detail | null>(null)
+const show = ref(false), detail = ref<(Detail & { selected: Row }) | null>(null)
 const emptyText = '还没有记录链快照（15:55 任务运行后生成；历史导入日没有 native 批次）'
 const lossTotal = computed(() => snap.value ? Object.values(snap.value.body.loss).reduce((a, b) => a + b, 0) : 0)
 
@@ -325,20 +325,37 @@ const stateOptions = [
 const eligibilityOptions = [
   { label: '合格', value: 'eligible' }, { label: '排除', value: 'excluded' }, { label: '未知', value: 'unknown' },
 ]
+// Older snapshots store a binary risk flag even when the risk gate never ran.
+function riskLabel(row: Row) {
+  if (!row.data_state || !row.signal_state || !row.risk_state) return '—'
+  if (row.data_state !== 'complete' || row.signal_state === 'not_triggered') return '不适用'
+  if (row.signal_state !== 'triggered') return '—'
+  return row.risk_state === 'allowed' ? '放行' : row.risk_state === 'blocked' ? '拦截' : '—'
+}
+
+const shanghaiDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' })
+function missingOutcome(row: Row) {
+  if (row.verdict !== 'eligible' || row.data_state !== 'complete'
+    || row.signal_state !== 'triggered' || row.risk_state !== 'allowed') return false
+  // An admitted attempt needs a pending row even before its maturity date is known.
+  if (!row.expected_maturity_date) return !row.result_state
+  // Match the expiry sweep, which allows the entire Shanghai maturity day.
+  return row.expected_maturity_date < shanghaiDate.format()
+    && (!row.result_state || row.result_state === 'pending_maturity')
+}
+
 const columns = [
   { title: '代码', key: 'code', width: 90 },
   { title: '名称', key: 'name' },
   { title: '数据', key: 'data_state', width: 120 },
   { title: '信号', key: 'signal_state', width: 110 },
-  { title: '风控', key: 'risk_state', width: 90 },
+  { title: '风控', key: 'risk_state', width: 90, render: riskLabel },
   { title: '资格', key: 'verdict', width: 100 },
   { title: '原因', key: 'eligibility_reason', width: 150 },
   { title: '结果', key: 'result_state', width: 130,
-    render: (r: Row) => (r.result_state
-      ? r.result_state
-      : (r.risk_state === 'allowed'
-        ? h(NTag, { size: 'small', type: 'warning' }, { default: () => '缺证' })
-        : '—')) },
+    render: (r: Row) => missingOutcome(r)
+      ? h(NTag, { size: 'small', type: 'warning' }, { default: () => '缺证' })
+      : (r.result_state || '—') },
 ]
 const stateCols = [
   { title: '类别', key: 'aspect', width: 80 }, { title: '状态', key: 'state', width: 150 },
@@ -408,8 +425,12 @@ watch([stateFilter, eligibilityFilter], loadRows)
 
 function rowProps(row: Row) {
   return { style: 'cursor: pointer', onClick: async () => {
-    try { detail.value = await api<Detail>(`/signals/chain/decision/${row.decision_uid}`); show.value = true }
-    catch (e) { rowsError.value = e instanceof ApiError ? `${e.status} ${e.message}` : String(e) }
+    try {
+      const history = await api<Detail>(`/signals/chain/decision/${row.decision_uid}`)
+      // The drawer also retains superseded attempts; use the clicked snapshot for the verdict.
+      detail.value = { ...history, selected: row }
+      show.value = true
+    } catch (e) { rowsError.value = e instanceof ApiError ? `${e.status} ${e.message}` : String(e) }
   } }
 }
 async function loadWindow() {

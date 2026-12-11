@@ -30,6 +30,7 @@ from qp.models.signals import (
     TrendSignal,
 )
 from qp.signals.chain_base import scheduled_run, scheduled_run_filter
+from qp.signals.chain_read import display_risk_action
 from qp.signals.chain_snapshot import latest_snapshot, snapshot_decisions, snapshot_run_ids
 from qp.signals.entry_basis import compare_entry_basis
 from qp.signals.outcome_explain import (
@@ -420,7 +421,7 @@ def _pool_from_chain(db: Session, day: dt.date | None) -> dict[str, Any]:
         else:
             data_state = decision["data_state"]
             signal_state = decision["signal_state"] if decision["signal_state_source"] == "chain" else None
-            risk_action = decision["risk_state"] if decision["risk_state_source"] == "chain" else None
+            risk_action = display_risk_action(decision)
             if data_state is None or signal_state is None or risk_action is None:
                 state = "missing"
             elif data_state != "complete":

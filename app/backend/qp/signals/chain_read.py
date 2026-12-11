@@ -35,6 +35,19 @@ def _verified_window(row: Mapping[str, Any], horizon: int) -> bool:
     return row["scheduled_entry"] == entry and row["scheduled_exit"] == exit_day
 
 
+def display_risk_action(row: Mapping[str, Any]) -> str | None:
+    """Interpret the binary audit flag only for a confirmed chain trigger."""
+    if row["signal_state_source"] != "chain" or row["risk_state_source"] != "chain":
+        return None
+    if row["data_state"] is None or row["signal_state"] is None or row["risk_state"] is None:
+        return None
+    if row["data_state"] != "complete" or row["signal_state"] == "not_triggered":
+        return "not_applicable"
+    if row["signal_state"] != "triggered" or row["risk_state"] not in ("allowed", "blocked"):
+        return None
+    return str(row["risk_state"])
+
+
 def unverified_native_fill(row: Mapping[str, Any]) -> bool:
     """Imported data predates attempt binding. Native fills must match their attempt and horizon."""
     if row.get("origin") != "native" or row.get("execution_state") != "filled":
