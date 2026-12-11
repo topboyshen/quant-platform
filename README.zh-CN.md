@@ -42,6 +42,7 @@ quant-platform 是 nnG8 量化研究与信号平台的统一仓库。它把原�
 | `market-data/research-data` | 研究/qlib 数据采集 | 活跃旧数据源 |
 | `market-data/qlib-scripts` | 夜间 qlib 更新 | 活跃旧组件 |
 | `research/astock` | AStock 早盘链 | M9 前的活跃旧组件 |
+| [`research/quant-ai-daily`](research/quant-ai-daily/README.md) | 2026-08-17 候选池、行情摘要及弃选回执 | 只读研究快照 |
 | `research/research-ledger` | 研究台账 | 冻结的只读导入源 |
 | `research/research-system-phase2` | phase2 运行状态 | 冻结的只读导入源 |
 | `signals/trading-radar` | QuantDinger/radar 旧栈 | 运行时已退役，数据保留 |
