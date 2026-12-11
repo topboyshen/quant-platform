@@ -56,6 +56,12 @@ describe('horizonCell', () => {
     expect(horizonCell(row, 3)).toBe('排队不确定')
     expect(horizonCell(row, 5)).toBe('成交待确认')
   })
+  it('does not label a due gap or unknown calendar as a future horizon', () => {
+    const row = { ...sample({}), missing_horizons: [1, 3] }
+    expect(horizonCell(row, 3)).toBe('到期待采')
+    expect(horizonCell(row, 5)).toBe('待到期')
+    expect(horizonCell({ ...row, missing_horizons: null }, 1)).toBe('日历待核')
+  })
   it('labels a counterfactual fill and keeps an executable fill unmarked', () => {
     const row = sample({
       '1': { net_return: 0.041, excess_return: 0.01, fill_status: 'filled', return_role: 'counterfactual_ungated' },

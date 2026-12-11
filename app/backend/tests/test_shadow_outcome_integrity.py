@@ -171,3 +171,22 @@ def test_storage_failure_rolls_back_only_one_sample_and_is_diagnosable(db, monke
     assert (out["failed"], out["inserted"]) == (1, 2)
     assert list(db.scalars(select(ShadowOutcome.shadow_id))) == [good, good]
     assert out["failures"] == [{"shadow_id": broken, "stage": "persist", "error": "IntegrityError"}]
+
+
+def test_shadow_listing_distinguishes_missing_not_due_and_unknown_calendar(db, monkeypatch):
+    from qp.signals import eod
+
+    sid = record(db)
+    db.add(ShadowOutcome(shadow_id=sid, horizon_sessions=1, fill_status="unfilled"))
+    now = dt.datetime.combine(SESSIONS[2], dt.time(14, 30), dt.timezone(dt.timedelta(hours=8)))
+    monkeypatch.setattr(eod, "now_cst", lambda: now)
+
+    def listing():
+        return shadow_samples(db=db, limit=10, offset=0)["rows"][0]
+
+    assert listing()["missing_horizons"] == []
+    now = now.replace(hour=17)
+    assert listing()["missing_horizons"] == [3]
+    assert set(listing()["outcomes"]) == {"1"}
+    db.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date == SESSIONS[1]))
+    assert listing()["missing_horizons"] is None

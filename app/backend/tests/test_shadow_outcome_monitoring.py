@@ -149,3 +149,31 @@ def test_historical_succeeded_job_with_row_failures_is_not_green(engine, sample)
         ops = overview._ops_module(session, NOW.date(), NOW)
         assert f"failed:{JOB}" in ops["gaps"]
         assert run.status == "succeeded"  # Read-side detection must not rewrite history.
+
+
+def test_as_of_coverage_ignores_future_horizons_and_future_samples(engine, sample):
+    feed, _ = sample
+    with Session(engine) as session:
+        assert shadow.collect(session, as_of=SESSIONS[-1], fetcher=feed)["inserted"] == 5
+        historical = shadow.collect(session, as_of=SESSIONS[2], fetcher=feed)
+        assert historical["coverage"]["expected"] == historical["coverage"]["recorded"] == 2
+        before = shadow.collect(session, as_of=DAY - dt.timedelta(days=1), fetcher=feed)
+        assert before["coverage"]["expected"] == 0 and before["ok"] is True
+
+
+def test_manual_success_cannot_hide_consecutive_timer_failures(engine, sample):
+    with Session(engine) as session:
+        for trigger, failed in (("timer", 4), ("timer", 4), ("manual", 0)):
+            session.add(
+                JobRun(
+                    job_name=JOB,
+                    trigger=trigger,
+                    started_at=NOW,
+                    finished_at=NOW,
+                    status="succeeded",
+                    result={"benchmark_ok": True, "failed": failed, "ok": True},
+                )
+            )
+        session.flush()
+        assert f"job_consecutive:{JOB}" in evaluate_alerts(session, 0, now=NOW)["enqueued"]
+        assert not any(item["job_name"] == JOB for item in overview._same_day_failures(session, NOW.date()))
