@@ -597,7 +597,7 @@ def report(
     if horizon not in HORIZONS:
         raise ValueError(f"horizon must be one of {', '.join(map(str, HORIZONS))}")
     dimensions = _normalise_group_by(group_by)
-    rows = decision_rows(session, horizon=horizon, start=start, end=end, as_of=as_of)
+    rows = decision_rows(session, horizon=horizon, start=start, end=end, as_of=as_of, exclude_import_mirrors=True)
     # trend_signal has no insertion timestamp. During replay only the raw
     # signals attached to the visible attempt can prove a signal type.
     trend_types = _trend_types(session, start=start, end=end) if as_of is None else {}

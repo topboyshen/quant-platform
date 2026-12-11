@@ -17,14 +17,13 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from qp.models.chain import ChainAttempt, ChainBatch, ChainDecision
 from qp.models.ops import JobRun
 from qp.models.signals import EodRun, RiskSnapshot
 from qp.signals.acceptance import accepted_timer_run
-from qp.signals.chain_base import CST, natural_batch_key
+from qp.signals.chain_base import CST, natural_batch_key, scheduled_run_filter
 from qp.signals.chain_read import day_end, decision_rows, unverified_native_fill
 
 EventKey = tuple[str, str, str]
@@ -203,30 +202,12 @@ def _sample(rows: list[dict[str, Any]], today: dt.date, complete: set[int]) -> d
 
 def _latest_run(session: Session, today: dt.date, cutoff: dt.datetime) -> EodRun | None:
     # Never let an untracked run silently fall back to an older healthy one.
-    source = (
-        select(ChainBatch.source)
-        .select_from(ChainAttempt)
-        .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
-        .join(ChainBatch, ChainBatch.batch_key == ChainDecision.batch_key)
-        .where(
-            ChainAttempt.run_id == EodRun.run_id,
-            ChainDecision.trade_date == EodRun.decision_date,
-            ChainDecision.origin == "native",
-            ChainDecision.created_at < cutoff,
-            ChainAttempt.created_at < cutoff,
-            ChainAttempt.completed_at < cutoff,
-            ChainBatch.created_at < cutoff,
-        )
-        .correlate(EodRun)
-    )
     result = session.scalar(
         select(EodRun)
         .where(
-            EodRun.legacy_run_id.is_(None),
-            func.coalesce(EodRun.details["batch_source"].astext, "timer") == "timer",
+            scheduled_run_filter(cutoff=cutoff),
             EodRun.decision_date <= today,
             EodRun.started_at < cutoff,
-            ~source.where(ChainBatch.source == "manual").exists(),
         )
         .order_by(EodRun.decision_date.desc(), EodRun.attempt_no.desc(), EodRun.run_id.desc())
         .limit(1)

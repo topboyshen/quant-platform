@@ -59,6 +59,8 @@ def decision_rows(
     as_of: dt.date | None = None,
     natural_only: bool = False,
     eligible_only: bool = False,
+    include_manual: bool = True,
+    exclude_import_mirrors: bool = False,
     cutoff_at: dt.datetime | None = None,
     snapshot_cutoff: dt.datetime | None = None,
     run_ids: list[int] | None = None,
@@ -72,6 +74,9 @@ def decision_rows(
     A decision-day snapshot admits late scheduled attempts but freezes their
     evidence at registration or the intraday cutoff, whichever came later.
     The decision listing can request current outcomes for the selected attempts.
+    Filter non-timer job evidence before ranking, so a mislabeled historical
+    manual retry cannot displace the actual timer. Statistical callers exclude
+    imported mirrors even if the native attempt was later invalidated.
     """
     cutoff = day_end(as_of) if as_of else dt.datetime.max.replace(tzinfo=dt.UTC)
     if cutoff_at is not None:
@@ -91,9 +96,17 @@ def decision_rows(
         "run_ids": run_ids or [],
         "replay": as_of is not None,
         "natural": natural_only,
+        "allow_manual": include_manual and not natural_only,
+        "exclude_mirrors": exclude_import_mirrors,
         "eligible_only": eligible_only,
     }
     sql = text("""
+        WITH non_timer_jobs AS (
+            SELECT DISTINCT j.result->>'run_id' AS run_id
+            FROM ops.job_run j
+            WHERE j.job_name IN ('signals.eod', 'signals.eod_retry') AND j.trigger <> 'timer'
+              AND (NOT :replay OR (j.started_at < :cutoff AND j.finished_at < :cutoff))
+        )
         SELECT d.decision_uid, d.trade_date, d.code, d.name, d.origin, d.attribution_status,
                d.universe_version, d.batch_key, b.source AS batch_source,
                b.expected_target_count, b.universe_version AS batch_universe,
@@ -122,13 +135,17 @@ def decision_rows(
         FROM signals.chain_decision d
         JOIN signals.chain_batch b ON b.batch_key = d.batch_key AND b.trade_date = d.trade_date
         JOIN LATERAL (
-            SELECT a.run_id, a.attempt_id, r.status AS run_status, r.failed_count, r.legacy_run_id,
+            SELECT a.run_id, a.attempt_id, a.source_decision_id, r.status AS run_status, r.failed_count, r.legacy_run_id,
+                   (d.origin = 'migrated_v1' AND d.input_evidence_ref =
+                        'target_decision:' || a.source_decision_id::text) AS owns_imported_state,
                    CASE WHEN :snapshot THEN least(:cutoff, greatest(:snapshot_cutoff, a.created_at + interval '1 microsecond'))
                         ELSE :cutoff END AS evidence_cutoff,
                    r.target_count, r.evaluated_count, r.details->>'batch_source' AS declared_source
             FROM signals.chain_attempt a
             LEFT JOIN signals.eod_run r ON r.run_id = a.run_id AND r.decision_date = d.trade_date
             WHERE a.decision_uid = d.decision_uid AND a.created_at < :cutoff
+              AND (:allow_manual OR (COALESCE(r.details->>'batch_source', 'timer') = 'timer'
+                   AND NOT EXISTS (SELECT 1 FROM non_timer_jobs j WHERE j.run_id = a.run_id::text)))
               AND (NOT :restrict_runs OR a.run_id = ANY(CAST(:run_ids AS bigint[])))
               AND (NOT :replay OR (a.started_at < :cutoff AND a.completed_at < :cutoff
                                    AND r.started_at < :cutoff AND r.finished_at < :cutoff))
@@ -140,25 +157,33 @@ def decision_rows(
             SELECT verdict, reason_code, reason_detail FROM signals.chain_eligibility
             WHERE decision_uid = d.decision_uid AND policy_version = :policy
               AND created_at < c.evidence_cutoff AND evaluated_at < c.evidence_cutoff
+              AND (d.origin <> 'migrated_v1' OR reason_detail->>'source_decision_id' IS NULL
+                   OR reason_detail->>'source_decision_id' = c.source_decision_id::text)
               AND (d.origin <> 'native' OR reason_detail->>'run_id' = c.run_id::text
                    OR (reason_detail->>'run_id' IS NULL AND verdict <> 'eligible'))
             ORDER BY evaluation_seq DESC LIMIT 1
         ) e ON TRUE
         LEFT JOIN LATERAL (
             SELECT state FROM signals.chain_state
-            WHERE decision_uid = d.decision_uid AND source_attempt_id = c.attempt_id AND aspect = 'data'
+            WHERE decision_uid = d.decision_uid AND (source_attempt_id = c.attempt_id
+                   OR (source_attempt_id IS NULL AND c.owns_imported_state))
+              AND aspect = 'data'
               AND created_at < c.evidence_cutoff AND observed_at < c.evidence_cutoff
             ORDER BY state_seq DESC LIMIT 1
         ) sd ON TRUE
         LEFT JOIN LATERAL (
             SELECT state, basis FROM signals.chain_state
-            WHERE decision_uid = d.decision_uid AND source_attempt_id = c.attempt_id AND aspect = 'signal'
+            WHERE decision_uid = d.decision_uid AND (source_attempt_id = c.attempt_id
+                   OR (source_attempt_id IS NULL AND c.owns_imported_state))
+              AND aspect = 'signal'
               AND created_at < c.evidence_cutoff AND observed_at < c.evidence_cutoff
             ORDER BY state_seq DESC LIMIT 1
         ) ss ON TRUE
         LEFT JOIN LATERAL (
             SELECT state, basis, reason_code FROM signals.chain_state
-            WHERE decision_uid = d.decision_uid AND source_attempt_id = c.attempt_id AND aspect = 'risk'
+            WHERE decision_uid = d.decision_uid AND (source_attempt_id = c.attempt_id
+                   OR (source_attempt_id IS NULL AND c.owns_imported_state))
+              AND aspect = 'risk'
               AND created_at < c.evidence_cutoff AND observed_at < c.evidence_cutoff
             ORDER BY state_seq DESC LIMIT 1
         ) sr ON TRUE
@@ -166,6 +191,16 @@ def decision_rows(
             SELECT * FROM signals.chain_outcome
             WHERE decision_uid = d.decision_uid AND horizon_sessions = :horizon
               AND (source_attempt_id IS NULL OR source_attempt_id = c.attempt_id)
+              -- Several imported attempts can share a UID. The v1 writer
+              -- stored the actual original outcome ID on the unbound fill.
+              AND (d.origin <> 'migrated_v1' OR source_attempt_id IS NOT NULL
+                   OR (source_ref IS NULL AND c.source_decision_id IS NULL)
+                   OR EXISTS (
+                       SELECT 1 FROM signals.decision_outcome original
+                       WHERE original.decision_id = c.source_decision_id
+                         AND original.horizon_sessions = :horizon
+                         AND source_ref = 'decision_outcome:' || original.id::text
+                   ))
               AND (:live_outcomes OR (
                     created_at < c.evidence_cutoff
                     AND (evaluation_as_of IS NULL OR evaluation_as_of <= :as_of)
@@ -191,6 +226,13 @@ def decision_rows(
           AND d.created_at < :cutoff AND b.created_at < :cutoff
           AND (d.imported_at IS NULL OR d.imported_at < :cutoff)
           AND (NOT :eligible_only OR e.verdict = 'eligible')
+          AND (NOT :exclude_mirrors OR d.origin <> 'migrated_v1' OR NOT EXISTS (
+              SELECT 1
+              FROM signals.chain_attempt na
+              JOIN signals.chain_decision nd ON nd.decision_uid = na.decision_uid
+              WHERE na.run_id = c.run_id AND nd.trade_date = d.trade_date AND nd.code = d.code
+                AND nd.origin = 'native' AND na.created_at < :cutoff AND nd.created_at < :cutoff
+          ))
           AND (NOT :natural OR (d.origin = 'native' AND b.source = 'timer'
                                AND d.attribution_status = 'confirmed' AND c.legacy_run_id IS NULL
                                AND COALESCE(c.declared_source, 'timer') = 'timer'))

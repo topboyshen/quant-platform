@@ -15,7 +15,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from qp.models.chain import (
+    ChainAttempt,
     ChainBatch,
+    ChainDecision,
     ChainSnapshot,
     ChainSnapshotItem,
     ChainUniverseMember,
@@ -25,7 +27,6 @@ from qp.signals import chain_read
 from qp.signals.chain_base import (
     CST,
     ELIGIBILITY_POLICY,
-    ENGINE_VERSION,
     HORIZONS,
     PROTOCOL_VERSION,
     SAMPLE_THRESHOLD,
@@ -33,8 +34,11 @@ from qp.signals.chain_base import (
     lock_scheduled_day,
     natural_batch_key,
     scheduled_run,
+    scheduled_run_filter,
     sha256_hex,
 )
+
+SNAPSHOT_GENERATOR = "qp-chain.snapshot.v2"
 
 SAMPLE_BUCKETS = (
     "waiting_maturity",
@@ -71,18 +75,99 @@ def latest_snapshot(
     )
 
 
-def snapshot_run_ids(snapshot: ChainSnapshot) -> list[int]:
-    """Never infer missing provenance from counts or another attempt on the day."""
+def _v1_run_ids(session: Session, snapshot: ChainSnapshot) -> list[int]:
+    """Recover only a single provable attempt without mutating the v1 publication.
+
+    v1 hashed the body without run IDs but saved a checked-item manifest and
+    the original run reference on each native decision. A retry reuses its UID,
+    so even identical counts cannot disambiguate two attempts at publication.
+    """
+    body = snapshot.body
+    day = snapshot.business_date
+    cutoff = dt.datetime.combine(day, dt.time(15, 50), tzinfo=CST)
+    if (
+        snapshot.generator_version != "qp-chain.v1"
+        or snapshot.protocol_version != PROTOCOL_VERSION
+        or body.get("protocol_version") != PROTOCOL_VERSION
+        or body.get("eligibility_policy_version") != ELIGIBILITY_POLICY
+        or snapshot.eligibility_policy_version != ELIGIBILITY_POLICY
+        or body.get("business_date") != day.isoformat()
+        or snapshot.cutoff_at != cutoff
+        or body.get("cutoff_at") != cutoff.isoformat()
+        or body.get("status") != "complete"
+        or sha256_hex(canonical_json(body)) != snapshot.digest
+        or snapshot.snapshot_id != "snp_" + snapshot.digest[:32]
+    ):
+        return []
+    checked = session.scalars(
+        select(ChainSnapshotItem).where(
+            ChainSnapshotItem.snapshot_id == snapshot.snapshot_id,
+            ChainSnapshotItem.section == "funnel",
+            ChainSnapshotItem.bucket == "checked",
+        )
+    ).all()
+    codes = set(
+        session.scalars(
+            select(ChainUniverseMember.code).where(ChainUniverseMember.universe_version == snapshot.universe_version)
+        )
+    )
+    if (
+        not codes
+        or len(checked) != len(codes)
+        or {item.code for item in checked} != codes
+        or (body.get("funnel") or {}).get("checked") != len(codes)
+        or any(
+            not item.decision_uid or item.item_key != item.decision_uid or item.batch_key != snapshot.batch_keys[0]
+            for item in checked
+        )
+    ):
+        return []
+    published = snapshot.generated_at
+    attempts = session.execute(
+        select(ChainDecision.decision_uid, ChainDecision.code, ChainDecision.input_evidence_ref, ChainAttempt.run_id)
+        .join(ChainAttempt, ChainAttempt.decision_uid == ChainDecision.decision_uid)
+        .where(
+            ChainDecision.batch_key == snapshot.batch_keys[0],
+            ChainDecision.universe_version == snapshot.universe_version,
+            ChainDecision.trade_date == day,
+            ChainDecision.origin == "native",
+            ChainDecision.created_at <= published,
+            ChainAttempt.created_at <= published,
+        )
+    ).all()
+    ids = {row.run_id for row in attempts}
+    if (
+        len(ids) != 1
+        or len(attempts) != len(checked)
+        or {(row.decision_uid, row.code) for row in attempts} != {(item.decision_uid, item.code) for item in checked}
+        or any(row.input_evidence_ref != f"run:{row.run_id}" for row in attempts)
+    ):
+        return []
+    run_id = session.scalar(
+        select(EodRun.run_id).where(
+            EodRun.run_id.in_(ids),
+            EodRun.decision_date == day,
+            EodRun.finished_at <= published,
+            scheduled_run_filter(cutoff=published + dt.timedelta(microseconds=1)),
+        )
+    )
+    return [run_id] if run_id is not None else []
+
+
+def snapshot_run_ids(session: Session, snapshot: ChainSnapshot) -> list[int]:
+    """Explicit IDs for new publications, verified checked-item evidence for v1."""
     body = snapshot.body or {}
     keys = [natural_batch_key(snapshot.business_date)]
-    ids = body.get("eod_run_ids")
     if (
         body.get("batch_keys") != keys
         or snapshot.batch_keys != keys
         or body.get("universe_version") != snapshot.universe_version
-        or not isinstance(ids, list)
-        or not all(type(run_id) is int and run_id > 0 for run_id in ids)
     ):
+        return []
+    if "eod_run_ids" not in body:
+        return _v1_run_ids(session, snapshot)
+    ids = body["eod_run_ids"]
+    if not isinstance(ids, list) or not all(type(run_id) is int and run_id > 0 for run_id in ids):
         return []
     return ids
 
@@ -114,7 +199,7 @@ def snapshot_decisions(
     session: Session, snapshot: ChainSnapshot, *, live_outcomes: bool = False
 ) -> list[dict[str, Any]]:
     """Read only the evidence that belongs to this published snapshot."""
-    ids = snapshot_run_ids(snapshot)
+    ids = snapshot_run_ids(session, snapshot)
     if not ids or snapshot.eligibility_policy_version != ELIGIBILITY_POLICY:
         return []
     return [
@@ -140,7 +225,13 @@ def _cumulative_progress(
     rows = [
         row
         for row in chain_read.decision_rows(
-            session, horizon=max(HORIZONS), end=day - dt.timedelta(days=1), cutoff_at=cutoff, eligible_only=True
+            session,
+            horizon=max(HORIZONS),
+            end=day - dt.timedelta(days=1),
+            cutoff_at=cutoff,
+            eligible_only=True,
+            include_manual=False,
+            exclude_import_mirrors=True,
         )
         if row["batch_source"] in ("timer", "legacy")
     ]
@@ -343,7 +434,7 @@ def build_snapshot(
             body=body,
             digest=digest,
             generated_at=now,
-            generator_version=ENGINE_VERSION,
+            generator_version=SNAPSHOT_GENERATOR,
         )
         .on_conflict_do_nothing()
         .returning(ChainSnapshot.snapshot_id)

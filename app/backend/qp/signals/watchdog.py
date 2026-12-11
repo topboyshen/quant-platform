@@ -31,11 +31,11 @@ import math
 import statistics
 from typing import Any
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import func, select, true
+from sqlalchemy.orm import Session, aliased
 
 from qp.config import get_settings
-from qp.models.chain import ChainAttempt
+from qp.models.chain import ChainAttempt, ChainDecision, ChainOutcome
 from qp.models.market import IndexClose
 from qp.models.signals import (
     DecisionOutcome,
@@ -297,7 +297,7 @@ def _outcome_rows(
     session: Session, as_of: dt.date, cutoff: dt.datetime
 ) -> tuple[list[tuple[float, float]], list[float]]:
     """Use the selected revision, never the original fill of a chained run."""
-    selected = scheduled_run_ids(as_of).where(EodRun.started_at < cutoff)
+    selected = scheduled_run_ids(as_of, cutoff=cutoff).where(EodRun.started_at < cutoff)
     timer_ids = set(session.scalars(selected))
     allowed: list[tuple[float, float]] = []
     blocked: list[float] = []
@@ -326,9 +326,54 @@ def _outcome_rows(
 
     # With recording disabled, append-only outcomes are the only evidence.
     # In particular a blocked trade is a counterfactual, never an allowed fill.
+    # A history copy alone cannot replace the evidence of an unchained fill.
+    # A subsequent revision on that copy can, however, revoke the original.
+    correction = aliased(
+        ChainOutcome,
+        (
+            select(ChainOutcome)
+            .join(ChainAttempt, ChainAttempt.attempt_id == ChainOutcome.source_attempt_id)
+            .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
+            .where(
+                ChainAttempt.source_decision_id == TargetDecision.id,
+                ChainAttempt.run_id == TargetDecision.run_id,
+                ChainAttempt.created_at < cutoff,
+                ChainDecision.origin == "migrated_v1",
+                ChainDecision.created_at < cutoff,
+                ChainDecision.imported_at < cutoff,
+                ChainDecision.trade_date == TargetDecision.decision_date,
+                ChainDecision.code == TargetDecision.code,
+                ChainOutcome.decision_uid == ChainAttempt.decision_uid,
+                ChainOutcome.horizon_sessions == VALIDITY_HORIZON,
+                ChainOutcome.source_kind == "native",
+                ChainOutcome.created_at < cutoff,
+                ChainOutcome.evaluation_as_of <= as_of,
+            )
+            .order_by(ChainOutcome.revision.desc())
+            .limit(1)
+            .correlate(TargetDecision)
+            .lateral()
+        ),
+    )
+    superseded = (
+        select(ChainAttempt.attempt_id)
+        .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
+        .where(
+            ChainAttempt.run_id == TargetDecision.run_id,
+            ChainAttempt.created_at < cutoff,
+            ChainDecision.created_at < cutoff,
+            ChainDecision.trade_date == TargetDecision.decision_date,
+            ChainDecision.code == TargetDecision.code,
+            ChainDecision.origin == "native",
+        )
+        .correlate(TargetDecision)
+        .exists()
+    )
     legacy = session.execute(
-        select(TargetDecision.decision_date, TargetDecision.decision_state, DecisionOutcome)
+        select(TargetDecision.decision_date, TargetDecision.decision_state, DecisionOutcome, correction)
+        .select_from(DecisionOutcome)
         .join(TargetDecision, DecisionOutcome.decision_id == TargetDecision.id)
+        .outerjoin(correction, true())
         .join(EodRun, TargetDecision.run_id == EodRun.run_id)
         .where(
             TargetDecision.decision_state.in_(("allowed", "blocked")),
@@ -337,14 +382,14 @@ def _outcome_rows(
             EodRun.status == "success",
             EodRun.finished_at < cutoff,
             EodRun.run_id.in_(selected),
-            ~select(ChainAttempt.attempt_id).where(ChainAttempt.run_id == EodRun.run_id).exists(),
+            ~superseded,
             DecisionOutcome.horizon_sessions == VALIDITY_HORIZON,
             DecisionOutcome.fill_status == "filled",
             DecisionOutcome.exit_date <= as_of,
             DecisionOutcome.net_return.is_not(None),
         )
     ).all()
-    for trade, state, outcome in legacy:
+    for trade, state, outcome, revised in legacy:
         try:
             collected = dt.datetime.fromisoformat(outcome.details["collected_at"])
             evaluated = dt.date.fromisoformat(outcome.details["evaluation_as_of"])
@@ -361,10 +406,22 @@ def _outcome_rows(
             or not math.isfinite(outcome.net_return)
         ):
             continue
+        if revised is not None and (
+            revised.execution_state != "filled"
+            or revised.result_state != "matured"
+            or revised.entry_date != outcome.entry_date
+            or revised.exit_date != outcome.exit_date
+            or revised.expected_maturity_date != outcome.exit_date
+            or revised.evaluation_as_of < outcome.exit_date
+            or revised.net_return is None
+            or not math.isfinite(revised.net_return)
+        ):
+            continue
+        verified = revised if revised is not None else outcome
         if state == "blocked":
-            blocked.append(float(outcome.net_return))
-        elif outcome.excess_return is not None and math.isfinite(outcome.excess_return):
-            allowed.append((float(outcome.net_return), float(outcome.excess_return)))
+            blocked.append(float(verified.net_return))
+        elif verified.excess_return is not None and math.isfinite(verified.excess_return):
+            allowed.append((float(verified.net_return), float(verified.excess_return)))
     return allowed, blocked
 
 
@@ -487,7 +544,7 @@ def _market_report(session: Session, trade_date: dt.date) -> dict[str, Any]:
             )
         )
     }
-    indices = []
+    indices: list[dict[str, Any]] = []
     for symbol, label in INDEX_LABELS.items():
         row = rows.get(symbol)
         if row is None:

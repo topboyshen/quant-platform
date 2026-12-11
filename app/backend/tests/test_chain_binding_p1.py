@@ -260,3 +260,22 @@ def test_reconcile_repairs_pre_fix_retry_without_a_pending_revision(session, mon
     assert _collect(session, 12.5, reconcile=True)["revised"] == 5
     assert _latest(session, retry) == (2, "matured", True)
     assert _collect(session, 12.5, reconcile=True)["revised"] == 0
+
+
+def test_reconciliation_of_imported_timer_restores_only_latest_verified_fill(session, monkeypatch):
+    from qp.signals import chain, watchdog
+
+    as_of = max(SESSIONS[-1], dt.datetime.now(chain.CST).date()) + dt.timedelta(days=1)
+    with monkeypatch.context() as patch:
+        patch.setenv("QP_RECORD_CHAIN", "0")
+        timer = _run(session, "timer", 12.5)
+        assert _collect(session, 12.5)["inserted"] == 5
+    original = watchdog.validity_card(session, as_of=as_of)
+    assert original["sample_size"] == 1
+    chain_import.import_history(session, since=DAY, apply=True)
+    assert watchdog.validity_card(session, as_of=as_of) == original
+    assert _collect(session, 12.6, reconcile=True)["revised"] == 5
+    assert watchdog.validity_card(session, as_of=as_of)["sample_size"] == 0
+    assert _collect(session, 12.5, reconcile=True)["revised"] == 5
+    assert _latest(session, timer, origin="migrated_v1") == (3, "matured", True)
+    assert watchdog.validity_card(session, as_of=as_of) == original

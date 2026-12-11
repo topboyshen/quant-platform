@@ -13,7 +13,7 @@ import json
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, and_, func, select
+from sqlalchemy import ColumnElement, Select, String, and_, cast, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -28,6 +28,7 @@ from qp.models.chain import (
     ChainUniverseMember,
 )
 from qp.models.market import TradingDay
+from qp.models.ops import JobRun
 from qp.models.signals import EodRun
 
 CST = dt.timezone(dt.timedelta(hours=8))
@@ -178,28 +179,52 @@ def _ensure_universe(session: Session, trade_date: dt.date, rows: Sequence[dict[
     return version
 
 
-def scheduled_run_filter() -> ColumnElement[bool]:
-    """Keep pre-marker runs unless their chain proves a manual invocation."""
+def has_nonscheduled_eod_job(cutoff: dt.datetime | None = None) -> ColumnElement[bool]:
+    """Older manual/API invocations can have a timer batch. Bind by the exact EOD artifact ID."""
+    job = select(JobRun.id).where(
+        JobRun.job_name.in_(("signals.eod", "signals.eod_retry")),
+        JobRun.trigger != "timer",
+        JobRun.result["run_id"].astext == cast(EodRun.run_id, String),
+    )
+    if cutoff is not None:
+        job = job.where(JobRun.started_at < cutoff, JobRun.finished_at < cutoff)
+    return job.correlate(EodRun).exists()
+
+
+def scheduled_run_filter(*, cutoff: dt.datetime | None = None) -> ColumnElement[bool]:
+    """Keep pre-marker runs unless their chain or job proves a manual invocation."""
     manual = (
         select(ChainAttempt.attempt_id)
         .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
         .join(ChainBatch, ChainBatch.batch_key == ChainDecision.batch_key)
-        .where(ChainAttempt.run_id == EodRun.run_id, ChainBatch.source == "manual")
+        .where(
+            ChainAttempt.run_id == EodRun.run_id,
+            ChainDecision.trade_date == EodRun.decision_date,
+            ChainDecision.origin == "native",
+            ChainBatch.source == "manual",
+        )
         .correlate(EodRun)
-        .exists()
     )
+    if cutoff is not None:
+        manual = manual.where(
+            ChainDecision.created_at < cutoff,
+            ChainAttempt.created_at < cutoff,
+            ChainAttempt.completed_at < cutoff,
+            ChainBatch.created_at < cutoff,
+        )
     return and_(
         EodRun.legacy_run_id.is_(None),
         func.coalesce(EodRun.details["batch_source"].astext, "timer") == "timer",
-        ~manual,
+        ~manual.exists(),
+        ~has_nonscheduled_eod_job(cutoff),
     )
 
 
-def scheduled_run_ids(today: dt.date) -> Select[tuple[int]]:
+def scheduled_run_ids(today: dt.date, *, cutoff: dt.datetime | None = None) -> Select[tuple[int]]:
     """One operational attempt per day, even when the latest one failed."""
     return (
         select(EodRun.run_id)
-        .where(EodRun.decision_date <= today, scheduled_run_filter())
+        .where(EodRun.decision_date <= today, scheduled_run_filter(cutoff=cutoff))
         .distinct(EodRun.decision_date)
         .order_by(EodRun.decision_date, EodRun.attempt_no.desc(), EodRun.run_id.desc())
     )
@@ -209,7 +234,8 @@ def scheduled_run(
     session: Session, business_date: dt.date, *, started_through: dt.datetime | None = None
 ) -> EodRun | None:
     """The last scheduled attempt is authoritative, even if a previous one succeeded."""
-    stmt = select(EodRun).where(EodRun.decision_date == business_date, scheduled_run_filter())
+    cutoff = started_through + dt.timedelta(microseconds=1) if started_through is not None else None
+    stmt = select(EodRun).where(EodRun.decision_date == business_date, scheduled_run_filter(cutoff=cutoff))
     if started_through is not None:
         stmt = stmt.where(EodRun.started_at <= started_through)
     return session.scalar(stmt.order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc()).limit(1))

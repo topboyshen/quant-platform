@@ -387,7 +387,7 @@ def _pool_from_chain(db: Session, day: dt.date | None) -> dict[str, Any]:
     decisions = snapshot_decisions(db, snapshot)
     by_code = {row["code"]: row for row in decisions}
     latest = scheduled_run(db, day)
-    stale = latest is None or snapshot_run_ids(snapshot) != [latest.run_id] or body.get("status") != "complete"
+    stale = latest is None or snapshot_run_ids(db, snapshot) != [latest.run_id] or body.get("status") != "complete"
     members = {
         m.code: m
         for m in db.scalars(

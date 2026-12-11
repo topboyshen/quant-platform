@@ -109,20 +109,20 @@ def _legacy_eligibility(decision: TargetDecision, run_status: str | None) -> tup
 
 
 def _outcome_row(
-    outcome: DecisionOutcome, decision_uid: str, expected: dt.date | None, now: dt.datetime
+    outcome: DecisionOutcome, decision_uid: str, revision: int, attempt_id: str | None, now: dt.datetime
 ) -> dict[str, Any]:
     filled = outcome.fill_status == "filled"
     return {
         "outcome_uid": chain._uid(
-            "oc_", {"decision_uid": decision_uid, "horizon": outcome.horizon_sessions, "revision": 1}
+            "oc_", {"decision_uid": decision_uid, "horizon": outcome.horizon_sessions, "revision": revision}
         ),
         "decision_uid": decision_uid,
-        "source_attempt_id": None,
+        "source_attempt_id": attempt_id,
         "horizon_sessions": outcome.horizon_sessions,
-        "revision": 1,
+        "revision": revision,
         "execution_state": "filled" if filled else "unfilled",
         "result_state": "matured" if filled else "invalid",
-        "expected_maturity_date": expected or outcome.exit_date,
+        "expected_maturity_date": outcome.exit_date,
         "evaluation_as_of": outcome.exit_date,
         "entry_date": outcome.entry_date,
         "entry_fill": outcome.entry_price,
@@ -148,7 +148,7 @@ def import_history(
     stmt = (
         select(TargetDecision, EodRun)
         .join(EodRun, EodRun.run_id == TargetDecision.run_id)
-        .order_by(TargetDecision.decision_date, TargetDecision.code)
+        .order_by(TargetDecision.decision_date, TargetDecision.code, TargetDecision.id)
     )
     if since is not None:
         stmt = stmt.where(TargetDecision.decision_date >= since)
@@ -161,12 +161,36 @@ def import_history(
         status[decision.id] = run.status
         run_by_decision[decision.id] = run
 
-    existing_uids = set(session.scalars(select(ChainDecision.decision_uid)).all())
-    existing_outcomes = set(
+    # A v1 UID is shared by all attempts for a date/code. Keep the original
+    # source reference for pre-binding records, append distinct retry facts.
+    original_refs = dict(
         session.execute(
-            select(ChainOutcome.decision_uid, ChainOutcome.horizon_sessions).where(ChainOutcome.revision == 1)
-        ).all()
+            select(ChainDecision.decision_uid, ChainDecision.input_evidence_ref).where(
+                ChainDecision.origin == "migrated_v1"
+            )
+        )
+        .tuples()
+        .all()
     )
+    imported_refs: set[str] = set()
+    bound_horizons: set[tuple[str, int]] = set()
+    revisions: dict[tuple[str, int], int] = {}
+    for uid, horizon, revision, ref, binding in session.execute(
+        select(
+            ChainOutcome.decision_uid,
+            ChainOutcome.horizon_sessions,
+            ChainOutcome.revision,
+            ChainOutcome.source_ref,
+            ChainOutcome.source_attempt_id,
+        )
+        .join(ChainDecision, ChainDecision.decision_uid == ChainOutcome.decision_uid)
+        .where(ChainDecision.origin == "migrated_v1")
+    ):
+        revisions[uid, horizon] = max(revision, revisions.get((uid, horizon), 0))
+        if ref:
+            imported_refs.add(ref)
+        if binding:
+            bound_horizons.add((binding, horizon))
     outcomes_by_decision: dict[int, list[DecisionOutcome]] = {}
     for decision_id, outcome in session.execute(
         select(DecisionOutcome.decision_id, DecisionOutcome).where(
@@ -196,7 +220,7 @@ def import_history(
         batch_key = f"legacy:{trade_date.isoformat()}"
         if apply:
             batch_key = _legacy_batch(session, trade_date, codes, now)
-        date_counts = {
+        date_counts: dict[str, Any] = {
             "date": trade_date.isoformat(),
             "decisions": 0,
             "outcomes": 0,
@@ -205,7 +229,8 @@ def import_history(
         }
         for decision in decisions:
             uid = chain.decision_uid(trade_date, decision.code, batch_key, LEGACY_RULE, LEGACY_UNIVERSE)
-            if uid not in existing_uids:
+            source_ref = f"target_decision:{decision.id}"
+            if uid not in original_refs:
                 if apply:
                     session.execute(
                         pg_insert(ChainDecision)
@@ -219,7 +244,7 @@ def import_history(
                             universe_version=LEGACY_UNIVERSE,
                             origin="migrated_v1",
                             attribution_status="confirmed",
-                            input_evidence_ref=f"target_decision:{decision.id}",
+                            input_evidence_ref=source_ref,
                             input_evidence_sha256=chain.input_evidence_digest(
                                 run_id=decision.run_id,
                                 decision_date=decision.decision_date,
@@ -234,13 +259,18 @@ def import_history(
                         )
                         .on_conflict_do_nothing(index_elements=["decision_uid"])
                     )
-                    existing_uids.add(uid)
+                original_refs[uid] = source_ref
                 date_counts["new_decisions"] += 1
                 summary["new_decisions"] += 1
             verdict, reason = _legacy_eligibility(decision, status.get(decision.id))
             summary["eligibility"][reason] = summary["eligibility"].get(reason, 0) + 1
+            attempt_id = chain._uid("att_", {"run_id": decision.run_id, "decision_uid": uid})
+            retry = original_refs[uid] != source_ref
             if apply:
-                attempt_id = chain._uid("att_", {"run_id": decision.run_id, "decision_uid": uid})
+                if retry:
+                    session.scalar(
+                        select(ChainDecision.decision_uid).where(ChainDecision.decision_uid == uid).with_for_update()
+                    )
                 run = run_by_decision[decision.id]
                 inserted = session.execute(
                     pg_insert(ChainAttempt)
@@ -259,23 +289,25 @@ def import_history(
                 ).first()
                 if inserted:
                     summary["new_attempts"] += 1
-                _write_states(session, decision, uid, now)
-                _write_eligibility(session, decision, uid, batch_key, verdict, reason, now)
+                _write_states(session, decision, uid, now, attempt_id if retry else None)
+                _write_eligibility(session, decision, uid, batch_key, verdict, reason, now, retry=retry)
             outcomes = outcomes_by_decision.get(decision.id, [])
             date_counts["decisions"] += 1
             date_counts["outcomes"] += len(outcomes)
             summary["source_outcomes"] += len(outcomes)
             for outcome in outcomes:
-                expected = outcome.exit_date
                 key = (uid, outcome.horizon_sessions)
-                if key not in existing_outcomes:
+                ref = f"decision_outcome:{outcome.id}"
+                if ref not in imported_refs and (attempt_id, outcome.horizon_sessions) not in bound_horizons:
+                    revision = revisions.get(key, 0) + 1
                     if apply:
                         session.execute(
                             pg_insert(ChainOutcome)
-                            .values(**_outcome_row(outcome, uid, expected, now))
+                            .values(**_outcome_row(outcome, uid, revision, attempt_id if retry else None, now))
                             .on_conflict_do_nothing(index_elements=["decision_uid", "horizon_sessions", "revision"])
                         )
-                        existing_outcomes.add(key)
+                    revisions[key] = revision
+                    imported_refs.add(ref)
                     date_counts["new_outcomes"] += 1
                     summary["new_outcomes"] += 1
                 if apply:
@@ -290,14 +322,28 @@ def import_history(
     return summary
 
 
-def _write_states(session: Session, decision: TargetDecision, uid: str, now: dt.datetime) -> None:
+def _write_states(
+    session: Session, decision: TargetDecision, uid: str, now: dt.datetime, attempt_id: str | None
+) -> None:
     blocked = decision.risk_action == "blocked" or decision.decision_state == "blocked"
     pairs = (
         ("data", "complete" if decision.data_status == "ok" else "collection_failed"),
         ("signal", "triggered" if int(decision.raw_trigger_count or 0) > 0 else "not_triggered"),
         ("risk", "blocked" if blocked else "allowed"),
     )
-    for _seq, (aspect, state) in enumerate(pairs, start=1):
+    for aspect, state in pairs:
+        if attempt_id is not None:
+            chain._append_state(
+                session,
+                decision_uid=uid,
+                attempt_id=attempt_id,
+                aspect=aspect,
+                state=state,
+                observed_at=now,
+                reason_code=decision.reason_code if aspect == "risk" else None,
+                basis={"legacy": True, "risk_level": decision.risk_level},
+            )
+            continue
         session.execute(
             pg_insert(ChainState)
             .values(
@@ -310,6 +356,7 @@ def _write_states(session: Session, decision: TargetDecision, uid: str, now: dt.
                 basis={"legacy": True, "risk_level": decision.risk_level},
                 protocol_version=LEGACY_PROTOCOL,
                 observed_at=now,
+                created_at=now,
                 state_seq=1,
             )
             .on_conflict_do_nothing(index_elements=["decision_uid", "aspect", "state_seq"])
@@ -317,9 +364,27 @@ def _write_states(session: Session, decision: TargetDecision, uid: str, now: dt.
 
 
 def _write_eligibility(
-    session: Session, decision: TargetDecision, uid: str, batch_key: str, verdict: str, reason: str, now: dt.datetime
+    session: Session,
+    decision: TargetDecision,
+    uid: str,
+    batch_key: str,
+    verdict: str,
+    reason: str,
+    now: dt.datetime,
+    *,
+    retry: bool,
 ) -> None:
-    eligibility_id = chain._uid("el_", {"decision_uid": uid, "policy_version": chain.ELIGIBILITY_POLICY, "seq": 1})
+    seq = 1
+    if retry:
+        previous = session.execute(
+            select(ChainEligibility.evaluation_seq, ChainEligibility.reason_detail).where(
+                ChainEligibility.decision_uid == uid, ChainEligibility.policy_version == chain.ELIGIBILITY_POLICY
+            )
+        ).all()
+        if any(detail.get("source_decision_id") == decision.id for _, detail in previous):
+            return
+        seq = max((value for value, _ in previous), default=0) + 1
+    eligibility_id = chain._uid("el_", {"decision_uid": uid, "policy_version": chain.ELIGIBILITY_POLICY, "seq": seq})
     session.execute(
         pg_insert(ChainEligibility)
         .values(
@@ -338,7 +403,8 @@ def _write_eligibility(
             rule_version=LEGACY_RULE,
             universe_version=LEGACY_UNIVERSE,
             evaluated_at=now,
-            evaluation_seq=1,
+            created_at=now,
+            evaluation_seq=seq,
         )
         .on_conflict_do_nothing(index_elements=["decision_uid", "policy_version", "evaluation_seq"])
     )
@@ -383,8 +449,8 @@ def _reconcile(session: Session, by_date: dict[dt.date, list[TargetDecision]]) -
     for trade_date, decisions in sorted(by_date.items()):
         imported = (
             session.scalar(
-                select(func.count())
-                .select_from(ChainDecision)
+                select(func.count(ChainAttempt.source_decision_id.distinct()))
+                .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
                 .where(ChainDecision.trade_date == trade_date, ChainDecision.rule_version == LEGACY_RULE)
             )
             or 0
@@ -398,12 +464,20 @@ def _reconcile(session: Session, by_date: dict[dt.date, list[TargetDecision]]) -
             )
             or 0
         )
+        # Count source outcomes once, even after multiple corrections.
         imported_outcomes = (
             session.scalar(
-                select(func.count())
-                .select_from(ChainOutcome)
-                .join(ChainDecision, ChainDecision.decision_uid == ChainOutcome.decision_uid)
-                .where(ChainDecision.trade_date == trade_date, ChainDecision.rule_version == LEGACY_RULE)
+                select(func.count(DecisionOutcome.id.distinct()))
+                .join(ChainAttempt, ChainAttempt.source_decision_id == DecisionOutcome.decision_id)
+                .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
+                .join(ChainOutcome, ChainOutcome.decision_uid == ChainAttempt.decision_uid)
+                .where(
+                    ChainDecision.trade_date == trade_date,
+                    ChainDecision.rule_version == LEGACY_RULE,
+                    ChainOutcome.horizon_sessions == DecisionOutcome.horizon_sessions,
+                    (ChainOutcome.source_attempt_id == ChainAttempt.attempt_id)
+                    | (ChainOutcome.source_ref == func.concat("decision_outcome:", DecisionOutcome.id)),
+                )
             )
             or 0
         )

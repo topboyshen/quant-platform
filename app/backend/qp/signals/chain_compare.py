@@ -84,7 +84,7 @@ def compare_snapshot(session: Session, snapshot: ChainSnapshot, run: EodRun | No
             {"item": item, "chain": chain_value, "legacy": legacy_value, "match": chain_value == legacy_value}
         )
     diffs = [c["item"] for c in checks if not c["match"]]
-    if run is None or run.decision_date != business_date or snapshot_run_ids(snapshot) != [run.run_id]:
+    if run is None or run.decision_date != business_date or snapshot_run_ids(session, snapshot) != [run.run_id]:
         diffs.append("snapshot_identity")
     else:
         # A declared run ID is not proof that these targets were registered
