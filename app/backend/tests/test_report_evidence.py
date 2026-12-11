@@ -2,6 +2,7 @@
 
 import datetime as dt
 
+import pytest
 import test_acceptance_integration_p1 as ac
 import test_go_live_gate as gl
 from sqlalchemy import func, select
@@ -88,7 +89,8 @@ def test_overview_pass_must_belong_to_selected_timer_attempt(conn):
         assert mod["status"] != "ok" and mod["metrics"]["acceptance_verdict"] != "PASS"
 
 
-def test_twenty_calendar_days_do_not_prove_twenty_trading_sessions(db):
+@pytest.mark.parametrize("claimed", [False, True])
+def test_twenty_calendar_days_do_not_prove_twenty_trading_sessions(db, claimed):
     run = gl._batch(db, count=30)
     gl._acceptance(db, run=run)
     early = gl.ENTRY + 21 * gl.ONE
@@ -106,7 +108,7 @@ def test_twenty_calendar_days_do_not_prove_twenty_trading_sessions(db):
             decision_uid=pending.decision_uid,
             source_attempt_id=pending.source_attempt_id,
             horizon=20,
-            expected=None,
+            expected=early if claimed else None,
             as_of=early,
             now=gl._at(early),
             row={
@@ -120,3 +122,27 @@ def test_twenty_calendar_days_do_not_prove_twenty_trading_sessions(db):
     gate = gl._gate(db, early)
     assert gate["verdict"] == "FAIL"
     assert gate["sample"]["matured_t20_events"] == 0
+
+
+@pytest.mark.parametrize("change", ["unbound", "off_slot", "different_job", "unfinished"])
+def test_overview_does_not_promote_unproven_timer_results(conn, change):
+    key = ac._attempt(conn, 1)
+    ac._deliver(conn, key)
+    with Session(conn) as s:
+        timer = ac._job(s, "signals.acceptance", "timer", ac.SLOT)
+        result = acceptance.evaluate(s, ac.DAY, today=ac.DAY, evaluation_run_id=timer.id)
+        assert result["natural_pass"]
+        if change == "unbound":
+            result["checks"] = []
+        if change == "off_slot":
+            timer.started_at = timer.finished_at = ac.SLOT + dt.timedelta(hours=1)
+        if change == "different_job":
+            result["evaluation_run_id"] = timer.id + 1
+        if change == "unfinished":
+            timer.status = "running"
+            timer.finished_at = None
+        timer.result = {**result, "ok": True, "generated_at": timer.started_at.isoformat()}
+        _pass_window(s)
+        s.flush()
+        mod = _signals_module(s, ac.DAY, True)
+        assert mod["status"] != "ok" and not mod["metrics"]["natural_pass"]

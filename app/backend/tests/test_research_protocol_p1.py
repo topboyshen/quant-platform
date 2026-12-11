@@ -352,6 +352,30 @@ def test_c3_unfillable_entry_does_not_take_capacity(capacity_market, missing_exi
     assert compound(rows)["years"]["2023"]["compounded_return"] == pytest.approx(rows[1].net)
 
 
+def test_c3_invalid_open_does_not_displace_a_pending_trade(capacity_market):
+    weekly, days, events, bars, count, compound = capacity_market
+    qa = weekly.qa
+    bars["A"][days[1]] = qa.Bar(days[1], 1, 1.1, 1, 1.1, 0)
+    rows = weekly.compute_horizon(events, days[:3], bars, qa.DOUBLE_COST)
+    assert [item.event.code for item in weekly.capacity_slots(rows)] == ["B"]
+    assert count(rows)["n_pending_selected"] == 1
+    assert compound(rows)["years"]["2023"]["compounded_return"] is None
+
+
+@pytest.mark.parametrize("index", [1, 20])
+def test_c3_untradeable_benchmark_only_invalidates_excess(capacity_market, index):
+    weekly, days, events, bars, count, compound = capacity_market
+    qa = weekly.qa
+    bars[qa.BENCHMARK_CODE][days[index]] = qa.Bar(days[index], 1, 1.1, 1, 1.1, 0)
+    rows = weekly.compute_horizon(events, days, bars, qa.PRIMARY_COST)
+    assert rows[0].status == "matured"
+    assert rows[0].benchmark_net is None and rows[0].excess is None
+    assert count(rows)["n_unpriced_selected"] == 0
+    assert compound(rows)["years"]["2023"]["compounded_return"] == pytest.approx(
+        qa.simulate(1, 1.1, qa.PRIMARY_COST)["net"]
+    )
+
+
 @pytest.mark.parametrize("close,volume", [(1, 0), (float("inf"), 1000), (float("nan"), 1000)])
 def test_c3_unfillable_exit_keeps_entry_without_fabricating_returns(capacity_market, close, volume):
     weekly, days, events, bars, count, compound = capacity_market
@@ -382,6 +406,19 @@ def test_c3_already_entered_position_stays_in_capacity_at_sample_end(capacity_ma
             assert compound(rows)["compound_2020_2025"] is None
         elif length == 21:
             assert year["compounded_return"] == pytest.approx(rows[0].net)
+
+
+def test_c3_nonoverlap_opportunities_require_a_fillable_entry(research):
+    compare = research("run_phase4_comparison")
+    qa = compare.qa
+    start = dt.date(2023, 1, 2)
+    days = [start + dt.timedelta(days=i) for i in range(5)]
+    events = [qa.Event("A", "A", "A", day, day, (day,), "critical", False) for day in days]
+    bars = {"A": {day: qa.Bar(day, 1, 1, 1, 1, 1000 if i == 2 else 0) for i, day in enumerate(days)}}
+    rows = compare.weekly.compute_horizon(events, days, bars, qa.PRIMARY_COST)
+    assert compare.nonoverlap_counts(rows[:1], days)["n_selected"] == 0
+    assert compare.nonoverlap_counts(rows[-1:], days)["n_selected"] == 0
+    assert compare.nonoverlap_counts(rows, days)["per_year"]["2023"] == 1
 
 
 @pytest.mark.parametrize("script", ["net_income_compare", "run_phase4_comparison"])
