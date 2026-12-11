@@ -381,3 +381,33 @@ def test_window_excludes_future_shadow_samples_and_returns(db):
     assert counts(_at(DAY, 17)) == (0, 0)
     assert counts(_at(DAY, 19)) == (1, 0)
     assert counts(_at(DAY + ONE, 17)) == (1, 1)
+
+
+@pytest.mark.parametrize("has_timer", [False, True])
+def test_window_rejects_an_unbound_or_misattributed_manual_shadow(db, has_timer):
+    from qp.models.signals import ShadowSignal, TargetDecision
+
+    timer = _batch(db) if has_timer else None
+    manual = _batch(db, source="manual", attempt=2, state="blocked")
+    decision = db.scalar(select(TargetDecision).where(TargetDecision.run_id == manual.run_id))
+    db.add(
+        ShadowSignal(
+            decision_date=DAY,
+            code=decision.code,
+            source_decision_id=decision.id,
+            raw_trigger_count=1,
+            source_run_id=timer.run_id if timer else None,
+            recorded_at=_at(DAY, 17),
+        )
+    )
+    db.flush()
+    row = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 18))["rows"][0]
+    assert row["shadow_samples"] == 0
+
+
+def test_window_during_unfinished_attempt_reports_running_before_due_time(db):
+    _batch(db, finish=_at(DAY, 17))
+    now = _at(DAY, 16).replace(minute=5)
+    row = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=now)["rows"][0]
+    assert row["run_status"] == "running"
+    assert row["reason"] == "run_running"

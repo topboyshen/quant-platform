@@ -30,6 +30,9 @@ from qp.signals.chain_base import (
     PROTOCOL_VERSION,
     SAMPLE_THRESHOLD,
     canonical_json,
+    lock_scheduled_day,
+    natural_batch_key,
+    scheduled_run,
     sha256_hex,
 )
 
@@ -53,10 +56,78 @@ def _latest(rows: Iterable[Any], key, order) -> dict[Any, Any]:
     return best
 
 
-def _scheduled_decisions(session: Session, day: dt.date) -> list[dict[str, Any]]:
-    # The current EOD batch may be registered late (e.g. after a retry).
-    # Its T+20 result can never be due on the decision date itself.
-    return chain_read.decision_rows(session, horizon=max(HORIZONS), start=day, end=day, natural_only=True)
+def latest_snapshot(
+    session: Session, day: dt.date | None, *, generated_through: dt.datetime | None = None
+) -> ChainSnapshot | None:
+    stmt = select(ChainSnapshot)
+    if generated_through is not None:
+        stmt = stmt.where(ChainSnapshot.generated_at <= generated_through)
+    if day is not None:
+        stmt = stmt.where(ChainSnapshot.business_date == day)
+    return session.scalar(
+        stmt.order_by(
+            ChainSnapshot.business_date.desc(), ChainSnapshot.generated_at.desc(), ChainSnapshot.snapshot_id.desc()
+        ).limit(1)
+    )
+
+
+def snapshot_run_ids(snapshot: ChainSnapshot) -> list[int]:
+    """Never infer missing provenance from counts or another attempt on the day."""
+    body = snapshot.body or {}
+    keys = [natural_batch_key(snapshot.business_date)]
+    ids = body.get("eod_run_ids")
+    if (
+        body.get("batch_keys") != keys
+        or snapshot.batch_keys != keys
+        or body.get("universe_version") != snapshot.universe_version
+        or not isinstance(ids, list)
+        or not all(type(run_id) is int and run_id > 0 for run_id in ids)
+    ):
+        return []
+    return ids
+
+
+def _scheduled_decisions(
+    session: Session,
+    cutoff: dt.datetime,
+    *,
+    visible_before: dt.datetime | None = None,
+    run_ids: list[int] | None = None,
+    live_outcomes: bool = False,
+) -> list[dict[str, Any]]:
+    day = cutoff.astimezone(CST).date()
+    return chain_read.decision_rows(
+        session,
+        horizon=max(HORIZONS),
+        start=day,
+        end=day,
+        as_of=day,
+        cutoff_at=visible_before,
+        natural_only=True,
+        snapshot_cutoff=cutoff,
+        run_ids=run_ids,
+        live_outcomes=live_outcomes,
+    )
+
+
+def snapshot_decisions(
+    session: Session, snapshot: ChainSnapshot, *, live_outcomes: bool = False
+) -> list[dict[str, Any]]:
+    """Read only the evidence that belongs to this published snapshot."""
+    ids = snapshot_run_ids(snapshot)
+    if not ids or snapshot.eligibility_policy_version != ELIGIBILITY_POLICY:
+        return []
+    return [
+        row
+        for row in _scheduled_decisions(
+            session,
+            snapshot.cutoff_at,
+            visible_before=snapshot.generated_at + dt.timedelta(microseconds=1),
+            run_ids=ids,
+            live_outcomes=live_outcomes,
+        )
+        if row["batch_key"] in snapshot.batch_keys and row["universe_version"] == snapshot.universe_version
+    ]
 
 
 def _cumulative_progress(
@@ -65,7 +136,7 @@ def _cumulative_progress(
     """Count today's admitted batch and earlier eligible decisions visible at cutoff."""
     day = cutoff.astimezone(CST).date()
     if today is None:
-        today = _scheduled_decisions(session, day)
+        today = _scheduled_decisions(session, cutoff)
     rows = [
         row
         for row in chain_read.decision_rows(
@@ -122,12 +193,17 @@ def _cumulative_progress(
 
 
 def _snapshot_body(
-    session: Session, business_date: dt.date, batch: ChainBatch, cutoff: dt.datetime
+    session: Session,
+    business_date: dt.date,
+    batch: ChainBatch,
+    cutoff: dt.datetime,
+    *,
+    visible_before: dt.datetime | None = None,
 ) -> tuple[dict[str, Any], list[tuple[str, str, str | None, str | None]]]:
     """Assemble the deterministic snapshot body plus its expandable items."""
     decisions = [
         row
-        for row in _scheduled_decisions(session, business_date)
+        for row in _scheduled_decisions(session, cutoff, visible_before=visible_before)
         if row["batch_key"] == batch.batch_key and row["universe_version"] == batch.universe_version
     ]
     members = list(
@@ -210,7 +286,7 @@ def _snapshot_body(
         "status": "complete" if terminal else "incomplete",
         "funnel": funnel,
         "sample": sample,
-        "progress": _cumulative_progress(session, cutoff, today=decisions),
+        "progress": _cumulative_progress(session, min(cutoff, visible_before or cutoff), today=decisions),
         "loss": loss,
     }
     return body, items
@@ -225,17 +301,27 @@ def build_snapshot(
     expected_run_id: int | None = None,
 ) -> dict[str, Any]:
     """Generate (or reuse) the single snapshot for a business day."""
+    # Concurrent publishers can reuse the same digest. Scheduled writers
+    # must wait until the snapshot and all of its items commit together.
+    lock_scheduled_day(session, business_date, shared=True)
+    if expected_run_id is not None:
+        latest = scheduled_run(session, business_date)
+        if latest is None or latest.run_id != expected_run_id or latest.status != "success":
+            return {"ok": False, "reason": "upstream_eod_batch_mismatch"}
     now = now or dt.datetime.now(dt.UTC)
+    visible_before = min(chain_read.day_end(business_date), now + dt.timedelta(microseconds=1))
     batch = session.scalar(
         select(ChainBatch)
-        .where(ChainBatch.trade_date == business_date, ChainBatch.source == "timer")
+        .where(
+            ChainBatch.trade_date == business_date, ChainBatch.source == "timer", ChainBatch.created_at < visible_before
+        )
         .order_by(ChainBatch.scheduled_at.desc())
         .limit(1)
     )
     if batch is None:
         return {"ok": False, "reason": "no_batch"}
     cutoff = dt.datetime.combine(business_date, dt.time(15, 50), tzinfo=CST)
-    body, items = _snapshot_body(session, business_date, batch, cutoff)
+    body, items = _snapshot_body(session, business_date, batch, cutoff, visible_before=visible_before)
     if (expected_batch_key is not None and batch.batch_key != expected_batch_key) or (
         expected_run_id is not None and body["eod_run_ids"] != [expected_run_id]
     ):

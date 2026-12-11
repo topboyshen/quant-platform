@@ -51,6 +51,7 @@ VIEWS = {
 }
 DAY = dt.date(2026, 11, 10)
 CST = dt.timezone(dt.timedelta(hours=8))
+SNAPSHOT_AT = dt.datetime.combine(DAY, dt.time(15, 55), tzinfo=CST)
 
 
 def _names(engine, kind: str) -> set[str]:
@@ -846,16 +847,21 @@ def _token(engine) -> str:
     return token
 
 
+def _register_snapshot_run(session: Session, run_id: int, decisions: list[dict]) -> None:
+    run = session.get(EodRun, run_id)
+    chain.register_run(session, run=run, decisions=decisions, run_status="success", now=run.finished_at)
+
+
 def test_snapshot_build_buckets_and_replay(engine, chain_on):
     _cleanup(engine)
     _calendar(engine, DAY)
     run_id = _run(engine)
     try:
         with Session(engine) as session:
-            chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+            _register_snapshot_run(session, run_id, _decisions())
             session.commit()
         with Session(engine) as session:
-            first = chain.build_snapshot(session, business_date=DAY)
+            first = chain.build_snapshot(session, business_date=DAY, now=SNAPSHOT_AT)
             session.commit()
         assert first["ok"] and first["reused"] is False and first["status"] == "complete"
         body = first["body"]
@@ -878,7 +884,7 @@ def test_snapshot_build_buckets_and_replay(engine, chain_on):
             for bucket, value in body["sample"].items():
                 assert counts.get(("sample", bucket), 0) == value, bucket
         with Session(engine) as session:
-            second = chain.build_snapshot(session, business_date=DAY)
+            second = chain.build_snapshot(session, business_date=DAY, now=SNAPSHOT_AT)
             session.commit()
             assert second["reused"] is True and second["snapshot_id"] == first["snapshot_id"]
             assert (
@@ -899,10 +905,10 @@ def test_chain_api_snapshot_decisions_detail(engine, client, chain_on):
     run_id = _run(engine)
     try:
         with Session(engine) as session:
-            chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+            _register_snapshot_run(session, run_id, _decisions())
             session.commit()
         with Session(engine) as session:
-            snap = chain.build_snapshot(session, business_date=DAY)
+            snap = chain.build_snapshot(session, business_date=DAY, now=SNAPSHOT_AT)
             session.commit()
         headers = {"authorization": f"Bearer {_token(engine)}"}
         assert client.get("/api/signals/chain/snapshot").status_code == 401
@@ -1151,8 +1157,8 @@ def test_chain_compare_matches_legacy_counts(engine, chain_on):
             session.commit()
         with Session(engine) as session:
             assert chain_compare.compare(session, DAY)["reason"] == "no_snapshot"
-            chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
-            chain.build_snapshot(session, business_date=DAY)
+            _register_snapshot_run(session, run_id, _decisions())
+            chain.build_snapshot(session, business_date=DAY, now=SNAPSHOT_AT)
             session.commit()
         with Session(engine) as session:
             out = chain_compare.compare(session, DAY)
@@ -1194,7 +1200,7 @@ def test_snapshot_flags_unknown_attribution(engine, chain_on):
     run_id = _run(engine)
     decisions = _decisions() + [_row("588000", "allowed", trigger=1)]
     with Session(engine) as session:
-        chain.register_run(session, run=session.get(EodRun, run_id), decisions=decisions, run_status="success")
+        _register_snapshot_run(session, run_id, decisions)
         session.commit()
         batch = session.scalar(select(ChainBatch).where(ChainBatch.trade_date == DAY, ChainBatch.source == "timer"))
         uid = chain.decision_uid(DAY, "588000", batch.batch_key, chain.RULE_VERSION, batch.universe_version)
@@ -1203,7 +1209,7 @@ def test_snapshot_flags_unknown_attribution(engine, chain_on):
         session.execute(text("ALTER TABLE signals.chain_eligibility ENABLE TRIGGER USER"))
         session.commit()
     with Session(engine) as session:
-        out = chain.build_snapshot(session, business_date=DAY)
+        out = chain.build_snapshot(session, business_date=DAY, now=SNAPSHOT_AT)
         session.commit()
     body = out["body"]
     assert body["funnel"]["triggered"] == 3
@@ -1216,9 +1222,9 @@ def test_snapshot_ignores_other_policy_versions(engine, chain_on):
     _cleanup(engine)
     _calendar(engine, DAY)
     run_id = _run(engine)
-    now = dt.datetime.now(dt.UTC)
+    now = SNAPSHOT_AT - dt.timedelta(minutes=10)
     with Session(engine) as session:
-        chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+        _register_snapshot_run(session, run_id, _decisions())
         session.commit()
         batch = session.scalar(select(ChainBatch).where(ChainBatch.trade_date == DAY, ChainBatch.source == "timer"))
         uid = chain.decision_uid(DAY, "510300", batch.batch_key, chain.RULE_VERSION, batch.universe_version)
@@ -1250,7 +1256,7 @@ def test_snapshot_ignores_other_policy_versions(engine, chain_on):
         )
         session.commit()
     with Session(engine) as session:
-        out = chain.build_snapshot(session, business_date=DAY)
+        out = chain.build_snapshot(session, business_date=DAY, now=SNAPSHOT_AT)
         session.commit()
     body = out["body"]
     assert body["funnel"]["admitted"] == 1  # v1 still says eligible
@@ -1364,9 +1370,9 @@ def test_etf_pool_switch_reads_chain_snapshot(engine, client, chain_on, monkeypa
     _calendar(engine, DAY)
     run_id = _run(engine)
     with Session(engine) as session:
-        chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+        _register_snapshot_run(session, run_id, _decisions())
         session.commit()
-        assert chain.build_snapshot(session, business_date=DAY)["ok"]
+        assert chain.build_snapshot(session, business_date=DAY, now=SNAPSHOT_AT)["ok"]
         session.commit()
     token = _signals_token(engine)
     monkeypatch.setenv("QP_CHAIN_READS", "1")
@@ -1545,7 +1551,7 @@ def test_two_concurrent_snapshot_writers_reuse_the_same_artifact(engine, chain_o
     _calendar(engine, DAY)
     run_id = _run(engine)
     with Session(engine) as session:
-        chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+        _register_snapshot_run(session, run_id, _decisions())
         session.commit()
 
     before_insert = Barrier(2)
@@ -1556,7 +1562,7 @@ def test_two_concurrent_snapshot_writers_reuse_the_same_artifact(engine, chain_o
 
     def generate(_):
         with Session(engine) as session:
-            out = chain.build_snapshot(session, business_date=DAY)
+            out = chain.build_snapshot(session, business_date=DAY, now=SNAPSHOT_AT)
             session.commit()
             return out
 

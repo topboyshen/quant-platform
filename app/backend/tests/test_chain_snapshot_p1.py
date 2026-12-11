@@ -9,7 +9,7 @@ from qp.signals import chain, chain_window
 
 
 def _body(db, day=DAY):
-    return chain.build_snapshot(db, business_date=day)["body"]
+    return chain.build_snapshot(db, business_date=day, now=_at(day, 18))["body"]
 
 
 def test_progress_excludes_manual_batches_and_future_dates(db):
@@ -64,7 +64,7 @@ def test_window_counts_only_scheduled_attempt_after_manual_rerun(db):
     _batch(db)
     _body(db)
     _batch(db, source="manual", attempt=2, state="no_trigger")
-    row = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 17))["rows"][0]
+    row = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 19))["rows"][0]
     assert row["run_attempt"] == 1
     assert row["decisions"] == row["allowed"] == 1
     assert row["status"] == "PASS"
