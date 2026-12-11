@@ -191,7 +191,9 @@ def summarize(name: str, events: list[qa.Event], calendar, bars) -> dict:
             "mean_excess_ci_low": excess_mean["ci_low"],
             "mean_excess_ci_high": excess_mean["ci_high"],
             "median_excess": excess_median["value"],
-            "excess_win_rate": sum(1 for value in excess_values if value > 0) / len(excess_values) if excess_values else None,
+            "excess_win_rate": sum(1 for value in excess_values if value > 0) / len(excess_values)
+            if excess_values
+            else None,
             "mdd_mean": statistics.mean(mdd_values) if mdd_values else None,
             "mdd_median": statistics.median(mdd_values) if mdd_values else None,
         },
@@ -241,8 +243,10 @@ def money(value) -> str:
 def print_summary(candidates: dict, holm: dict) -> None:
     print(f"C3: {weekly.C3_DEFINITION}")
     print("\nT+20 week-cluster net return after costs (snapshot adj)")
-    print(f"{'cand':4} {'events':>6} {'mat':>5} {'clusters':>8} {'mean':>11} {'median':>11} "
-          f"{'mean2x':>11} {'med2x':>11} {'p':>7} {'holm':>5} {'worth':>5}")
+    print(
+        f"{'cand':4} {'events':>6} {'mat':>5} {'clusters':>8} {'mean':>11} {'median':>11} "
+        f"{'mean2x':>11} {'med2x':>11} {'p':>7} {'holm':>5} {'worth':>5}"
+    )
     for name in FAMILY:
         row = candidates[name]
         print(
@@ -264,12 +268,12 @@ def print_summary(candidates: dict, holm: dict) -> None:
             f"{row['capacity']['full_year_median']:>12}"
         )
     print("\nCapacity-selected trades, compounded within each year (one 300k position at a time)")
-    print(f"{'cand':4} {'2020':>10} {'2021':>10} {'2022':>10} {'2023':>10} {'2024':>10} {'2025':>10} {'2020-25':>10} {'ann.':>9}")
+    print(
+        f"{'cand':4} {'2020':>10} {'2021':>10} {'2022':>10} {'2023':>10} {'2024':>10} {'2025':>10} {'2020-25':>10} {'ann.':>9}"
+    )
     for name in FAMILY:
         row = candidates[name]["compounding"]
-        cells = " ".join(
-            f"{pct(row['years'][str(year)]['compounded_return']):>10}" for year in FULL_YEARS
-        )
+        cells = " ".join(f"{pct(row['years'][str(year)]['compounded_return']):>10}" for year in FULL_YEARS)
         print(f"{name:4} {cells} {pct(row['compound_2020_2025']):>10} {pct(row['annualized_2020_2025']):>9}")
 
 

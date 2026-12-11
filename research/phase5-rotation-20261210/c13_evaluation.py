@@ -59,7 +59,7 @@ SLIPPAGE = 0.0005
 LOT = 100
 MIN_AMOUNT = 5_000_000.0
 START = qa.START  # 2020-01-02
-END = qa.END      # 2026-11-13
+END = qa.END  # 2026-11-13
 QP_CALENDAR_START = dt.date(2020, 1, 1)
 NOTIONAL = 300_000.0
 ANNUAL_TARGET = 360_000.0
@@ -141,10 +141,7 @@ class SignalPool(NamedTuple):
     broad: tuple[str, ...]
 
     def top(self, count: int) -> list[dict]:
-        return [
-            {"code": code, "score": score, "weight": 1.0 / count}
-            for score, code in self.ranked[:count]
-        ]
+        return [{"code": code, "score": score, "weight": 1.0 / count} for score, code in self.ranked[:count]]
 
     def codes(self, *, broad=False) -> tuple[str, ...]:
         return self.broad if broad else tuple(sorted(code for _, code in self.ranked))
@@ -200,7 +197,9 @@ def bar_on(bars, indices, code, day):
     return bars[code][j] if j is not None else None
 
 
-def trade(cash: float, shares: dict[str, int], target: dict[str, float], bars, indices, day) -> tuple[float, list[dict], float, list[str]]:
+def trade(
+    cash: float, shares: dict[str, int], target: dict[str, float], bars, indices, day
+) -> tuple[float, list[dict], float, list[str]]:
     """Replicate qp-rotation.v1 trade mechanics on adjusted prices."""
     needed = set(shares) | set(target)
     missing = []
@@ -422,9 +421,9 @@ def run_portfolio(bars, indices, calendar, *, rebalance_mode: str = "top", cash:
         "avg_positions": statistics.mean(positions[1:]) if positions[1:] else None,
         "min_positions": min(positions[1:]) if positions[1:] else None,
         "max_positions": max(positions[1:]) if positions[1:] else None,
-        "avg_turnover": statistics.mean(
-            [row["turnover"] for row in turnover if row["turnover"] is not None]
-        ) if any(row["turnover"] is not None for row in turnover) else None,
+        "avg_turnover": statistics.mean([row["turnover"] for row in turnover if row["turnover"] is not None])
+        if any(row["turnover"] is not None for row in turnover)
+        else None,
     }
 
 
@@ -520,7 +519,13 @@ def cmd_analyze(args) -> int:
             "top_k": TOP_K,
             "rebalance_sessions": REBALANCE,
             "min_amount": MIN_AMOUNT,
-            "costs": {"commission": COMMISSION, "min_commission": MIN_COMMISSION, "slippage": SLIPPAGE, "stamp_duty": 0.0, "lot": LOT},
+            "costs": {
+                "commission": COMMISSION,
+                "min_commission": MIN_COMMISSION,
+                "slippage": SLIPPAGE,
+                "stamp_duty": 0.0,
+                "lot": LOT,
+            },
             "initial": INITIAL,
             "price_basis": "snapshot adjusted open/close (total-return approximation)",
             "known_limitations": [
@@ -568,7 +573,7 @@ def print_summary(output: dict) -> None:
         print(
             f"{name:16} {pct(m['total_return']):>10} {pct(m['cagr']):>8} {pct(m['vol']):>8} "
             f"{num(m['sharpe']):>7} {pct(m['max_drawdown']):>8} "
-            f"{(row['avg_exposure'] or 0)*100:>5.1f}% {row['avg_positions']:>5.1f}"
+            f"{(row['avg_exposure'] or 0) * 100:>5.1f}% {row['avg_positions']:>5.1f}"
         )
     print("\nYearly returns")
     print(f"{'year':6} {'c13':>9} {'ew_same':>9} {'ew_broad':>9} {'510300':>9}")
@@ -581,8 +586,13 @@ def print_summary(output: dict) -> None:
     for name in strategies:
         row = output[name]["rolling_3y"]
         print(f"{name:16} n={row['n']:3d} min={pct(row['min'])} median={pct(row['median'])} max={pct(row['max'])}")
-    print("\nMoney on 300k: CAGR amount =", f"{output['money_300k']['single_year_cagr_amount']:+,.0f}" if output['money_300k']['single_year_cagr_amount'] is not None else "n/a",
-          f"vs annual target {ANNUAL_TARGET:,.0f}")
+    print(
+        "\nMoney on 300k: CAGR amount =",
+        f"{output['money_300k']['single_year_cagr_amount']:+,.0f}"
+        if output["money_300k"]["single_year_cagr_amount"] is not None
+        else "n/a",
+        f"vs annual target {ANNUAL_TARGET:,.0f}",
+    )
     print(f"rebalances: {len(output['c13']['rebalances'])}; missing-bar events: {len(output['c13']['missing_events'])}")
 
 

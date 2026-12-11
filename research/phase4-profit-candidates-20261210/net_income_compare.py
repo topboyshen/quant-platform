@@ -294,8 +294,11 @@ def holm(entries: dict[str, float | None], alpha: float = 0.05) -> dict:
     for rank, (name, p_value) in enumerate(ordered, start=1):
         if p_value is None:
             out[name] = {
-                "p_two_sided": None, "rank": None, "holm_threshold": None,
-                "holm_adjusted_p": None, "reject": False,
+                "p_two_sided": None,
+                "rank": None,
+                "holm_threshold": None,
+                "holm_adjusted_p": None,
+                "reject": False,
             }
             continue
         threshold = alpha / (total - rank + 1)
@@ -458,8 +461,10 @@ def cmd_analyze(args) -> int:
             "bootstrap_seed": qa.SEED,
             "notional_per_trade": NOTIONAL,
             "annual_target": ANNUAL_TARGET,
-            "costs": [{"name": qa.PRIMARY_COST.name, **qa.dataclasses.asdict(qa.PRIMARY_COST)},
-                      {"name": qa.DOUBLE_COST.name, **qa.dataclasses.asdict(qa.DOUBLE_COST)}],
+            "costs": [
+                {"name": qa.PRIMARY_COST.name, **qa.dataclasses.asdict(qa.PRIMARY_COST)},
+                {"name": qa.DOUBLE_COST.name, **qa.dataclasses.asdict(qa.DOUBLE_COST)},
+            ],
             "multiple_testing_family": ["C1", "C2", "C3"],
             "multiple_testing_note": "C4 excluded this round by user instruction; family is C1-C3 only",
         },
@@ -490,26 +495,34 @@ def coverage(value) -> str:
 def print_console(summaries: dict, holm_result: dict) -> None:
     print(f"C3: {C3_DEFINITION}")
     print("\nT+20 net return after costs (week clusters, adj snapshot)")
-    print(f"{'cand':4} {'events':>6} {'mat':>5} {'clusters':>8} {'mean':>10} {'median':>10} "
-          f"{'mean2x':>10} {'med2x':>10} {'p':>7} {'holm':>5}")
+    print(
+        f"{'cand':4} {'events':>6} {'mat':>5} {'clusters':>8} {'mean':>10} {'median':>10} "
+        f"{'mean2x':>10} {'med2x':>10} {'p':>7} {'holm':>5}"
+    )
     for name, summary in summaries.items():
-        print(f"{name:4} {summary['n_events']:>6} {summary['n_matured']:>5} {summary['n_clusters']:>8} "
-              f"{pct(summary['primary']['mean_net']):>10} {pct(summary['primary']['median_net']):>10} "
-              f"{pct(summary['double_cost']['mean_net']):>10} {pct(summary['double_cost']['median_net']):>10} "
-              f"{pvalue(summary['primary']['p_two_sided_mean']):>7} {str(holm_result[name]['reject']):>5}")
+        print(
+            f"{name:4} {summary['n_events']:>6} {summary['n_matured']:>5} {summary['n_clusters']:>8} "
+            f"{pct(summary['primary']['mean_net']):>10} {pct(summary['primary']['median_net']):>10} "
+            f"{pct(summary['double_cost']['mean_net']):>10} {pct(summary['double_cost']['median_net']):>10} "
+            f"{pvalue(summary['primary']['p_two_sided_mean']):>7} {str(holm_result[name]['reject']):>5}"
+        )
     print("\nMoney scale: 300,000 per full position, one position at a time")
     print(f"{'cand':4} {'yr_med':>6} {'per-year counts':>24} {'single':>10} {'annual':>12} {'vs 360k':>8}")
     for name, summary in summaries.items():
-        counts = ",".join(str(summary['capacity']['per_year'][str(year)]) for year in (*FULL_YEARS, PARTIAL_YEAR))
-        print(f"{name:4} {summary['capacity']['full_year_median']:>6} {counts:>24} "
-              f"{money(summary['money']['single_amount_from_median']):>10} "
-              f"{money(summary['money']['annual_amount']):>12} "
-              f"{coverage(summary['money']['coverage_ratio']):>8}")
+        counts = ",".join(str(summary["capacity"]["per_year"][str(year)]) for year in (*FULL_YEARS, PARTIAL_YEAR))
+        print(
+            f"{name:4} {summary['capacity']['full_year_median']:>6} {counts:>24} "
+            f"{money(summary['money']['single_amount_from_median']):>10} "
+            f"{money(summary['money']['annual_amount']):>12} "
+            f"{coverage(summary['money']['coverage_ratio']):>8}"
+        )
     print("\nCriteria")
     for name, summary in summaries.items():
-        print(f"{name}: positive={summary['positive_ok']} double={summary['double_positive_ok']} "
-              f"sample={summary['sample_ok']} loo={summary['leave_one_year_out_all_positive']} "
-              f"holm={summary['holm']['reject']} worth_v2={summary['worth_v2_hypothesis']}")
+        print(
+            f"{name}: positive={summary['positive_ok']} double={summary['double_positive_ok']} "
+            f"sample={summary['sample_ok']} loo={summary['leave_one_year_out_all_positive']} "
+            f"holm={summary['holm']['reject']} worth_v2={summary['worth_v2_hypothesis']}"
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:
