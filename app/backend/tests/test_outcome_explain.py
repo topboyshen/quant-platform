@@ -364,11 +364,30 @@ def _seed(engine) -> dict[str, int]:
         session.add(decision)
         session.flush()
         session.add(DecisionOutcome(decision_id=decision.id, details=conflict["details"], **_outcome_fields(conflict)))
+        # A later attempt was blocked. Leave source_run_id absent to exercise
+        # historical shadow rows whose decision FK is their only run evidence.
+        retry = EodRun(decision_date=DAY, attempt_no=2, status="success", decision_outcome="blocked")
+        session.add(retry)
+        session.flush()
+        blocked = TargetDecision(
+            run_id=retry.run_id,
+            decision_date=DAY,
+            code=CODE,
+            name="沪深300ETF",
+            data_status="ok",
+            decision_state="blocked",
+            risk_action="blocked",
+            reason_code="macro_risk_blocked",
+            reference_close=1.08,
+            raw_trigger_count=1,
+        )
+        session.add(blocked)
+        session.flush()
         shadow = ShadowSignal(
             decision_date=DAY,
             code=CODE,
             name="沪深300ETF",
-            source_decision_id=decision.id,
+            source_decision_id=blocked.id,
             risk_level="critical",
             reason_code="macro_risk_blocked",
             raw_trigger_count=1,

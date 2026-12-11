@@ -361,6 +361,7 @@ def test_window_excludes_future_shadow_samples_and_returns(db):
 
     run = _batch(db, state="blocked")
     decision = db.scalar(select(TargetDecision).where(TargetDecision.run_id == run.run_id))
+    decision.raw_trigger_count = 1
     sample = ShadowSignal(
         decision_date=DAY,
         code=decision.code,

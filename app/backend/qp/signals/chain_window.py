@@ -19,15 +19,16 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from qp.models.chain import ChainBatch
+from qp.models.chain import ChainAttempt, ChainBatch, ChainDecision
 from qp.models.market import TradingDay
-from qp.models.signals import ShadowOutcome, ShadowSignal, TargetDecision
+from qp.models.signals import EodRun, ShadowOutcome, ShadowSignal, TargetDecision
 from qp.signals import chain_compare
-from qp.signals.chain_base import scheduled_run
+from qp.signals.chain_base import scheduled_run, scheduled_run_filter
 from qp.signals.chain_snapshot import latest_snapshot
+from qp.signals.shadow import active_sample_ids
 
 WINDOW_SESSIONS = 5
 CST = dt.timezone(dt.timedelta(hours=8))
@@ -134,7 +135,6 @@ def _day_row(session: Session, day: dt.date, *, now: dt.datetime, as_of: dt.date
     shadow_samples, shadow_outcomes = session.execute(
         select(func.count(ShadowSignal.id.distinct()), func.count(ShadowOutcome.id))
         .select_from(ShadowSignal)
-        .join(TargetDecision, TargetDecision.id == ShadowSignal.source_decision_id)
         .outerjoin(
             ShadowOutcome,
             (ShadowOutcome.shadow_id == ShadowSignal.id) & (ShadowOutcome.created_at <= visible),
@@ -142,10 +142,7 @@ def _day_row(session: Session, day: dt.date, *, now: dt.datetime, as_of: dt.date
         .where(
             ShadowSignal.decision_date == day,
             ShadowSignal.recorded_at <= visible,
-            ShadowSignal.source_run_id == visible_run,
-            TargetDecision.run_id == ShadowSignal.source_run_id,
-            TargetDecision.decision_date == day,
-            TargetDecision.code == ShadowSignal.code,
+            ShadowSignal.id.in_(active_sample_ids(run_ids=[visible_run] if visible_run is not None else [])),
         )
     ).one()
 
@@ -257,11 +254,29 @@ def report(
     if start is not None:
         first_native = start
     else:
+        visible = min(local_now, dt.datetime.combine(as_of, dt.time.max, tzinfo=CST))
+        # Pre-marker manual jobs could have written a timer batch. Exclude
+        # those only when positively identified, keeping unbound batches
+        # visible so missing evidence still fails the window.
+        attempts = (
+            select(ChainAttempt.run_id)
+            .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
+            .join(EodRun, EodRun.run_id == ChainAttempt.run_id)
+            .where(
+                ChainDecision.batch_key == ChainBatch.batch_key,
+                ChainDecision.created_at <= visible,
+                ChainAttempt.created_at <= visible,
+                EodRun.started_at <= visible,
+            )
+            .correlate(ChainBatch)
+        )
+        timer = attempts.where(scheduled_run_filter(cutoff=visible + dt.timedelta(microseconds=1)))
         first_native = session.scalar(
             select(func.min(ChainBatch.trade_date)).where(
                 ChainBatch.source == "timer",
                 ChainBatch.trade_date <= as_of,
-                ChainBatch.created_at <= min(local_now, dt.datetime.combine(as_of, dt.time.max, tzinfo=CST)),
+                ChainBatch.created_at <= visible,
+                or_(~attempts.exists(), timer.exists()),
             )
         )
     if first_native is None:

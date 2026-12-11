@@ -458,9 +458,12 @@ def _fetch_decision_rows(
 def _fetch_shadow_rows(
     session: Session, *, decision_date: dt.date | None, code: str | None, limit: int
 ) -> list[dict[str, Any]]:
+    from qp.signals.shadow import active_sample_ids
+
     stmt = (
         select(ShadowOutcome, ShadowSignal)
         .join(ShadowSignal, ShadowOutcome.shadow_id == ShadowSignal.id)
+        .where(ShadowSignal.id.in_(active_sample_ids()))
         .order_by(ShadowOutcome.id.desc())
         .limit(limit)
     )
@@ -667,7 +670,7 @@ def report(
             }
         )
         warnings.extend(_warnings(source, rows, diagnostics))
-    totals = Counter()
+    totals: Counter[str] = Counter()
     reason_totals: Counter[str] = Counter()
     for block in blocks:
         totals["rows"] += block["counts"]["total"]

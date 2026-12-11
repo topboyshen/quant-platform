@@ -50,6 +50,7 @@ def _attempt(conn, number, *, source="timer", failed=False, triggers=False, labe
     key = seed_day(
         conn,
         attempt_no=number,
+        publish_signals=source == "timer",
         status="failed" if failed else "success",
         states=states,
         failed_count=len(TARGETS) if failed else 0,

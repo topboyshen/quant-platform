@@ -87,8 +87,15 @@ repair job checks the selected timer run again after fetching its input.
 EOD registration and snapshot publication use transaction advisory locks keyed
 by business date. With the gate enabled, publication requires PostgreSQL
 `READ COMMITTED`. After computing the snapshot and comparison, the publisher
-reads the gate again on the same connection. A change in the job, EOD run or
-batch rolls back both writes. A comparison for another run cannot satisfy
+takes a PostgreSQL SHARE lock on `ops.job_run` immediately before the last
+gate read and holds it through commit. This closes the gap where a new job
+could register or finish after that read. Other job writers can wait briefly
+during this interval. Lock acquisition times out after two seconds and blocks
+publication with `upstream_job_lock_timeout`. A change in the job, EOD run or
+batch rolls back both writes. The scheduled `signals.rule_shadow` job uses
+the same transaction and final gate after retrieving quotes, without requiring
+a chain batch. Failure rolls back both new samples and any bindings added to
+offline samples. A comparison for another run cannot satisfy
 acceptance even when all aggregate counts match. See the
 [PR 166 regression record](P1-PR166-2026-12-11.md) for verification steps.
 

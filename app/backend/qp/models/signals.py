@@ -167,7 +167,6 @@ class ShadowSignal(Base):
 
     __tablename__ = "shadow_signal"
     __table_args__ = (
-        UniqueConstraint("decision_date", "code", name="uq_shadow_signal_decision_date_code"),
         UniqueConstraint("source_decision_id", name="uq_shadow_signal_source_decision_id"),
         Index("ix_shadow_signal_decision_date", "decision_date"),
         S,

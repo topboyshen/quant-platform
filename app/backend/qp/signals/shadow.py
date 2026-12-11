@@ -14,7 +14,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -52,10 +52,41 @@ _COLUMNS = [
 ]
 
 
+def _blocked_trigger() -> ColumnElement[bool]:
+    return and_(
+        EodRun.status.in_(("success", "partial")),
+        EodRun.decision_date == TargetDecision.decision_date,
+        TargetDecision.decision_state == "blocked",
+        TargetDecision.raw_trigger_count > 0,
+        TargetDecision.data_status == "ok",
+    )
+
+
+def active_sample_ids(*, run_ids: list[int] | None = None) -> Select[tuple[int]]:
+    """Restrict shared readers to the source decision of the effective scheduled attempt.
+
+    Window reports pass the attempt visible at their historical cutoff. A
+    legacy sample without a run marker can still prove its origin via its FK.
+    """
+    return (
+        select(ShadowSignal.id)
+        .join(TargetDecision, TargetDecision.id == ShadowSignal.source_decision_id)
+        .join(EodRun, EodRun.run_id == TargetDecision.run_id)
+        .where(
+            EodRun.run_id.in_(scheduled_run_ids(dt.date.max) if run_ids is None else run_ids),
+            _blocked_trigger(),
+            ShadowSignal.decision_date == TargetDecision.decision_date,
+            ShadowSignal.code == TargetDecision.code,
+            or_(ShadowSignal.source_run_id.is_(None), ShadowSignal.source_run_id == TargetDecision.run_id),
+        )
+        .correlate(None)
+    )
+
+
 def record(session: Session, *, since: dt.date | None = None, decision_date: dt.date | None = None) -> dict[str, Any]:
     """Copy blocked-but-triggered decisions of the last scheduled attempt per date.
 
-    Idempotent: ``(decision_date, code)`` is unique and conflicts are skipped.
+    Each source decision has its own idempotent sample and outcome history.
     """
     # Select before checking status. A later failed or skipped timer must
     # not restore a superseded sample, even when it produced no decisions.
@@ -75,29 +106,21 @@ def record(session: Session, *, since: dt.date | None = None, decision_date: dt.
             TargetDecision.reference_close,
         )
         .join(EodRun, EodRun.run_id == TargetDecision.run_id)
-        .where(
-            EodRun.run_id.in_(latest),
-            EodRun.status.in_(("success", "partial")),
-            EodRun.decision_date == TargetDecision.decision_date,
-            TargetDecision.decision_state == "blocked",
-            TargetDecision.raw_trigger_count > 0,
-            TargetDecision.data_status == "ok",
-        )
+        .where(EodRun.run_id.in_(latest), _blocked_trigger())
     )
     if since is not None:
         selectable = selectable.where(TargetDecision.decision_date >= since)
     if decision_date is not None:
         selectable = selectable.where(TargetDecision.decision_date == decision_date)
-    before = int(session.scalar(select(func.count()).select_from(ShadowSignal)) or 0)
     stmt = (
         pg_insert(ShadowSignal)
         .from_select(_COLUMNS, selectable)
-        .on_conflict_do_nothing(index_elements=["decision_date", "code"])
+        .on_conflict_do_nothing(index_elements=["source_decision_id"])
+        .returning(ShadowSignal.id)
     )
-    session.execute(stmt)
-    total = int(session.scalar(select(func.count()).select_from(ShadowSignal)) or 0)
-    # INSERT ... SELECT reports rowcount -1 with psycopg; count before/after instead.
-    return {"ok": True, "inserted": total - before, "total": total}
+    inserted = len(session.execute(stmt).all())
+    total = session.scalar(select(func.count()).select_from(active_sample_ids().subquery()))
+    return {"ok": True, "inserted": inserted, "total": total}
 
 
 def _pending(session: Session, *, as_of: dt.date, limit: int) -> list[ShadowSignal]:
@@ -110,7 +133,7 @@ def _pending(session: Session, *, as_of: dt.date, limit: int) -> list[ShadowSign
         session.execute(
             select(ShadowSignal)
             .outerjoin(counts, counts.c.shadow_id == ShadowSignal.id)
-            .where(func.coalesce(counts.c.n, 0) < len(HORIZONS))
+            .where(ShadowSignal.id.in_(active_sample_ids()), func.coalesce(counts.c.n, 0) < len(HORIZONS))
             .order_by(ShadowSignal.decision_date, ShadowSignal.code)
             .limit(5000)
         ).scalars()
@@ -155,7 +178,7 @@ def _incomplete_sample_dates(session: Session) -> list[dt.date]:
         session.scalars(
             select(ShadowSignal.decision_date)
             .outerjoin(counts, counts.c.shadow_id == ShadowSignal.id)
-            .where(func.coalesce(counts.c.n, 0) < len(HORIZONS))
+            .where(ShadowSignal.id.in_(active_sample_ids()), func.coalesce(counts.c.n, 0) < len(HORIZONS))
         ).all()
     )
 
@@ -262,7 +285,7 @@ def collect(
         return summary
     summary["benchmark_ok"] = True
     frames: dict[str, tuple[list[Any], dict[dt.date, str]]] = {}
-    completed = {}
+    completed: dict[int, set[int]] = {}
     for shadow_id, horizon in session.execute(
         select(ShadowOutcome.shadow_id, ShadowOutcome.horizon_sessions).where(
             ShadowOutcome.shadow_id.in_([row.id for row in pending])
@@ -320,16 +343,17 @@ def collect(
 
 
 def summary(session: Session) -> dict[str, Any]:
-    samples = session.scalar(select(func.count()).select_from(ShadowSignal)) or 0
-    outcomes = session.scalar(select(func.count()).select_from(ShadowOutcome)) or 0
-    last = session.scalar(select(func.max(ShadowSignal.decision_date)))
-    last_outcome = (
-        session.scalar(
-            select(func.max(ShadowSignal.decision_date)).join(ShadowOutcome, ShadowOutcome.shadow_id == ShadowSignal.id)
+    samples, outcomes, last, last_outcome = session.execute(
+        select(
+            func.count(ShadowSignal.id.distinct()),
+            func.count(ShadowOutcome.id),
+            func.max(ShadowSignal.decision_date),
+            func.max(ShadowSignal.decision_date).filter(ShadowOutcome.id.is_not(None)),
         )
-        if outcomes
-        else None
-    )
+        .select_from(ShadowSignal)
+        .outerjoin(ShadowOutcome, ShadowOutcome.shadow_id == ShadowSignal.id)
+        .where(ShadowSignal.id.in_(active_sample_ids()))
+    ).one()
     return {
         "samples": int(samples),
         "outcomes": int(outcomes),

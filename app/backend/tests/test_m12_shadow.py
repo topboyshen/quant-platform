@@ -190,7 +190,18 @@ def test_collect_price_basis_conflict_does_not_abort_the_session(engine):
             shadow.record(session, decision_date=DAY)
             signal = session.scalar(select(ShadowSignal).where(ShadowSignal.code == CODE))
             signal.reference_close = 9.0
-            source = session.scalar(select(TargetDecision).where(TargetDecision.code == "159869"))
+            source = TargetDecision(
+                run_id=signal.source_run_id,
+                decision_date=DAY,
+                code="600000",
+                data_status="ok",
+                decision_state="blocked",
+                risk_action="blocked",
+                reason_code="macro_risk_blocked",
+                raw_trigger_count=1,
+            )
+            session.add(source)
+            session.flush()
             session.add(
                 ShadowSignal(
                     decision_date=DAY,
@@ -198,6 +209,7 @@ def test_collect_price_basis_conflict_does_not_abort_the_session(engine):
                     name="正常样本",
                     sector="宽基",
                     source_decision_id=source.id,
+                    source_run_id=source.run_id,
                     risk_level="critical",
                     reason_code="macro_risk_blocked",
                     raw_trigger_count=1,

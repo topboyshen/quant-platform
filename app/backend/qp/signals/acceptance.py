@@ -29,6 +29,7 @@ from qp.models.signals import (
 )
 from qp.signals import shadow as shadow_channel
 from qp.signals.chain_base import scheduled_run, scheduled_run_filter, scheduled_run_ids
+from qp.signals.eod import signal_key
 from qp.signals.universe import TARGETS
 
 CST = ZoneInfo("Asia/Shanghai")
@@ -350,6 +351,16 @@ def accepted_timer_run(run: EodRun | None, acceptance: JobRun | None) -> bool:
     )
 
 
+def _trigger_keys(rows: list[TargetDecision]) -> set[tuple[str, str, str, str]]:
+    return {
+        key
+        for row in rows
+        if row.data_status == "ok" and row.raw_trigger_count > 0
+        for signal in row.raw_signals or []
+        if isinstance(signal, dict) and (key := signal_key({**signal, "code": row.code})) is not None
+    }
+
+
 def evaluate(
     session: Session, day: dt.date, *, today: dt.date | None = None, evaluation_run_id: int | None = None
 ) -> dict[str, Any]:
@@ -452,20 +463,28 @@ def evaluate(
     # A6 — stored trend signals are consistent with the decisions that triggered
     signals = list(session.scalars(select(TrendSignal).where(TrendSignal.decision_date == day)))
     triggered_codes = {row.code for row in triggered if row.data_status == "ok"}
-    # TrendSignal has no run_id and is deduplicated across runs. Do not
-    # count signals attributable only to a different attempt as this one's.
-    other_triggers = set(
+    # Only scheduled attempts write shared signals. Match the storage key,
+    # including bar date, so a different signal for the same ETF cannot hide an orphan.
+    current_keys = _trigger_keys(triggered)
+    previous = list(
         session.scalars(
-            select(TargetDecision.code).where(
+            select(TargetDecision)
+            .join(EodRun, EodRun.run_id == TargetDecision.run_id)
+            .where(
                 TargetDecision.decision_date == day,
+                EodRun.decision_date == day,
                 TargetDecision.run_id != (run.run_id if run else None),
+                scheduled_run_filter(),
+                EodRun.status.in_(("success", "partial")),
                 TargetDecision.data_status == "ok",
                 TargetDecision.raw_trigger_count > 0,
             )
         )
     )
-    orphans = sorted({s.code for s in signals} - triggered_codes - other_triggers)
-    signals = [signal for signal in signals if signal.code in triggered_codes]
+    previous_keys = _trigger_keys(previous)
+    stored = {(s.code, s.signal_type, s.period, s.data_date.isoformat() if s.data_date else ""): s for s in signals}
+    orphans = sorted({key[0] for key in stored.keys() - current_keys - previous_keys})
+    signals = [s for key, s in stored.items() if key in current_keys]
     if run is None:
         checks.append(_check("A6_signals", "FAIL", "no run"))
     elif orphans:

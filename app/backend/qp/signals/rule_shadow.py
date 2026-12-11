@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Sequence
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from sqlalchemy import func, select
@@ -20,7 +21,7 @@ from sqlalchemy.orm import Session
 from qp.market.kline import KlineFetcher
 from qp.models.market import TradingDay
 from qp.models.signals import RuleShadowOutcome, RuleShadowSignal, TargetDecision
-from qp.signals.chain_base import scheduled_run
+from qp.signals.chain_base import lock_scheduled_day, scheduled_run
 from qp.signals.eod import now_cst
 from qp.signals.indicators import Bar, volume_breakout
 from qp.signals.outcomes import (
@@ -85,6 +86,11 @@ def _cooldown_ok(session: Session, *, rule_version: str, code: str, day: dt.date
     return int(sessions) >= COOLDOWN_SESSIONS
 
 
+def _stored_price(close: float) -> Decimal:
+    """PostgreSQL NUMERIC(18, 4) rounds halfway values away from zero."""
+    return Decimal(str(close)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+
+
 def generate(
     session: Session,
     *,
@@ -97,6 +103,7 @@ def generate(
 ) -> dict[str, Any]:
     """Insert one day's v2 signals (idempotent, 5-session cooldown per code)."""
     fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
+    gated = eod_run_id is not None
     if eod_run_id is None:  # Offline backfills and jobs with gates disabled.
         run = scheduled_run(session, day)
         eod_run_id = run.run_id if run else None
@@ -105,9 +112,19 @@ def generate(
             select(TargetDecision.code, TargetDecision.risk_level).where(
                 TargetDecision.decision_date == day, TargetDecision.run_id == eod_run_id
             )
-        ).all()
+        )
+        .tuples()
+        .all()
     )
-    summary = {"day": day.isoformat(), "checked": 0, "inserted": 0, "skipped_cooldown": 0, "no_bar": 0, "failed": 0}
+    summary: dict[str, Any] = {
+        "day": day.isoformat(),
+        "checked": 0,
+        "inserted": 0,
+        "skipped_cooldown": 0,
+        "no_bar": 0,
+        "failed": 0,
+    }
+    evidence: dict[str, dict[str, Any]] = {}
     for target in targets:
         try:
             bars = frames.get(target.code) if frames is not None else None
@@ -120,13 +137,16 @@ def generate(
             continue
         summary["checked"] += 1
         triggered, diag = volume_breakout(_to_bars(bars), ratio=V2_VOLUME_RATIO)
-        if not triggered:
+        if not triggered or diag["close"] is None:
             continue
         if not _cooldown_ok(session, rule_version=rule_version, code=target.code, day=day):
             summary["skipped_cooldown"] += 1
             continue
-        detail = dict(diag)
+        detail: dict[str, Any] = dict(diag)
         detail.update({"rule": rule_version, "volume_threshold": V2_VOLUME_RATIO, "risk_level": risk.get(target.code)})
+        if gated:
+            detail["eod_run_id"] = eod_run_id
+            evidence[target.code] = detail
         stmt = (
             pg_insert(RuleShadowSignal)
             .values(
@@ -136,7 +156,7 @@ def generate(
                 code=target.code,
                 name=target.name,
                 sector=target.sector,
-                reference_close=diag.get("close"),
+                reference_close=_stored_price(diag["close"]),
                 volume_ratio=diag.get("volume_ratio"),
                 risk_level=risk.get(target.code),
                 detail=detail,
@@ -146,6 +166,48 @@ def generate(
         )
         if session.execute(stmt).first() is not None:
             summary["inserted"] += 1
+    if gated:
+        # A backfill can predate today's EOD. Only enrich matching evidence,
+        # never retarget measurements or outcomes from a different signal.
+        lock_scheduled_day(session, day, shared=True)
+        run = scheduled_run(session, day)
+        if run is None or run.run_id != eod_run_id or run.status != "success":
+            summary["blocked"] = "superseded_eod"
+            return summary
+        samples = session.scalars(
+            select(RuleShadowSignal)
+            .where(
+                RuleShadowSignal.rule_version == rule_version,
+                RuleShadowSignal.decision_date == day,
+                RuleShadowSignal.signal_type == V2_SIGNAL_TYPE,
+                RuleShadowSignal.code.in_([target.code for target in targets]),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        for sample in samples:
+            expected = evidence.get(sample.code)
+            if (
+                not expected
+                or expected["risk_level"] is None
+                or sample.reference_close is None
+                or sample.volume_ratio is None
+                or Decimal(str(sample.reference_close)) != _stored_price(expected["close"])
+                or float(sample.volume_ratio) != expected["volume_ratio"]
+                or sample.risk_level not in (None, expected["risk_level"])
+                or any(
+                    sample.detail.get(key) != value
+                    for key, value in expected.items()
+                    if key not in ("risk_level", "eod_run_id") or sample.detail.get(key) is not None
+                )
+            ):
+                summary["blocked"] = "rule_shadow_evidence_conflict"
+                summary.setdefault("conflicts", []).append(sample.code)
+                continue
+            if sample.risk_level is None or sample.detail.get("eod_run_id") is None:
+                sample.risk_level = expected["risk_level"]
+                sample.detail = {**sample.detail, **expected}
+                summary["bound"] = summary.get("bound", 0) + 1
     return summary
 
 
@@ -179,7 +241,14 @@ def backfill(
             .order_by(TradingDay.date)
         )
     )
-    totals = {"days": len(days), "inserted": 0, "skipped_cooldown": 0, "no_bar": 0, "failed": 0, "details": []}
+    totals: dict[str, Any] = {
+        "days": len(days),
+        "inserted": 0,
+        "skipped_cooldown": 0,
+        "no_bar": 0,
+        "failed": 0,
+        "details": [],
+    }
     for day in days:
         out = generate(session, day=day, frames=frames, targets=targets, rule_version=rule_version)
         totals["inserted"] += out["inserted"]

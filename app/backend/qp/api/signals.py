@@ -318,10 +318,14 @@ def shadow_samples(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Counterfactual blocked-but-triggered entries (validation only)."""
-    total = db.scalar(select(func.count()).select_from(ShadowSignal)) or 0
+    from qp.signals.shadow import active_sample_ids
+
+    current = ShadowSignal.id.in_(active_sample_ids())
+    total = db.scalar(select(func.count()).select_from(ShadowSignal).where(current)) or 0
     shadows = list(
         db.execute(
             select(ShadowSignal)
+            .where(current)
             .order_by(ShadowSignal.decision_date.desc(), ShadowSignal.code)
             .limit(limit)
             .offset(offset)
