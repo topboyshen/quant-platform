@@ -7,8 +7,8 @@ C3 = initially blocked weekly-MACD events (305), decision = first_decision_date.
 The 260 never-allowed events are reported only as a retrospective count.
 C4 (daily MACD) is out of scope this round and does not block C1-C3.
 
-Phase 4 validates execution quotes before applying the frozen phase-3 return,
-cost, week-clustering and bootstrap routines.
+Phase 4 funds whole lots and commission from cash, with the frozen phase-3
+cost parameters, week-clustering and bootstrap routines.
 
 Money scale adds a portfolio-level capacity count that phase 3 did not have:
 one 300,000 CNY position at a time, earliest available entry first. Events
@@ -35,6 +35,7 @@ import statistics
 import sys
 from bisect import bisect_right
 from collections import Counter, defaultdict
+from decimal import Decimal
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -79,7 +80,7 @@ def load_rows(path: Path) -> list[dict]:
 
 
 def load_bars(connection: sqlite3.Connection) -> dict[str, dict[dt.date, qa.Bar]]:
-    """Retain incomplete bars for per-leg checks before the frozen phase-3 simulation."""
+    """Retain incomplete bars for per-leg execution and valuation checks."""
     codes = sorted({target.code for target in qa.TARGETS} | {qa.BENCHMARK_CODE})
     placeholders = ",".join("?" for _ in codes)
     query = f"""
@@ -149,6 +150,10 @@ def weekly_protocol(rows: list[dict]) -> dict:
     return {
         "version": "phase4.first-decision.v2",
         "C3": C3_DEFINITION,
+        "execution_notional": qa.NOTIONAL,
+        "entry_sizing": "whole lots funded including slippage and buy commission",
+        "capacity_exit": "release funds only on a verified T+20 sale; no delayed fills",
+        "mdd_valuation": "all holding-period closes must be finite and positive",
         "historical_C3": {
             "definition": "allowed_any=False; retrospective only, excluded from candidate tests",
             "n_events": sum(not event_flag(row, "allowed_any") for row in rows),
@@ -168,8 +173,49 @@ def tradable(bar: qa.Bar | None, field: str) -> bool:
     )
 
 
+def _buy(open_price: float, cost: qa.CostModel) -> tuple[int, float] | None:
+    """Buy the largest whole-lot position fully funded after slippage and commission."""
+    price = open_price * (1 + cost.slippage)
+    if not 0 < price < math.inf or qa.NOTIONAL / price > 2**53:
+        # Reject quotes too small to represent share counts in the float ledger.
+        return None
+    # Size in decimal so a fully funded last lot is neither lost to rounding
+    # nor paid for with borrowed cash. Both commission bounds must be met.
+    capital = Decimal(str(qa.NOTIONAL))
+    lot = Decimal(str(open_price)) * (1 + Decimal(str(cost.slippage))) * qa.LOT
+    lots = min(
+        (capital - Decimal(str(cost.min_commission))) // lot,
+        capital // (lot * (1 + Decimal(str(cost.commission_rate)))),
+    )
+    if lots < 1:
+        return None
+    shares = int(lots) * qa.LOT
+    # Retain the phase-3 floating point ledger for previously affordable trades.
+    amount = price * shares
+    cash = qa.NOTIONAL - amount - max(cost.min_commission, amount * cost.commission_rate)
+    return shares, max(0.0, cash)
+
+
+def _net_return(position: tuple[int, float], close: float, cost: qa.CostModel) -> float:
+    shares, cash = position
+    amount = shares * (close * (1 - cost.slippage))
+    if not math.isfinite(amount):
+        raise ValueError("non-finite sale proceeds")
+    fee = max(cost.min_commission, amount * cost.commission_rate)
+    return (cash + amount - fee) / qa.NOTIONAL - 1
+
+
+def _verified_mdd(series, calendar, entry_index, exit_index, opening) -> float | None:
+    """A missing valuation invalidates the path, even when both fills are known."""
+    for day in calendar[entry_index : exit_index + 1]:
+        bar = series.get(day)
+        if bar is None or bar.close is None or not 0 < bar.close < math.inf:
+            return None
+    return qa.mdd_for(series, calendar, entry_index, exit_index, opening)
+
+
 def horizon_result(event, calendar, bars, cost) -> qa.HorizonResult:
-    """Check execution before phase 3 can simulate a trade or discard its entry."""
+    """Determine admission from the entry quote before consulting the exit."""
     item = qa.HorizonResult(event, HORIZON, cost.name, "pending")
     entry_index = bisect_right(calendar, event.first_allowed_date)
     if entry_index >= len(calendar):
@@ -181,7 +227,8 @@ def horizon_result(event, calendar, bars, cost) -> qa.HorizonResult:
 
     series = bars.get(event.code, {})
     entry = series.get(item.entry_date)
-    if not tradable(entry, "open") or qa.simulate(entry.open, entry.open, cost) is None:
+    position = _buy(entry.open, cost) if tradable(entry, "open") else None
+    if position is None:
         item.status = "missing_price" if entry is None else "unfillable"
         return item
     item.entry_price = entry.open
@@ -192,13 +239,21 @@ def horizon_result(event, calendar, bars, cost) -> qa.HorizonResult:
         item.status = "missing_price" if exit_bar is None else "unfillable"
         return item
 
+    item.status = "matured"
+    item.exit_price = exit_bar.close
+    item.gross = exit_bar.close / entry.open - 1
+    item.net = _net_return(position, exit_bar.close, cost)
+    item.mdd = _verified_mdd(series, calendar, entry_index, exit_index, entry.open)
+
+    # Phase 4 tests absolute returns. Only the auxiliary excess needs a benchmark.
     benchmark = bars.get(qa.BENCHMARK_CODE, {})
-    if not tradable(benchmark.get(item.entry_date), "open") or not tradable(benchmark.get(item.exit_date), "close"):
-        benchmark = {}
-    item = qa.horizon_result(event, HORIZON, calendar, bars, benchmark, cost)
-    if item.status == "missing_benchmark" and item.net is not None:
-        # Phase 4 tests absolute returns. Only the auxiliary excess needs a benchmark.
-        item.status = "matured"
+    start, end = benchmark.get(item.entry_date), benchmark.get(item.exit_date)
+    if tradable(start, "open") and tradable(end, "close"):
+        holding = _buy(start.open, cost)
+        if holding is not None:
+            item.benchmark_net = _net_return(holding, end.close, cost)
+            item.excess = item.net - item.benchmark_net
+            item.benchmark_mdd = _verified_mdd(benchmark, calendar, entry_index, exit_index, start.open)
     return item
 
 
@@ -223,7 +278,7 @@ def leave_one_year_out(clusters: list[dict]) -> dict:
 
 
 def capacity_slots(results) -> list[qa.HorizonResult]:
-    """Reserve each fillable entry through T+20, even if its eventual return is unknown."""
+    """Release capital only after an observed exit. No delayed fills are modelled."""
     entries = [item for item in results if item.entry_date is not None and item.entry_price is not None]
     entries.sort(key=lambda item: (item.entry_date, item.event.code, item.event.data_date))
     selected = []
@@ -231,8 +286,8 @@ def capacity_slots(results) -> list[qa.HorizonResult]:
     for item in entries:
         if last_exit is None or item.entry_date > last_exit:
             selected.append(item)
-            if item.exit_date is None:
-                # This position ties up the capital for the rest of the sample.
+            if item.exit_date is None or item.net is None:
+                # A planned T+20 date alone does not put sale proceeds back in cash.
                 break
             last_exit = item.exit_date
     return selected
@@ -259,8 +314,9 @@ def capacity_count(results) -> dict:
 
 
 def capacity_compounding(results, *, include_partial=True) -> dict:
-    """An unknown selected exit invalidates its year's and any enclosing period's return."""
+    """An unresolved position leaves returns unknown from its entry year onward."""
     selected = capacity_slots(results)
+    unresolved = selected[-1] if selected and selected[-1].net is None else None
     per_year: dict[int, list[float | None]] = defaultdict(list)
     for item in selected:
         per_year[item.entry_date.year].append(item.net)
@@ -268,7 +324,8 @@ def capacity_compounding(results, *, include_partial=True) -> dict:
     compound = 1.0
     for year in (*FULL_YEARS, PARTIAL_YEAR) if include_partial else FULL_YEARS:
         values = per_year.get(year, [])
-        product = None if None in values else math.prod(1.0 + value for value in values)
+        tied_up = unresolved is not None and unresolved.entry_date.year <= year
+        product = None if tied_up else math.prod(1.0 + value for value in values)
         years[str(year)] = {
             "n_trades": len(values),
             "compounded_return": product - 1.0 if product is not None else None,

@@ -196,6 +196,8 @@ def summarize(name: str, events: list[qa.Event], calendar, bars) -> dict:
             else None,
             "mdd_mean": statistics.mean(mdd_values) if mdd_values else None,
             "mdd_median": statistics.median(mdd_values) if mdd_values else None,
+            "n_mdd": len(mdd_values),
+            "n_mdd_unavailable": sum(item.status == "matured" and item.mdd is None for item in primary_results),
         },
         "double_cost": {
             "mean_net": double_mean["value"],

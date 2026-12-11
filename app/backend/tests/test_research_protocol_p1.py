@@ -12,6 +12,21 @@ import pytest
 pytestmark = pytest.mark.assets
 
 
+def _cash_net(qa, entry, exit_price):
+    """Independent lot-by-lot ledger for the phase-four primary-cost fixtures."""
+    cost = qa.PRIMARY_COST
+    buy = entry * (1 + cost.slippage)
+    quantity = int(qa.NOTIONAL / buy / qa.LOT) * qa.LOT
+    while quantity:
+        paid = buy * quantity
+        cash = qa.NOTIONAL - paid - max(cost.min_commission, paid * cost.commission_rate)
+        if cash >= 0:
+            proceeds = exit_price * (1 - cost.slippage) * quantity
+            return (cash + proceeds - max(cost.min_commission, proceeds * cost.commission_rate)) / qa.NOTIONAL - 1
+        quantity -= qa.LOT
+    raise AssertionError("fixture must admit at least one lot")
+
+
 @pytest.fixture
 def research(monkeypatch):
     root = Path(__file__).resolve().parents[3] / "research"
@@ -380,9 +395,7 @@ def test_c3_untradeable_benchmark_only_invalidates_excess(capacity_market, index
     assert rows[0].status == "matured"
     assert rows[0].benchmark_net is None and rows[0].excess is None
     assert count(rows)["n_unpriced_selected"] == 0
-    assert compound(rows)["years"]["2023"]["compounded_return"] == pytest.approx(
-        qa.simulate(1, 1.1, qa.PRIMARY_COST)["net"]
-    )
+    assert compound(rows)["years"]["2023"]["compounded_return"] == pytest.approx(_cash_net(qa, 1, 1.1))
 
 
 @pytest.mark.parametrize("close,volume", [(1, 0), (float("inf"), 1000), (float("nan"), 1000)])
@@ -532,7 +545,7 @@ def test_c3_sparse_analysis_preserves_net_returns_and_full_holm_family(
         assert candidate["money"]["single_amount_from_median"] is None
     else:
         prices = (2, 3) if missing == "adjusted" else (1, 2)
-        assert candidate["primary"]["mean_net"] == pytest.approx(qa.simulate(*prices, qa.PRIMARY_COST)["net"])
+        assert candidate["primary"]["mean_net"] == pytest.approx(_cash_net(qa, *prices))
     assert candidate["n_missing_benchmark"] == int(missing in {"benchmark", "null_benchmark"})
 
 

@@ -406,6 +406,10 @@ def run_portfolio(bars, indices, calendar, *, rebalance_mode: str = "top", cash:
         exposures.append(invested / nav if nav else 0.0)
         positions.append(len(shares))
 
+    # A buy-and-hold comparison requires an actual first-day purchase. Keep the
+    # cash ledger and missing-quote evidence, but do not score it as the ETF.
+    available = rebalance_mode != "benchmark" or positions[1] > 0
+    performance = (navs, dates) if available else ([], [])
     return {
         "navs": navs,
         "dates": dates,
@@ -414,9 +418,10 @@ def run_portfolio(bars, indices, calendar, *, rebalance_mode: str = "top", cash:
         "turnover": turnover,
         "rebalances": rebalances,
         "missing_events": missing_events,
-        "metrics": metrics(navs, dates),
-        "yearly": yearly_returns(navs, dates),
-        "rolling_3y": rolling_window(navs, dates, 3),
+        "return_status": "available" if available else "benchmark_entry_unfilled",
+        "metrics": metrics(*performance),
+        "yearly": yearly_returns(navs, dates) if available else dict.fromkeys(str(day.year) for day in calendar),
+        "rolling_3y": rolling_window(*performance, years=3),
         "avg_exposure": statistics.mean(exposures[1:]) if exposures[1:] else None,
         "avg_positions": statistics.mean(positions[1:]) if positions[1:] else None,
         "min_positions": min(positions[1:]) if positions[1:] else None,
@@ -566,6 +571,8 @@ def print_summary(output: dict) -> None:
     meta = output["meta"]
     print(f"\nC13 rotation, {meta['period_start']}..{meta['period_end']}, adjusted prices, costs included")
     strategies = ("c13", "ew_same_pool_20d", "ew_broad_20d", "benchmark_510300")
+    if output["benchmark_510300"].get("return_status") == "benchmark_entry_unfilled":
+        print("510300 buy-and-hold unavailable: the first-day order did not fill.")
     print(f"{'strategy':16} {'total':>10} {'cagr':>8} {'vol':>8} {'sharpe':>7} {'mdd':>8} {'expo':>6} {'pos':>5}")
     for name in strategies:
         row = output[name]
