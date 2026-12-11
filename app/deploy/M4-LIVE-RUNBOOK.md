@@ -166,9 +166,9 @@ qp job review --run-id <id> --reviewer <name> --reason <text> --field key=value
 
 | 项 | 值 |
 |---|---|
-| 表 | `signals.shadow_signal` / `signals.shadow_outcome`（`0012` 建表，`0019` 按来源决策区分尝试） |
+| 表 | `signals.shadow_signal` / `signals.shadow_outcome`（`0012` 建表，`0019` 按来源决策区分尝试，`0020` 保留不确定结算） |
 | 记录 | `signals.shadow_record`，Mon-Fri 15:36 CST（EOD 之后） |
-| 结果 | `signals.shadow_outcomes`，Mon-Fri 16:15 CST（outcomes 之后） |
+| 结果 | `signals.shadow_outcomes`，Mon-Fri 16:15 / 16:45 CST（第二次只补缺失期限） |
 | 视图 | 页面 信号 → 影子样本；API `GET /api/signals/shadow` |
 | 验收摘要 | `qp signals acceptance` 的 `strategy.shadow`（samples/outcomes/last_sample_date） |
 
@@ -184,7 +184,8 @@ sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
 不变量：
 
 - 先取当日最后一次定时运行，再要求该次运行状态为 success 或 partial，决策满足 `decision_state=blocked`、`raw_trigger_count>0`、`data_status=ok`。后续失败、跳过或放行都使早先的样本退出当前统计。
-- 不进 `notify.outbox`，不进记录链，不改 `target_decision` 或 `decision_outcome` 的统计。
-- 未到期显示“待到期”，限价无法成交记 `unfilled`，从不按 0 收益处理。
+- 样本不触发交易通知，不进记录链，不改 `target_decision` 或 `decision_outcome` 的统计。连续两次定时采集失败沿用运维告警。
+- 盘中只核对前一日及以前的到期结果。区分“待到期”“到期待采”和“日历待核”。限价无法成交记 `unfilled`，价格冲突或排队不确定记 `uncertain`，均不按零收益处理。
+- 检查任务的 `failed`、`coverage.missing` 和 `coverage.calendar`。手工命令也会提交同批成功结果，失败退出不代表整批已回滚。
 - `source_decision_id` 与 `(shadow_id, horizon)` 分别唯一。同日同标的再次被拦截时，新尝试保留自己的样本，旧记录与结算原样保留。历史行缺少 `source_run_id` 时，按来源决策外键核对运行、日期和代码。
 - API、验收摘要、结果解释和后续采集只读取当前有效的样本。历史窗口按当时可见的运行、记录和结算时间复核。迁移及降级限制见[影子窗口运行手册](CHAIN-SHADOW-RUNBOOK.md)。

@@ -392,7 +392,7 @@ def rotation_shadow_job(ctx: JobContext) -> dict:
 @job(
     "signals.shadow_outcomes",
     "Forward returns for shadow allowed samples (1/3/5/10/20 sessions)",
-    schedule_hint="Mon-Fri 16:15 CST (after outcomes 16:10)",
+    schedule_hint="Mon-Fri 16:15 CST, 16:45 CST (idempotent retry)",
 )
 def shadow_outcomes_job(ctx: JobContext) -> dict:
     from qp.signals import shadow

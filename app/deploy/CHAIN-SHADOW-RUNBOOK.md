@@ -14,7 +14,7 @@
 | 15:55 | 记录链快照（`signals.chain_snapshot`，含 compare） | qp timer |
 | 16:05 | 对账自动化（`qp-chain-shadow-check-20261116`） | mirasim 自动化 |
 | 16:12 | 5 日窗口表（`signals.chain_window`） | qp timer |
-| 16:15 | 影子结果（`signals.shadow_outcomes`） | qp timer |
+| 16:15 / 16:45 | 影子结果（`signals.shadow_outcomes`） | qp timer |
 | 16:30 | 指数收盘 | qp timer |
 | 17:40 | 日报合并投递（`daily-combined`） | qp timer |
 | 17:50 | M4 不变量验收（A1–A10） | qp timer |
@@ -63,6 +63,32 @@ PASS 条件：当天 EOD run 已到终态（`success`/`partial` 且 `finished_at
 规则影子若由离线补录先写入，定时作业仅在原始行情诊断与存储精度核对一致时补齐风控和运行号。
 冲突返回 `rule_shadow_evidence_conflict`，上游尝试已被取代时返回 `superseded_eod`。
 两种情况均撤回本批写入，保留已有证据。
+
+### 影子结算与决策显示复核（迁移 `0020`）
+
+`0020` 只替换 `signals.shadow_outcome` 的状态约束，不执行补采或历史更新。
+升级时先验证旧记录保持不变，再检查新写入。价格口径冲突或排队无法确认时，
+`uncertain` 必须有原因，毛收益、净收益、基准收益和超额收益全部为空。
+这类行计入已记录期限，不能作为成交或可执行收益。存在这类证据时降级会中止，
+应保留记录和新约束。既有结果不会被重复采集覆盖。
+
+核对两次定时任务的 `ops.job_run.result`。按有效定时样本和交易日历逐个计算
+1、3、5、10、20 个交易日的期限，`coverage.expected = recorded + missing`。
+`coverage.uncertain` 是已记录期限中的不确定项。`coverage.oldest_missing_date`
+是最早缺失的到期日。日历缺失或不全时数量为 `null`，应先核查日历。
+即使基准可用，样本失败或仍有到期缺口都导致任务失败，命令行返回非零。
+成功样本会保留。逐样本排查可查 `failures` 中的样本编号、失败阶段和异常类型。
+再次运行只写缺失期限，不补造收益。
+
+总览会识别旧任务中外层成功但内部失败的记录，保留旧记录原值。
+连续两次定时失败复用 `job_consecutive:signals.shadow_outcomes` 运维告警，
+同一小时去重，手工成功不解除定时失败。影子样本本身不产生交易通知，
+正式验收 A7 和正式收益的统计范围不变。
+
+决策列表和 ETF 研究池只在数据完整且信号触发时展示风控放行或拦截。
+未触发或数据失败显示不适用，证据不全时不推断放行。风险筛选在分页前生效。
+列表与详情仅对有资格、已到期的放行样本提示结果缺证，不能用早先尝试的结果替代。
+审计历史原样保留，不能按原始二值风险标记单独计算放行数。
 
 ## 3. 验收矩阵
 
