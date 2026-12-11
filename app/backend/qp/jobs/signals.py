@@ -53,8 +53,10 @@ def _gate(
 
 
 def _blocked(gate: dict) -> dict | None:
-    if gate.get("ok"):
-        return None
+    return None if gate.get("ok") else _gate_failure(gate)
+
+
+def _gate_failure(gate: dict) -> dict:
     return {"ok": False, "blocked": "upstream_gate", "gate": gate}
 
 
@@ -68,7 +70,9 @@ def eod_job(ctx: JobContext) -> dict:
     with Session(ctx.engine) as session:
         is_open, calendar_source = trading_day_status(session, today)
         if not is_open:
-            out = record_skipped_run(session, today, source=calendar_source)
+            out = record_skipped_run(
+                session, today, source=calendar_source, batch_source="timer" if ctx.trigger == "timer" else "manual"
+            )
             session.commit()
             out["ok"] = True
             return out
@@ -172,9 +176,16 @@ def chain_snapshot_job(ctx: JobContext) -> dict:
     if blocked:
         return blocked
     with Session(ctx.engine) as session:
+        # READ COMMITTED gives the final gate a fresh view after any lock wait.
+        # A fixed transaction snapshot could still see a superseded success.
+        gated = gate.get("eod_run_id") is not None
+        if gated and session.connection().get_isolation_level() != "READ COMMITTED":
+            return _gate_failure({**gate, "ok": False, "reason": "upstream_gate_isolation"})
+        publication = session.begin_nested() if gated else None
         out = chain.build_snapshot(
             session,
             business_date=today,
+            now=now_cst(),
             expected_batch_key=gate.get("batch_key"),
             expected_run_id=gate.get("eod_run_id"),
         )
@@ -187,7 +198,18 @@ def chain_snapshot_job(ctx: JobContext) -> dict:
         if out.get("ok"):
             from qp.signals import chain_compare
 
-            out["compare"] = chain_compare.compare(session, today)
+            out["compare"] = chain_compare.compare(session, today, snapshot_id=out.get("snapshot_id"))
+        if publication is not None:
+            # JobRun can change independently of the scheduled EOD write lock.
+            # Re-read it on the publishing connection before making any rows visible.
+            current = require_eod_success(session.connection(), now=now_cst(), expected_date=today, require_chain=True)
+            if not current["ok"] or any(
+                current.get(key) != gate.get(key) for key in ("upstream_run_id", "eod_run_id", "batch_key")
+            ):
+                publication.rollback()
+                if current["ok"]:
+                    current = {**current, "ok": False, "reason": "upstream_eod_batch_mismatch"}
+                return _gate_failure(current)
         session.commit()
     out["upstream_gate"] = gate
     if out.get("reason") == "no_batch":
@@ -286,7 +308,7 @@ def rule_shadow_job(ctx: JobContext) -> dict:
         blocked = _blocked(gate)
         if blocked:
             return blocked
-        out = rule_shadow.generate(session, day=today)
+        out = rule_shadow.generate(session, day=today, eod_run_id=gate.get("eod_run_id"))
         session.commit()
     out["upstream_gate"] = gate
     out["ok"] = True

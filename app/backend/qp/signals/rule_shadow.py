@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from qp.market.kline import KlineFetcher
 from qp.models.market import TradingDay
 from qp.models.signals import RuleShadowOutcome, RuleShadowSignal, TargetDecision
+from qp.signals.chain_base import scheduled_run
 from qp.signals.eod import now_cst
 from qp.signals.indicators import Bar, volume_breakout
 from qp.signals.outcomes import (
@@ -88,6 +89,7 @@ def generate(
     session: Session,
     *,
     day: dt.date,
+    eod_run_id: int | None = None,
     fetcher: Any | None = None,
     frames: dict[str, list[Any]] | None = None,
     targets: Sequence[Target] = TARGETS,
@@ -95,9 +97,14 @@ def generate(
 ) -> dict[str, Any]:
     """Insert one day's v2 signals (idempotent, 5-session cooldown per code)."""
     fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
+    if eod_run_id is None:  # Offline backfills and jobs with gates disabled.
+        run = scheduled_run(session, day)
+        eod_run_id = run.run_id if run else None
     risk = dict(
         session.execute(
-            select(TargetDecision.code, TargetDecision.risk_level).where(TargetDecision.decision_date == day)
+            select(TargetDecision.code, TargetDecision.risk_level).where(
+                TargetDecision.decision_date == day, TargetDecision.run_id == eod_run_id
+            )
         ).all()
     )
     summary = {"day": day.isoformat(), "checked": 0, "inserted": 0, "skipped_cooldown": 0, "no_bar": 0, "failed": 0}

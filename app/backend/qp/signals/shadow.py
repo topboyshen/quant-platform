@@ -14,13 +14,14 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from qp.market.kline import KlineFetcher
 from qp.models.market import TradingDay
 from qp.models.signals import EodRun, ShadowOutcome, ShadowSignal, TargetDecision
+from qp.signals.chain_base import scheduled_run_ids
 from qp.signals.eod import now_cst
 from qp.signals.outcomes import (
     DEFAULT_HISTORY_DAYS,
@@ -52,17 +53,13 @@ _COLUMNS = [
 
 
 def record(session: Session, *, since: dt.date | None = None, decision_date: dt.date | None = None) -> dict[str, Any]:
-    """Copy blocked-but-triggered decisions of the latest terminal run per date.
+    """Copy blocked-but-triggered decisions of the last scheduled attempt per date.
 
     Idempotent: ``(decision_date, code)`` is unique and conflicts are skipped.
     """
-    latest = (
-        select(TargetDecision.decision_date, func.max(TargetDecision.run_id).label("run_id"))
-        .join(EodRun, EodRun.run_id == TargetDecision.run_id)
-        .where(EodRun.status.in_(("success", "partial")))
-        .group_by(TargetDecision.decision_date)
-        .subquery()
-    )
+    # Select before checking status. A later failed or skipped timer must
+    # not restore a superseded sample, even when it produced no decisions.
+    latest = scheduled_run_ids(decision_date or dt.date.max)
     selectable = (
         select(
             TargetDecision.decision_date,
@@ -77,11 +74,11 @@ def record(session: Session, *, since: dt.date | None = None, decision_date: dt.
             TargetDecision.raw_signals,
             TargetDecision.reference_close,
         )
-        .join(
-            latest,
-            and_(latest.c.decision_date == TargetDecision.decision_date, latest.c.run_id == TargetDecision.run_id),
-        )
+        .join(EodRun, EodRun.run_id == TargetDecision.run_id)
         .where(
+            EodRun.run_id.in_(latest),
+            EodRun.status.in_(("success", "partial")),
+            EodRun.decision_date == TargetDecision.decision_date,
             TargetDecision.decision_state == "blocked",
             TargetDecision.raw_trigger_count > 0,
             TargetDecision.data_status == "ok",

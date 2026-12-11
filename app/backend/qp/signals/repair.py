@@ -1,7 +1,7 @@
 """M4.4 stale-only repair of a missing same-day Swing total_amount (SHADOW).
 
 The repair is deliberately narrower than an EOD replay.  It may only fill an empty
-``signals.macro_slice.total_amount`` for a same-day run whose latest attempt is
+``signals.macro_slice.total_amount`` when the latest scheduled attempt that day is
 ``partial`` with ``macro_data_partial`` in ``reason_codes`` and whose macro slice row
 already exists.  It never rewrites a present value, never touches the run, risk
 snapshot, decisions or signals, and never sends a notification.
@@ -27,7 +27,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from qp.market import http
-from qp.models.signals import EodRun, MacroSlice
+from qp.models.signals import MacroSlice
+from qp.signals.chain_base import lock_scheduled_day, scheduled_run
 from qp.signals.eod import CST, now_cst, trading_day_status
 from qp.signals.macro import TOTAL_AMOUNT_BOUNDS, FactorStatus, fetch_tencent_total
 
@@ -68,16 +69,7 @@ def _error(reason: str, *, decision_date: dt.date, dry_run: bool, **extra: Any) 
 
 def repair_eligibility(session: Session, decision_date: dt.date) -> dict[str, Any]:
     """Read the repair predicates without mutating anything."""
-    latest = (
-        session.execute(
-            select(EodRun)
-            .where(EodRun.decision_date == decision_date)
-            .order_by(EodRun.attempt_no.desc(), EodRun.run_id.desc())
-            .limit(1)
-        )
-        .scalars()
-        .first()
-    )
+    latest = scheduled_run(session, decision_date)
     if latest is None:
         return {"eligible": False, "reason": "eod_run_missing", "run_id": None}
     if str(latest.status or "") != "partial":
@@ -192,7 +184,12 @@ def _write_repair(session: Session, *, decision_date: dt.date, value: float, rec
     ``FOR UPDATE`` so a concurrent 15:57 operator can never overwrite a value.
     """
     macro = (
-        session.execute(select(MacroSlice).where(MacroSlice.decision_date == decision_date).with_for_update())
+        session.execute(
+            select(MacroSlice)
+            .where(MacroSlice.decision_date == decision_date)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         .scalars()
         .first()
     )
@@ -303,6 +300,13 @@ def run_repair(
     }
     if dry_run:
         return summary
+    # The fetch may overlap a scheduled retry. Recheck its authorization under
+    # the same day lock used by EOD, without holding the lock during network I/O.
+    lock_scheduled_day(session, decision_date, shared=True)
+    current_run = repair_eligibility(session, decision_date)
+    if current_run["run_id"] != run_id or not current_run["eligible"]:
+        reason = "eod_run_changed" if current_run["run_id"] != run_id else current_run["reason"]
+        return _no_op(reason, decision_date=decision_date, dry_run=dry_run, run_id=run_id)
     action = _write_repair(session, decision_date=decision_date, value=value, record=record)
     if action != "repaired":
         return _no_op(action, decision_date=decision_date, dry_run=dry_run, run_id=run_id, batch_id=record["batch_id"])

@@ -537,7 +537,7 @@ def test_record_skipped_run(engine):
     with Session(engine) as session:
         run = session.get(EodRun, out["run_id"])
         assert run.status == "skipped" and run.decision_outcome == "skipped"
-        assert run.details == {"calendar_source": "qp_calendar"}
+        assert run.details == {"calendar_source": "qp_calendar", "batch_source": "timer"}
         assert run.finished_at is not None
 
 
