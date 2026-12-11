@@ -1,0 +1,72 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { NDrawerContent } from 'naive-ui'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { api } from '../../api/client'
+import ChainPanel from './ChainPanel.vue'
+
+vi.mock('../../api/client', () => ({ api: vi.fn() }))
+enableAutoUnmount(afterEach)
+
+const triggered = {
+  decision_uid: 'uid', code: '510300', name: '样本', data_state: 'complete',
+  signal_state: 'triggered', risk_state: 'allowed', verdict: 'eligible',
+  eligibility_reason: 'eligible', execution_state: null, result_state: null,
+  expected_maturity_date: '2000-12-11',
+}
+
+async function openPanel(changes: Record<string, string | null>) {
+  const row = { ...triggered, ...changes }
+  vi.mocked(api).mockReset().mockImplementation(async path => {
+    if (path === '/signals/chain/snapshot') return {
+      snapshot_id: 's', business_date: '2000-11-13', status: 'complete',
+      body: { funnel: {}, sample: {}, progress: {}, loss: {} },
+    }
+    if (path.startsWith('/signals/chain/decisions?')) return { total: 1, rows: [row] }
+    if (path === '/signals/chain/decision/uid') return {
+      decision: { decision_uid: row.decision_uid, code: row.code }, attempts: [], outcomes: [],
+      states: [], eligibility: [], evidence: [], legacy_evidence: { available: false },
+    }
+    return null
+  })
+  const wrapper = mount(ChainPanel, { attachTo: document.body })
+  await flushPromises()
+  const tr = wrapper.get('tbody tr')
+  const cells = tr.findAll('td')
+  expect(cells[0].text()).toBe(row.code)
+  const risk = cells[4].text()
+  const result = cells[7].text()
+  await tr.trigger('click')
+  await flushPromises()
+  return { risk, result, drawer: wrapper.getComponent(NDrawerContent).text() }
+}
+
+describe('decision result evidence', () => {
+  it.each([
+    ['未触发', { signal_state: 'not_triggered', verdict: 'excluded', eligibility_reason: 'no_trigger' }],
+    ['信号证据缺失', { signal_state: null }],
+    ['数据采集失败', { data_state: 'collection_failed', verdict: 'excluded' }],
+  ] as const)('%s时不将历史二值风控标记当作已放行', async (_, changes) => {
+    const view = await openPanel(changes)
+    expect(view.risk).not.toMatch(/allowed|放行/)
+    expect(view.result).not.toContain('缺证')
+    expect(view.drawer).not.toContain('缺证')
+  })
+
+  it.each([
+    ['被拦截', { risk_state: 'blocked', verdict: 'excluded' }],
+    ['被排除', { verdict: 'excluded' }],
+    ['没有资格证据', { verdict: null }],
+    ['未到期', { expected_maturity_date: '2099-12-11' }],
+  ] as const)('%s时列表和详情均不误报缺证', async (_, changes) => {
+    const view = await openPanel(changes)
+    expect(view.result).not.toContain('缺证')
+    expect(view.drawer).not.toContain('缺证')
+  })
+
+  it('到期且有资格的放行样本仍应报告缺证', async () => {
+    const view = await openPanel({})
+    expect(view.risk).toMatch(/allowed|放行/)
+    expect(view.result).toContain('缺证')
+    expect(view.drawer).toContain('缺证')
+  })
+})

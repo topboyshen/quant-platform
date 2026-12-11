@@ -44,6 +44,18 @@ describe('horizonCell', () => {
     expect(horizonCell(row, 3)).toBe('未成交')
     expect(horizonCell(row, 5)).toBe('待到期')
   })
+  it('keeps uncertainty separate from failed fills and numerical returns', () => {
+    const row = sample({
+      '1': { net_return: null, excess_return: null, fill_status: 'uncertain',
+        explanation: { reason_class: 'price_basis_conflict' } },
+      '3': { net_return: null, excess_return: null, fill_status: 'uncertain',
+        explanation: { reason_class: 'queue_uncertain' } },
+      '5': { net_return: 0.11, excess_return: null, fill_status: 'uncertain' },
+    })
+    expect(horizonCell(row, 1)).toBe('价格口径冲突')
+    expect(horizonCell(row, 3)).toBe('排队不确定')
+    expect(horizonCell(row, 5)).toBe('成交待确认')
+  })
   it('labels a counterfactual fill and keeps an executable fill unmarked', () => {
     const row = sample({
       '1': { net_return: 0.041, excess_return: 0.01, fill_status: 'filled', return_role: 'counterfactual_ungated' },

@@ -222,10 +222,15 @@ def test_collect_price_basis_conflict_does_not_abort_the_session(engine):
             conflict_rows = list(session.scalars(select(ShadowOutcome).where(ShadowOutcome.shadow_id == signal.id)))
             normal = session.scalar(select(ShadowSignal).where(ShadowSignal.code == "600000"))
             normal_rows = list(session.scalars(select(ShadowOutcome).where(ShadowOutcome.shadow_id == normal.id)))
-        assert out["failed"] == 1
+        assert out["failed"] == 0
+        assert out["inserted"] == 10 and out["uncertain"] == 5
         assert len(normal_rows) == 5
         assert all(row.fill_status == "filled" for row in normal_rows)
-        assert conflict_rows == []
+        assert len(conflict_rows) == 5
+        assert all(
+            row.fill_status == "uncertain" and row.fill_reason == "price_basis_conflict" for row in conflict_rows
+        )
+        assert all(row.net_return is None and row.excess_return is None for row in conflict_rows)
     finally:
         cleanup(engine)
 

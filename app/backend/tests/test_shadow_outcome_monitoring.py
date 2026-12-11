@@ -1,0 +1,151 @@
+"""The scheduled collector and the CLI must not report a partial shadow batch as healthy."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+
+import pytest
+from sqlalchemy import delete, func, select
+from sqlalchemy.orm import Session
+from test_m12_shadow import BENCHMARK, CODE, DAY, SESSIONS, FakeFetcher, cleanup, seed
+
+import qp.api.main  # noqa: F401
+from qp.api import overview
+from qp.cli import main
+from qp.jobs import run_job, signals
+from qp.jobs.alert_rules import evaluate_alerts
+from qp.models.market import TradingDay
+from qp.models.notify import Outbox
+from qp.models.ops import JobRun
+from qp.models.signals import EodRun, ShadowOutcome, ShadowSignal
+from qp.signals import shadow
+
+JOB = "signals.shadow_outcomes"
+NOW = dt.datetime.combine(SESSIONS[4], dt.time(16, 15), tzinfo=overview.CST)
+
+
+@pytest.fixture
+def sample(engine, monkeypatch):
+    cleanup(engine)
+    run_id = seed(engine)
+    feed = FakeFetcher()
+    monkeypatch.setattr(shadow, "KlineFetcher", lambda **_: feed)
+    monkeypatch.setattr(signals, "now_cst", lambda: NOW)
+    with Session(engine) as session:
+        previous = session.scalar(select(func.max(JobRun.id))) or 0
+        assert shadow.record(session, decision_date=DAY)["inserted"] == 1
+        session.commit()
+    try:
+        yield feed, run_id
+    finally:
+        with Session(engine) as session:
+            session.execute(delete(JobRun).where(JobRun.job_name == JOB, JobRun.id > previous))
+            session.commit()
+        cleanup(engine)
+
+
+def test_timer_symbol_failure_is_visible_with_healthy_benchmark(engine, sample):
+    feed, _ = sample
+    del feed.bars[CODE]  # The benchmark still works, but the target fetch raises.
+    run = run_job(engine, JOB, trigger="timer")
+    assert run.result["benchmark_ok"] and run.result["checked"] == run.result["failed"] == 1
+    assert run.status == "failed" and run.result["ok"] is False
+    assert run.result["coverage"]["missing"] == 3
+    with Session(engine) as session:
+        day = run.started_at.astimezone(overview.CST).date()
+        assert f"failed:{JOB}" in overview._ops_module(session, day, run.started_at)["gaps"]
+
+
+def test_timer_partial_benchmark_gap_pages_once_and_recovers_without_duplicates(engine, sample):
+    feed, _ = sample
+    original = list(feed.bars[BENCHMARK])
+    feed.bars[BENCHMARK] = [bar for bar in original if bar.date != SESSIONS[2]]
+    first = run_job(engine, JOB, trigger="timer")
+    retry = run_job(engine, JOB, trigger="timer")
+    assert first.result["benchmark_ok"] and first.result["failed"] == 0
+    assert first.result["inserted"] == 2 and retry.result["inserted"] == 0
+    assert first.status == retry.status == "failed"
+    for run in (first, retry):
+        coverage = run.result["coverage"]
+        assert (coverage["expected"], coverage["recorded"], coverage["missing"]) == (3, 2, 1)
+        assert coverage["oldest_missing_date"] == SESSIONS[2].isoformat()
+    key = f"job_consecutive:{JOB}"
+    with Session(engine) as session:
+        assert key in evaluate_alerts(session, 0, now=NOW)["enqueued"]
+        assert key not in evaluate_alerts(session, 0, now=NOW)["enqueued"]
+        rows = list(session.scalars(select(Outbox).where(Outbox.dedup_key.like(f"ops.rule:{key}:%"))))
+        assert len(rows) == 1 and rows[0].mode == "shadow"
+        assert "missing=1" in rows[0].body
+    feed.bars[BENCHMARK] = original
+    recovered = run_job(engine, JOB, trigger="timer")
+    assert recovered.status == "succeeded" and recovered.result["inserted"] == 1
+    assert recovered.result["coverage"]["missing"] == 0
+    with Session(engine) as session:
+        assert session.scalar(select(func.count()).select_from(ShadowOutcome)) == 3
+        assert key not in evaluate_alerts(session, 0, now=NOW + dt.timedelta(hours=1))["enqueued"]
+
+
+@pytest.mark.parametrize("failure", ["target", "partial", "calendar"])
+def test_shadow_cli_returns_failure_and_reports_coverage(engine, sample, capsys, failure):
+    feed, _ = sample
+    if failure == "target":
+        del feed.bars[CODE]
+    elif failure == "partial":
+        feed.bars[BENCHMARK] = [bar for bar in feed.bars[BENCHMARK] if bar.date != SESSIONS[2]]
+    else:
+        with Session(engine) as session:
+            session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date == SESSIONS[2]))
+            session.commit()
+    rc = main(["signals", "shadow-outcomes", "--as-of", NOW.date().isoformat()])
+    result = json.loads(capsys.readouterr().out)
+    assert rc != 0 and result["ok"] is False
+    if failure == "calendar":
+        assert result["skipped"] == "trading_calendar_incomplete"
+        assert result["coverage"]["missing"] is None
+    else:
+        assert result["coverage"]["missing"] == (3 if failure == "target" else 1)
+
+
+def test_no_due_horizons_or_manual_sample_is_not_backlog(engine, sample, monkeypatch):
+    feed, run_id = sample
+    feed.bars.clear()
+    monkeypatch.setattr(signals, "now_cst", lambda: dt.datetime.combine(DAY, dt.time(16, 15), tzinfo=overview.CST))
+    today = run_job(engine, JOB, trigger="timer")
+    assert today.status == "succeeded"
+    assert today.result["coverage"]["expected"] == today.result["coverage"]["missing"] == 0
+    with Session(engine) as session:
+        session.get(EodRun, run_id).details = {"batch_source": "manual"}
+        session.commit()
+    monkeypatch.setattr(signals, "now_cst", lambda: NOW)
+    manual = run_job(engine, JOB, trigger="timer")
+    assert manual.status == "succeeded" and manual.result["coverage"]["expected"] == 0
+
+
+def test_recorded_uncertainty_is_not_a_missing_horizon(engine, sample):
+    with Session(engine) as session:
+        session.scalar(select(ShadowSignal)).reference_close = 9.0
+        session.commit()
+    for _ in range(2):
+        run = run_job(engine, JOB, trigger="timer")
+        assert run.status == "succeeded"
+        coverage = run.result["coverage"]
+        assert coverage["recorded"] == coverage["uncertain"] == 3
+        assert coverage["missing"] == 0
+
+
+def test_historical_succeeded_job_with_row_failures_is_not_green(engine, sample):
+    with Session(engine) as session:
+        run = JobRun(
+            job_name=JOB,
+            trigger="timer",
+            started_at=NOW,
+            finished_at=NOW,
+            status="succeeded",
+            result={"ok": True, "benchmark_ok": True, "checked": 4, "failed": 4, "inserted": 0},
+        )
+        session.add(run)
+        session.flush()
+        ops = overview._ops_module(session, NOW.date(), NOW)
+        assert f"failed:{JOB}" in ops["gaps"]
+        assert run.status == "succeeded"  # Read-side detection must not rewrite history.
