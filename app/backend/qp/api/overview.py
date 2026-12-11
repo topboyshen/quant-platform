@@ -16,6 +16,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from qp.api.main import Principal, get_db, require_auth
+from qp.jobs.alert_rules import SHADOW_JOB, shadow_failure
 from qp.jobs.reviews import REVIEW_JOB
 from qp.models.market import HealthResult, QlibStatus, TradingDay
 from qp.models.notify import Outbox
@@ -124,7 +125,7 @@ def _job_day(job: JobRun | None) -> dt.date | None:
 
 def _result_failed(run: JobRun) -> bool:
     result = run.result if isinstance(run.result, dict) else {}
-    return result.get("overall") == "FAIL" or result.get("verdict") == "FAIL"
+    return result.get("overall") == "FAIL" or result.get("verdict") == "FAIL" or shadow_failure(run)
 
 
 def _acknowledged_run_ids(session: Session, run_ids: list[int]) -> set[int]:
@@ -193,16 +194,16 @@ def _same_day_failures(session: Session, day: dt.date) -> list[dict[str, Any]]:
         internal_failure = _result_failed(run)
         if run.status not in ("failed", "blocked") and not internal_failure:
             continue
-        recovered_by = session.scalar(
+        recoveries = (
             select(JobRun)
-            .where(
-                JobRun.job_name == run.job_name,
-                JobRun.id > run.id,
-                JobRun.status == "succeeded",
-            )
+            .where(JobRun.job_name == run.job_name, JobRun.id > run.id, JobRun.status == "succeeded")
             .order_by(JobRun.id)
-            .limit(1)
         )
+        if run.job_name == SHADOW_JOB and run.trigger == "timer":
+            recoveries = recoveries.where(JobRun.trigger == "timer")
+            recovered_by = next((r for r in session.scalars(recoveries) if not shadow_failure(r)), None)
+        else:
+            recovered_by = session.scalar(recoveries.limit(1))
         if recovered_by is None or _result_failed(recovered_by):
             continue
         out.append(
@@ -549,7 +550,7 @@ def _ops_module(session: Session, day: dt.date, now: dt.datetime) -> dict[str, A
     # operational failure; the same append-only review contract used by the
     # same-day card applies here.
     acknowledged = _acknowledged_run_ids(session, [run.id for run in runs])
-    failed = [run for run in runs if run.status == "failed" and run.id not in acknowledged]
+    failed = [run for run in runs if (run.status == "failed" or shadow_failure(run)) and run.id not in acknowledged]
     blocked = [run for run in runs if run.status == "blocked" and run.id not in acknowledged]
     if failed:
         status = "failed"

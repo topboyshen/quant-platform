@@ -30,6 +30,7 @@ from qp.models.signals import (
     TrendSignal,
 )
 from qp.signals.chain_base import scheduled_run, scheduled_run_filter
+from qp.signals.chain_read import display_risk_action
 from qp.signals.chain_snapshot import latest_snapshot, snapshot_decisions, snapshot_run_ids
 from qp.signals.entry_basis import compare_entry_basis
 from qp.signals.outcome_explain import (
@@ -318,7 +319,8 @@ def shadow_samples(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Counterfactual blocked-but-triggered entries (validation only)."""
-    from qp.signals.shadow import active_sample_ids
+    from qp.signals import eod
+    from qp.signals.shadow import active_sample_ids, closed_through, outcome_coverage
 
     current = ShadowSignal.id.in_(active_sample_ids())
     total = db.scalar(select(func.count()).select_from(ShadowSignal).where(current)) or 0
@@ -332,7 +334,10 @@ def shadow_samples(
         ).scalars()
     )
     outcomes: dict[int, dict[str, Any]] = {}
+    missing: dict[int, list[int] | None] = {}
     if shadows:
+        as_of = closed_through(eod.now_cst())
+        outcome_coverage(db, as_of=as_of, sample_ids=[s.id for s in shadows], missing_by_id=missing)
         shadow_by_id = {shadow.id: shadow for shadow in shadows}
         for row in db.execute(
             select(ShadowOutcome).where(ShadowOutcome.shadow_id.in_([s.id for s in shadows]))
@@ -362,6 +367,7 @@ def shadow_samples(
                 "reason_code": s.reason_code,
                 "raw_trigger_count": s.raw_trigger_count,
                 "reference_close": _num(s.reference_close),
+                "missing_horizons": missing.get(s.id, []),
                 "outcomes": outcomes.get(s.id, {}),
             }
             for s in shadows
@@ -411,7 +417,7 @@ def _pool_from_chain(db: Session, day: dt.date | None) -> dict[str, Any]:
         else:
             data_state = decision["data_state"]
             signal_state = decision["signal_state"] if decision["signal_state_source"] == "chain" else None
-            risk_action = decision["risk_state"] if decision["risk_state_source"] == "chain" else None
+            risk_action = display_risk_action(decision)
             if data_state is None or signal_state is None or risk_action is None:
                 state = "missing"
             elif data_state != "complete":

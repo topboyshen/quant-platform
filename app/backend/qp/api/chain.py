@@ -16,6 +16,7 @@ from qp.models.chain import (
     ChainEligibility,
     ChainEvidenceLink,
     ChainOutcome,
+    ChainSnapshot,
     ChainState,
 )
 from qp.models.signals import EodRun, TargetDecision, TrendSignal
@@ -147,28 +148,20 @@ def chain_window(
     return window.report(db, end=end, sessions=sessions, start=start)
 
 
-@router.get("/chain/decisions")
-def chain_decisions(
-    date: dt.date | None = None,
-    state: str | None = None,
-    eligibility: str | None = None,
-    limit: int = Query(200, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
-    p: Principal = Depends(require_auth),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    snapshot = latest_snapshot(db, date)
-    if snapshot is not None:
-        business_date = snapshot.business_date
-        decisions = snapshot_decisions(db, snapshot, live_outcomes=True)
-    elif date is not None:
-        # An explicit date is also a supported inspection path before publication.
-        business_date = date
-        decisions = chain_read.decision_rows(db, horizon=max(HORIZONS), start=date, end=date)
-    else:
-        raise HTTPException(status_code=404, detail="no snapshot")
+def _selected_snapshot(db: Session, day: dt.date | None, snapshot_id: str | None) -> ChainSnapshot | None:
+    if snapshot_id is None:
+        return latest_snapshot(db, day)
+    snapshot = db.get(ChainSnapshot, snapshot_id)
+    if snapshot is None or (day is not None and snapshot.business_date != day):
+        raise HTTPException(status_code=404, detail="unknown snapshot for this date")
+    return snapshot
+
+
+def _decision_row(decision: dict[str, Any], snapshot: ChainSnapshot | None) -> dict[str, Any]:
+    """Apply the same evidence checks to the listing and the selected detail attempt."""
     fields = (
         "decision_uid",
+        "attempt_id",
         "code",
         "name",
         "origin",
@@ -180,15 +173,41 @@ def chain_decisions(
         "result_state",
         "expected_maturity_date",
     )
+    row = {key: _iso(decision[key]) for key in fields}
+    row["snapshot_id"] = snapshot.snapshot_id if snapshot else None
+    row["eligibility_reason"] = decision["reason_code"]
+    if chain_read.unverified_native_fill(decision):
+        row.update(execution_state="unverified", result_state=None)
+    if decision["signal_state_source"] != "chain":
+        row["signal_state"] = None
+    row["risk_state"] = chain_read.display_risk_action(decision)
+    return row
+
+
+@router.get("/chain/decisions")
+def chain_decisions(
+    date: dt.date | None = None,
+    state: str | None = None,
+    eligibility: str | None = None,
+    limit: int = Query(200, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+    p: Principal = Depends(require_auth),
+    db: Session = Depends(get_db),
+    snapshot_id: str | None = None,
+) -> dict[str, Any]:
+    snapshot = _selected_snapshot(db, date, snapshot_id)
+    if snapshot is not None:
+        business_date = snapshot.business_date
+        decisions = snapshot_decisions(db, snapshot, live_outcomes=True)
+    elif date is not None:
+        # An explicit date is also a supported inspection path before publication.
+        business_date = date
+        decisions = chain_read.decision_rows(db, horizon=max(HORIZONS), start=date, end=date)
+    else:
+        raise HTTPException(status_code=404, detail="no snapshot")
     rows = []
     for decision in decisions:
-        row = {key: _iso(decision[key]) for key in fields}
-        row["eligibility_reason"] = decision["reason_code"]
-        if chain_read.unverified_native_fill(decision):
-            row.update(execution_state="unverified", result_state=None)
-        for aspect in ("signal_state", "risk_state"):
-            if decision[f"{aspect}_source"] != "chain":
-                row[aspect] = None
+        row = _decision_row(decision, snapshot)
         if eligibility and row["verdict"] != eligibility:
             continue
         if state and state not in (row["data_state"], row["signal_state"], row["risk_state"]):
@@ -200,7 +219,10 @@ def chain_decisions(
 
 @router.get("/chain/decision/{decision_uid}")
 def chain_decision(
-    decision_uid: str, p: Principal = Depends(require_auth), db: Session = Depends(get_db)
+    decision_uid: str,
+    p: Principal = Depends(require_auth),
+    db: Session = Depends(get_db),
+    snapshot_id: str | None = None,
 ) -> dict[str, Any]:
     decision = db.get(ChainDecision, decision_uid)
     if decision is None:
@@ -238,22 +260,25 @@ def chain_decision(
             .order_by(ChainEvidenceLink.checked_at.desc())
         )
     )
-    snapshot = latest_snapshot(db, decision.trade_date)
+    snapshot = _selected_snapshot(db, decision.trade_date, snapshot_id)
+    if snapshot is not None and (snapshot_id is not None or decision.batch_key in snapshot.batch_keys):
+        # A publication fixes the attempt. Its settlement may arrive after the list was read.
+        rows = snapshot_decisions(db, snapshot, live_outcomes=True)
+    else:
+        # Unsnapshotted callers still inspect the canonical attempt for this date.
+        snapshot = None
+        rows = chain_read.decision_rows(db, horizon=max(HORIZONS), start=decision.trade_date, end=decision.trade_date)
+    selected = next((r for r in rows if r["decision_uid"] == decision_uid), None)
+    if snapshot_id is not None and selected is None:
+        raise HTTPException(status_code=404, detail="decision is not in this snapshot")
     bound_evidence = evidence
     if decision.origin == "native":
-        if snapshot is not None and decision.batch_key in snapshot.batch_keys:
-            rows = snapshot_decisions(db, snapshot)
-        else:
-            # Before publication use the same canonical attempt as the listing.
-            rows = chain_read.decision_rows(
-                db, horizon=max(HORIZONS), start=decision.trade_date, end=decision.trade_date
-            )
-        selected = next((r for r in rows if r["decision_uid"] == decision_uid), None)
         bound_evidence = [
             link for link in evidence if selected and (link.detail or {}).get("run_id") == selected["run_id"]
         ]
     legacy_evidence = _legacy_evidence(db, decision, bound_evidence)
     return {
+        "selected": _decision_row(selected, snapshot) if selected else None,
         "decision": {
             "decision_uid": decision.decision_uid,
             "trade_date": decision.trade_date,

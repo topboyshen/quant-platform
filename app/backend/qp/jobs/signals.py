@@ -392,20 +392,20 @@ def rotation_shadow_job(ctx: JobContext) -> dict:
 @job(
     "signals.shadow_outcomes",
     "Forward returns for shadow allowed samples (1/3/5/10/20 sessions)",
-    schedule_hint="Mon-Fri 16:15 CST (after outcomes 16:10)",
+    schedule_hint="Mon-Fri 16:15 CST, 16:45 CST (idempotent retry)",
 )
 def shadow_outcomes_job(ctx: JobContext) -> dict:
     from qp.signals import shadow
 
     with Session(ctx.engine) as session:
-        out = shadow.collect(session, as_of=now_cst().date())
+        out = shadow.collect(session, as_of=shadow.closed_through(now_cst()))
         session.commit()
     out["benchmark_warnings"] = [
         f"{attempt.get('source')}:{attempt.get('error')}"
         for attempt in out.get("benchmark_attempts") or []
         if attempt.get("error")
     ]
-    out["ok"] = bool(out.get("benchmark_ok"))
+    out["ok"] = shadow.collection_ok(out)
     return out
 
 

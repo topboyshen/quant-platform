@@ -17,16 +17,27 @@ from qp.models.base import utcnow
 from qp.models.ops import JobRun
 from qp.signals.pipeline_alerts import evaluate as evaluate_pipeline_alerts
 
+SHADOW_JOB = "signals.shadow_outcomes"
+
+
+def shadow_failure(run: JobRun) -> bool:
+    """Pre-upgrade jobs could report success even when individual samples failed."""
+    from qp.signals.shadow import collection_ok
+
+    return (
+        run.job_name == SHADOW_JOB
+        and run.status == "succeeded"
+        and isinstance(run.result, dict)
+        and not collection_ok(run.result)
+    )
+
 
 def _job_runs(session: Session, job_name: str, limit: int) -> list[JobRun]:
-    return list(
-        session.scalars(
-            select(JobRun)
-            .where(JobRun.job_name == job_name, JobRun.status.not_in(("skipped_locked", "skipped_dup")))
-            .order_by(JobRun.id.desc())
-            .limit(limit)
-        )
-    )
+    stmt = select(JobRun).where(JobRun.job_name == job_name, JobRun.status.not_in(("skipped_locked", "skipped_dup")))
+    if job_name == SHADOW_JOB:
+        # A manual replay cannot confirm recovery of the scheduled collector.
+        stmt = stmt.where(JobRun.trigger == "timer")
+    return list(session.scalars(stmt.order_by(JobRun.id.desc()).limit(limit)))
 
 
 BUCKET_FORMATS = {"hour": "%Y%m%dT%H", "day": "%Y%m%d", "week": "%G-W%V"}
@@ -67,11 +78,20 @@ def evaluate_alerts(session: Session, run_id: int, *, now: dt.datetime | None = 
         if name in {"ops.healthcheck", "ops.backup"}:
             continue
         runs = _job_runs(session, name, 2)
-        if len(runs) == 2 and all(run.status in {"failed", "blocked"} for run in runs):
+        if len(runs) == 2 and all(run.status in {"failed", "blocked"} or shadow_failure(run) for run in runs):
             key = f"job_consecutive:{name}"
             body = (
                 f"{name} failed twice consecutively: {runs[1].id}/{runs[1].status} then {runs[0].id}/{runs[0].status}"
             )
+            if name == SHADOW_JOB:
+                latest = runs[0].result if isinstance(runs[0].result, dict) else {}
+                coverage = latest.get("coverage")
+                if not isinstance(coverage, dict):
+                    coverage = {}
+                body += (
+                    f" failed={latest.get('failed')} missing={coverage.get('missing')}"
+                    f" oldest_missing_date={coverage.get('oldest_missing_date')} calendar={coverage.get('calendar')}"
+                )
             if _enqueue(session, key=key, subject=key, body=body, run_id=run_id, now=current):
                 enqueued.append(key)
 

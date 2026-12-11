@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
@@ -29,6 +30,11 @@ def business_days(start: dt.date, count: int) -> list[dt.date]:
 
 
 SESSIONS = business_days(DAY + dt.timedelta(days=1), 20)
+
+
+@pytest.fixture(autouse=True)
+def after_test_window(monkeypatch):
+    monkeypatch.setattr(shadow, "now_cst", lambda: dt.datetime.combine(SESSIONS[-1], dt.time(17)))
 
 
 def bar(day: dt.date, *, open_: float, close: float) -> DailyBar:
@@ -222,10 +228,15 @@ def test_collect_price_basis_conflict_does_not_abort_the_session(engine):
             conflict_rows = list(session.scalars(select(ShadowOutcome).where(ShadowOutcome.shadow_id == signal.id)))
             normal = session.scalar(select(ShadowSignal).where(ShadowSignal.code == "600000"))
             normal_rows = list(session.scalars(select(ShadowOutcome).where(ShadowOutcome.shadow_id == normal.id)))
-        assert out["failed"] == 1
+        assert out["failed"] == 0
+        assert out["inserted"] == 10 and out["uncertain"] == 5
         assert len(normal_rows) == 5
         assert all(row.fill_status == "filled" for row in normal_rows)
-        assert conflict_rows == []
+        assert len(conflict_rows) == 5
+        assert all(
+            row.fill_status == "uncertain" and row.fill_reason == "price_basis_conflict" for row in conflict_rows
+        )
+        assert all(row.net_return is None and row.excess_return is None for row in conflict_rows)
     finally:
         cleanup(engine)
 
@@ -427,3 +438,4 @@ def test_collect_complete_calendar_before_next_open_is_not_missing(engine):
 def test_shadow_jobs_registered():
     assert JOBS["signals.shadow_record"].schedule_hint.startswith("Mon-Fri 15:36 CST")
     assert JOBS["signals.shadow_outcomes"].schedule_hint.startswith("Mon-Fri 16:15 CST")
+    assert "16:45" in JOBS["signals.shadow_outcomes"].schedule_hint
