@@ -2,9 +2,11 @@
 
 import datetime as dt
 import json
+import runpy
 import struct
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from queue import Queue
 from uuid import uuid4
 
@@ -343,21 +345,8 @@ def test_closed_legacy_identifier_and_repeated_source_row_remain_supported(mirro
 def test_incremental_generation_change_with_same_base_tag_is_rejected(mirror, candidate, monkeypatch):
     from qp.collect import market as reader
 
-    manifest = candidate["qlib"] / ".qlib-dolt-incremental.json"
-    manifest.write_text(
-        json.dumps(
-            {
-                "schemaVersion": 1,
-                "kind": "same_source_dolt_incremental",
-                "status": "validated",
-                "sourceCommit": "a" * 32,
-                "baseReleaseTag": "2026-12-11",
-                "baseDate": "2026-12-09",
-                "targetDate": "2026-12-11",
-                "calendarAdded": ["2026-12-11"],
-            }
-        )
-    )
+    _incremental(candidate)
+    manifest = candidate["qlib"] / INCREMENTAL
 
     def replace_manifest(*args, **kwargs):
         manifest.write_text('{"generationId":"replacement"}')
@@ -444,25 +433,17 @@ def test_active_csi_member_with_historical_price_boundary(mirror, candidate, mod
     (root / "calendars/day.txt").write_text("2026-12-09\n2026-12-10\n2026-12-11\n")
     (root / "instruments/all.txt").write_text("SH600519 2026-12-09 2026-12-11\nSZ000001 2026-12-09 2026-12-09\n")
     if mode != "full_release":
-        (root.parent / ".tag").write_text("2026-12-10")
-        claim = {
-            "sourceCommit": "b" * 32 if mode == "wrong_commit" else "a" * 32,
-            "baseDate": "2026-12-10",
-            "dates": {"SZ000001": ["2026-12-11"]},
-            "lastQuotedDates": {"SZ000001": "2026-12-10" if mode == "wrong_date" else "2026-12-09"},
-        }
-        manifest = {
-            "schemaVersion": 1,
-            "kind": "same_source_dolt_incremental",
-            "status": "validated",
-            "sourceCommit": "a" * 32,
-            "baseReleaseTag": "2026-12-10",
-            "baseDate": "2026-12-10",
-            "targetDate": "2026-12-14" if mode == "wrong_target" else "2026-12-11",
-            "calendarAdded": ["2026-12-11"],
-            "legacyUnquotedCSI": claim if mode != "missing" else {},
-        }
-        (root / ".qlib-dolt-incremental.json").write_text(json.dumps(manifest))
+        manifest = _incremental(candidate, legacy_symbol="SZ000001")
+        claim = manifest["legacyUnquotedCSI"]
+        if mode == "wrong_commit":
+            claim["sourceCommit"] = "b" * 32
+        elif mode == "wrong_date":
+            claim["lastQuotedDates"]["SZ000001"] = "2026-12-10"
+        elif mode == "wrong_target":
+            manifest["targetDate"] = "2026-12-14"
+        elif mode == "missing":
+            manifest.pop("legacyUnquotedCSI")
+        (root / INCREMENTAL).write_text(json.dumps(manifest))
     snap = _snapshot(candidate)
     if mode in ("full_release", "proven"):
         assert _publish(mirror, snap)["ok"]
@@ -660,3 +641,176 @@ def test_optional_status_must_be_safe_for_jsonb(mirror, candidate, old_reader):
         assert latest.data["update_status"] == {"unreadable": True}
     if not old_reader:
         assert snap["qlib"]["update_status"] == {"unreadable": True}
+
+
+@pytest.mark.assets
+def test_incremental_catalog_agrees_with_producer_fixtures(monkeypatch):
+    """Exercise production's complete, partial and advanced-calendar full-release fixtures."""
+    from qp.collect.market import qlib_catalog
+    from qp.collect.qlib_incremental import TAIL_POLICY_HASHES
+
+    upstream = Path(__file__).resolve().parents[3] / "market-data/research-data"
+    monkeypatch.syspath_prepend(str(upstream))
+    fixture = runpy.run_path(str(upstream / "tests/test_qlib_incremental.py"))
+    health = fixture["health"]
+    assert TAIL_POLICY_HASHES == {k: health.canonical_hash(v) for k, v in health.QLIB_TAIL_GAP_EXCEPTIONS.items()}
+    template = fixture["IncrementalQlibTests"]()
+    try:
+        template.setUp()
+        root = template.root
+        (root / "instruments").mkdir()
+        codes = list(dict.fromkeys([s.upper() for s in REF_SYMS] + [f"SH{600000 + i}" for i in range(5000)]))[:5000]
+        for key, rows in {
+            "all": codes,
+            "csi300": codes[:300],
+            "csi500": codes[300:800],
+            "csi800": codes[:800],
+            "csi1000": codes[800:1800],
+            "csiall": codes,
+        }.items():
+            (root / f"instruments/{key}.txt").write_text("".join(f"{s} 2026-09-03 2026-09-08\n" for s in rows))
+        for doc in (template.document, template.partial(), template.partial(recovered=True)):
+            template.write(doc)
+            assert health.qlib_evidence(root)[1] == doc["targetDate"]
+            assert qlib_catalog(root, root / "status.json")["ok"]
+        for field, value in (
+            ("sourceRepository", "someone/else"),
+            ("generationId", None),
+            ("schemaVersion", True),
+            ("sourceRowsSha256", None),
+            ("historicalPrefixes", dict(template.document["historicalPrefixes"], unchanged=False)),
+        ):
+            template.write({**template.document, field: value})
+            with pytest.raises(health.EvidenceError):
+                health.qlib_evidence(root)
+            assert not qlib_catalog(root, root / "status.json")["ok"], field
+        template.path.unlink()
+        with pytest.raises(health.EvidenceError):
+            health.qlib_evidence(root)
+        assert not qlib_catalog(root, root / "status.json")["ok"]
+        for symbol in health.REFERENCES:
+            template.features(symbol, 2)
+        assert health.qlib_evidence(root)[1] == "2026-09-04"
+        assert qlib_catalog(root, root / "status.json")["ok"]
+    finally:
+        template.doCleanups()
+
+
+@pytest.mark.parametrize("field", ["snapshot_db", "feature_dirs", "reference_dates"])
+def test_invalid_required_jsonb_preserves_failure_audit(mirror, candidate, field):
+    snap = _snapshot(candidate)
+    if field == "snapshot_db":
+        snap[field]["rows"][0]["keys"] = ["bad\x00key"]
+    else:
+        snap["qlib"][field] = {"bad\x00key": None}
+    _assert_rejected(mirror, snap, "snapshot_db" if field == "snapshot_db" else "qlib_calendar")
+
+
+def test_literal_nul_escape_in_optional_status_remains_readable(mirror, candidate):
+    status = {"error": r"literal \u0000"}
+    candidate["qlib_status"].write_text(json.dumps(status))
+    snap = _snapshot(candidate)
+    assert snap["qlib"]["update_status"] == status
+    assert _publish(mirror, snap)["ok"]
+
+
+def test_out_of_range_coverage_cannot_use_rounding_tolerance(mirror, candidate):
+    doc = _incremental(candidate)
+    price = doc["priceValidation"]
+    price["coverage"] = price["daily_coverage"][0]["coverage"] = 1 + 1e-13
+    (candidate["qlib"] / INCREMENTAL).write_text(json.dumps(doc))
+    _assert_rejected(mirror, _snapshot(candidate), "qlib_calendar")
+
+
+def test_database_clock_skew_tolerance_accepts_a_small_offset(mirror, candidate):
+    snap = _snapshot(candidate)
+    with Session(mirror) as db:
+        now = db.scalar(select(func.clock_timestamp()))
+    snap["collected_at"] = (now + dt.timedelta(seconds=30)).isoformat()
+    assert _publish(mirror, snap)["ok"]
+
+
+def test_release_and_tag_must_still_match_at_handoff(mirror, candidate):
+    snap = _snapshot(candidate)
+    snap["qlib"]["release"] = "2026-12-09"
+    _assert_rejected(mirror, snap, "qlib_calendar")
+
+
+def test_malformed_unicode_in_manifest_still_hands_off_a_diagnostic(candidate, tmp_path, capsys):
+    from qp.collect.market import main
+
+    doc = _incremental(candidate)
+    doc["sourceRepository"] = "\ud800"
+    (candidate["qlib"] / INCREMENTAL).write_text(json.dumps(doc))
+    inbox = tmp_path / "diagnostic.json"
+    args = ["--out", str(inbox)]
+    for key, path in candidate.items():
+        args.extend(["--" + key.replace("_", "-"), str(path)])
+    assert main(args) == 0
+    assert json.loads(inbox.read_text())["qlib"]["ok"] is False
+    assert "qlib_calendar" in {issue["item"] for issue in json.loads(capsys.readouterr().out)["issues"]}
+
+
+@pytest.mark.parametrize("fault", ["empty", "ended", "extra", "handoff", "legacy_count", "first_listing"])
+def test_incremental_manifest_must_match_physical_memberships(mirror, candidate, fault):
+    root = candidate["qlib"]
+    inventory = root / "instruments/all.txt"
+    index = root / "instruments/csi300.txt"
+    doc = _incremental(candidate, legacy_symbol="SZ000001" if fault == "legacy_count" else None)
+    if fault == "empty":
+        index.write_bytes(b"")
+    elif fault == "ended":
+        index.write_text("SZ000001 2026-12-09 2026-12-10\n")
+    elif fault == "extra":
+        for path in (inventory, index):
+            path.write_text(path.read_text() + "SH600519 2026-12-09 2026-12-11\n")
+    elif fault == "legacy_count":
+        inventory.write_text("SH600519 2026-12-09 2026-12-11\nSZ000001 2026-12-09 2026-12-09\n")
+        doc["indexPriceValidation"]["legacyUnquotedCountsByIndex"]["csi300"] = 0
+    elif fault == "first_listing":
+        doc["indexPriceValidation"].update(firstListingDayMembers=["SZ000001"], usableDailyReturnMembers=0)
+    (root / INCREMENTAL).write_text(json.dumps(doc))
+    snap = _snapshot(candidate)
+    if fault == "handoff":
+        assert snap["qlib"]["ok"]
+        snap["qlib"]["members"]["csi300"].update(rows=[], raw_rows=0, checksum=canon([]), file_sha256=canon([]))
+    _assert_rejected(mirror, snap, "qlib_members:csi300")
+    if fault != "handoff":
+        assert not snap["qlib"]["ok"] and not snap["qlib_summary"]
+
+
+@pytest.mark.parametrize(
+    ("field", "prior", "current"),
+    [("close", 0, 12), ("close", 11, 0), ("low", 11, 0), ("high", 11, 10), ("low", 11, 13), ("amount", 11, -1)],
+)
+def test_incremental_reference_price_must_be_usable(mirror, candidate, field, prior, current):
+    _incremental(candidate)
+    path = candidate["qlib"] / "features/sz000001" / f"{field}.day.bin"
+    path.write_bytes(struct.pack("<4f", 0, 10, prior, current))
+    snap = _snapshot(candidate)
+    _assert_rejected(mirror, snap, "qlib_calendar")
+    assert not snap["qlib"]["ok"] and not snap["qlib_summary"]
+
+
+def test_zero_amount_and_past_members_are_not_false_incremental_mismatches(mirror, candidate):
+    _incremental(candidate)
+    root = candidate["qlib"]
+    index = root / "instruments/csi300.txt"
+    index.write_text(index.read_text() + "SZ000002 2026-12-09 2026-12-10\n")
+    (root / "features/sz000001/amount.day.bin").write_bytes(struct.pack("<4f", 0, 10, 11, 0))
+    assert _publish(mirror, _snapshot(candidate))["ok"]
+
+
+@pytest.mark.parametrize(("prior", "close"), [(0, 12), (11, 0)])
+def test_bad_nonreference_close_cannot_produce_fictitious_breadth(candidate, prior, close):
+    from qp.collect.market import qlib_summary
+
+    root = candidate["qlib"]
+    folder = root / "features/sz000002"
+    folder.mkdir(parents=True)
+    for field in ("close", "high", "low", "amount"):
+        values = (prior, close) if field == "close" else (11, 12)
+        (folder / f"{field}.day.bin").write_bytes(struct.pack("<3f", 0, *values))
+    summary = qlib_summary(root, ["2026-12-09", "2026-12-11"], [["SZ000002", "2026-12-09", "2026-12-11"]], "2026-12-11")
+    assert summary["coverage"] == {"valid": 0, "eligible": 1, "invalid": 1, "ratio": 0.0}
+    assert summary["breadth"]["total"] == 0

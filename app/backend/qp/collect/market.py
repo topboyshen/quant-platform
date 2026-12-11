@@ -33,6 +33,11 @@ import sys
 import time
 from pathlib import Path
 
+if __package__:
+    from . import qlib_incremental
+else:  # Support direct invocation of the stdlib reader as well as python -m qp.collect.market.
+    import qlib_incremental
+
 HOME = Path("/home/ubuntu")
 DEFAULTS = {
     "calendar": HOME / "trading-radar/data/trading_calendar.json",
@@ -46,7 +51,8 @@ DEFAULTS = {
     "cninfo_staging": HOME / "AStock_AI_System/work",
 }
 INDEX_FILES = ("csi300", "csi500", "csi800", "csi1000")
-REF_SYMS = ("sh600000", "sz000001", "sh600519", "sz300750")
+REF_SYMS = qlib_incremental.REFERENCES
+REF_FIELDS = ("close", "high", "low", "amount")
 SNAPSHOT_SCHEMA = "qp.market-legacy.v1"
 READER_CHECK = "market.reader"
 INCREMENTAL = ".qlib-dolt-incremental.json"
@@ -118,6 +124,7 @@ def _catalog_stamp(root: Path) -> tuple:
     """Include the directory inode: incremental updates can exchange trees without changing .tag."""
     paths = [root, root.parent / ".tag", root / ".qlib-release", root / INCREMENTAL]
     paths.append(root / "calendars/day.txt")
+    paths.extend(root / "features" / symbol / f"{field}.day.bin" for symbol in REF_SYMS for field in REF_FIELDS)
     paths.extend(root / f"instruments/{idx}.txt" for idx in ("all", *INDEX_FILES))
     stamp: list[tuple[int, int, int, int, int] | None] = []
     for path in paths:
@@ -168,10 +175,9 @@ def _intervals_valid(rows: list, last: str | None, *, universe: set[str] | None 
             return False
         if last and end > last:
             return False
-        if universe is not None:
-            symbol = symbol.upper()
-            if end == last and symbol not in universe:
-                return False
+        # Serialized member rows must already use the same key as Instrument.symbol.
+        if universe is not None and end == last and symbol not in universe:
+            return False
         if not re.fullmatch(r"(SH|SZ|BJ)[0-9]{6}", symbol) and not (
             universe is not None and last and end < last and re.fullmatch(r"(SH|SZ|BJ)[A-Z][0-9]{5}", symbol)
         ):
@@ -186,35 +192,53 @@ def _intervals_valid(rows: list, last: str | None, *, universe: set[str] | None 
     return True
 
 
-def _incremental_universe(q: dict) -> set[str] | None:
-    """An older price boundary for an active CSI member needs the producer's same-commit evidence."""
-    doc = _object(q["incremental"])
-    cal = q["calendar"]
-    base, commit = doc.get("baseDate"), doc.get("sourceCommit")
+def _generation_valid(q: dict, cal: list[str]) -> bool:
+    tag = q.get("tag")
+    refs, feature_dirs = q.get("reference_dates", {}), q.get("feature_dirs")
+    if not _valid_day(tag) or q.get("release", tag) != tag:
+        return False
+    if not isinstance(refs, dict) or not refs.keys() <= set(REF_SYMS):
+        return False
+    if feature_dirs is not None and (type(feature_dirs) is not int or feature_dirs < 0):
+        return False
+    if "incremental" not in q:
+        # A release's calendar can lead its actual data. Only allow that ambiguity
+        # if every reference confirms a common complete session within the release.
+        if "incremental_checksum" in q:
+            return False
+        if cal[-1] <= tag:
+            return all(day is None or day in cal for day in refs.values())
+        complete = refs.get(REF_SYMS[0])
+        return complete in cal and complete <= tag and all(refs.get(s) == complete for s in REF_SYMS)
+    return (
+        q.get("release") == tag
+        and all(refs.get(s) == cal[-1] for s in REF_SYMS)
+        and qlib_incremental.valid_generation(q["incremental"], tag, cal, q.get("incremental_checksum"))
+    )
+
+
+def _incremental_universe(q: dict) -> set[str]:
+    """The validated legacy claim binds the older boundary to this commit and every added session."""
+    quotes = q["incremental"]["legacyUnquotedCSI"]["lastQuotedDates"]
+    last = q["calendar"][-1]
+    return {a for a, _, end in q["instruments"] if end == quotes.get(a, last)}
+
+
+def _members_match_incremental(q: dict, idx: str, rows: list) -> bool:
+    """Bind the validated inventory claims to actual target-day members, excluding ended intervals."""
+    report = q["incremental"]["indexPriceValidation"]
+    target = report["targetDate"]
+    active = {symbol for symbol, _, end in rows if end == target}
+    listings = {symbol for symbol, start, _ in q["instruments"] if start == target}
     if (
-        doc.get("schemaVersion") != 1
-        or doc.get("kind") != "same_source_dolt_incremental"
-        or doc.get("status") != "validated"
-        or not isinstance(commit, str)
-        or not re.fullmatch("[0-9a-v]{32}", commit)
-        or not q.get("tag")
-        or doc.get("baseReleaseTag") != q["tag"]
-        or doc.get("targetDate") != cal[-1]
-        or base not in cal[:-1]
-        or doc.get("calendarAdded") != cal[cal.index(base) + 1 :]
+        len(active) != report["indexMemberCounts"][idx]
+        or active.intersection(report["firstListingDayMembers"]) != active & listings
     ):
-        return None
-    universe = {a for a, _, end in q["instruments"] if end == cal[-1]}
-    claim = _object(doc.get("legacyUnquotedCSI"))
-    if claim.get("sourceCommit") == commit and claim.get("baseDate") == base:
-        dates = _object(claim.get("dates"))
-        quotes = _object(claim.get("lastQuotedDates"))
-        universe.update(
-            a
-            for a, _, end in q["instruments"]
-            if quotes.get(a) == end and end < base and end in cal and dates.get(a) == doc["calendarAdded"]
-        )
-    return universe
+        return False
+    return all(
+        len(active.intersection(report[category + "Members"])) == report[category + "CountsByIndex"][idx]
+        for category in ("missingQuote", "missingPreviousClose", "legacyUnquoted")
+    )
 
 
 def _catalog_issues(q: dict) -> list[dict]:
@@ -232,6 +256,8 @@ def _catalog_issues(q: dict) -> list[dict]:
         or q.get("error")
     ):
         issues.append(("qlib_calendar", "calendars/day.txt", q.get("error") or "missing_or_invalid_calendar"))
+    elif not _generation_valid(q, cal):
+        issues.append(("qlib_calendar", INCREMENTAL, "invalid_qlib_generation"))
     universe = set()
     if (
         not insts
@@ -241,15 +267,12 @@ def _catalog_issues(q: dict) -> list[dict]:
         or not _intervals_valid(insts, last)
     ):
         issues.append(("qlib_instruments", "instruments/all.txt", "missing_or_invalid_universe"))
-    elif valid_calendar and "incremental" in q and not q.get("error"):
-        allowed = _incremental_universe(q)
-        if allowed is None:
-            issues.append(("qlib_calendar", INCREMENTAL, "invalid_incremental_generation"))
-        else:
-            universe = allowed
+    elif "incremental" in q and not issues:
+        universe = _incremental_universe(q)
     else:
         # Original full releases can include long-unquoted CSI members without an incremental claim.
         universe = {a for a, _, _ in insts}
+    check_claims = "incremental" in q and not issues
     members = _object(q.get("members"))
     for idx in INDEX_FILES:
         member = _object(members.get(idx))
@@ -260,6 +283,7 @@ def _catalog_issues(q: dict) -> list[dict]:
             or not isinstance(rows, list)
             or not _intervals_valid(rows, last, universe=universe)
             or (not rows and member["file_sha256"] != sha256_bytes(b""))
+            or (check_claims and not _members_match_incremental(q, idx, rows))
         ):
             issues.append((f"qlib_members:{idx}", f"instruments/{idx}.txt", "missing_or_invalid_members"))
     return [
@@ -285,12 +309,17 @@ def _text(value: object, limit: int) -> bool:
 
 
 def _valid_json(value: object) -> bool:
-    # Python accepts NaN/Infinity in JSON by default, whereas PostgreSQL JSONB rejects them.
-    try:
-        json.dumps(value, allow_nan=False)
-    except (TypeError, ValueError):
-        return False
-    return True
+    # Check decoded keys and values. A literal backslash followed by u0000 is safe,
+    # whereas PostgreSQL JSONB cannot represent NUL, lone surrogates or nonfinite numbers.
+    if isinstance(value, str):
+        return re.search(r"[\x00\ud800-\udfff]", value) is None
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _valid_json(k) and _valid_json(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(_valid_json(v) for v in value)
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is None or isinstance(value, int)
 
 
 def safe_update_status(value: object) -> dict:
@@ -346,7 +375,7 @@ def _valid_source(name: str, source: dict, rows: list) -> bool:
                 or not 0 <= row["bytes"] < 2**31
                 or (row.get("generated_at") is not None and not _text(row["generated_at"], 40))
                 or not isinstance(row.get("keys", []), list)
-                or not all(isinstance(key, str) for key in row.get("keys", []))
+                or not all(isinstance(key, str) and _valid_json(key) for key in row.get("keys", []))
             ):
                 return False
         key = (day, row.get("symbol") if name == "index_close" else None)
@@ -400,7 +429,8 @@ def qlib_catalog(root: Path, status_path: Path) -> dict:
     members = {}
     for idx in INDEX_FILES:
         lines, sha = read_lines(f"instruments/{idx}.txt")
-        raw_rows = [tuple(ln.split()) for ln in lines]
+        # Fold before deduplication and checksumming. The file hash still covers the original bytes.
+        raw_rows = [tuple(ln.upper().split()) for ln in lines]
         rows = [list(r) for r in sorted(set(raw_rows))]
         members[idx] = {
             "file_sha256": sha,
@@ -428,11 +458,7 @@ def qlib_catalog(root: Path, status_path: Path) -> dict:
                 status["error"] = error[:200]
         except ValueError:
             status = {"unreadable": True}
-    tag = None
-    try:
-        tag = (root.parent / ".tag").read_text().strip()[:64]
-    except OSError:
-        pass
+    tag = (_read(root.parent / ".tag", 128) or b"").decode().strip()
     catalog = {
         "errors": errors,
         "root": str(root),
@@ -448,28 +474,22 @@ def qlib_catalog(root: Path, status_path: Path) -> dict:
         "tag": tag,
     }
     release = root / ".qlib-release"
-    if release.exists() and release.read_text().strip() != tag:
-        catalog["error"] = "release_tag_mismatch"
+    if release.exists() or release.is_symlink():
+        catalog["release"] = (_read(release, 128) or b"").decode().strip()
+        if catalog["release"] != tag:
+            catalog["error"] = "release_tag_mismatch"
     manifest = root / INCREMENTAL
     if manifest.exists() or manifest.is_symlink():
         try:
-            doc = _object(json.loads(_read(manifest, 65_536) or b""))
-        except ValueError:
-            doc = {}
-        catalog["incremental"] = {
-            key: doc.get(key)
-            for key in (
-                "schemaVersion",
-                "kind",
-                "status",
-                "sourceCommit",
-                "baseReleaseTag",
-                "baseDate",
-                "targetDate",
-                "calendarAdded",
-                "legacyUnquotedCSI",
-            )
-        }
+            doc = qlib_incremental.parse_manifest(_read(manifest, 65_536) or b"")
+            # Do not attach an unencodable document to the diagnostic handoff.
+            catalog["incremental_checksum"] = qlib_incremental.checksum(doc)
+            catalog["incremental"] = doc
+        except (ValueError, RecursionError):
+            catalog["error"] = "invalid_incremental_manifest"
+    catalog["reference_dates"] = {
+        s: _reference_date(root, cal, s, incremental="incremental" in catalog) for s in REF_SYMS
+    }
     catalog["ok"] = not _catalog_issues(catalog)
     return catalog
 
@@ -498,23 +518,36 @@ class _Bin:
             return struct.unpack("<f", fh.read(4))[0]
 
 
-def _reference_date(root: Path, cal: list[str], sym: str) -> str | None:
+def _usable_quote(prior: float, close: float, high: float, low: float, amount: float) -> bool:
+    # Match the producer's price constraints on the fields in the reader contract.
+    return 0 < prior < math.inf and 0 < low <= close <= high < math.inf and 0 <= amount < math.inf
+
+
+def _reference_date(root: Path, cal: list[str], sym: str, *, incremental: bool = False) -> str | None:
     try:
-        bins = {f: _Bin(root, sym, f) for f in ("close", "high", "low", "amount")}
-        start = bins["close"].start
-        usable = min(b.length for b in bins.values())
-        for i in range(usable - 1, max(0, usable - 40), -1):
-            vals = (
-                bins["close"].at(i - 1),
-                bins["close"].at(i),
-                bins["high"].at(i),
-                bins["low"].at(i),
-                bins["amount"].at(i),
-            )
-            if all(math.isfinite(v) for v in vals) and 0 <= start + i < len(cal):
+        fields = {}
+        starts = set()
+        for field in REF_FIELDS:
+            raw = _read(root / "features" / sym / f"{field}.day.bin", 4 * 1024 * 1024)
+            if not raw or len(raw) < 8 or len(raw) % 4:
+                return None
+            start = struct.unpack_from("<f", raw)[0]
+            if not math.isfinite(start) or not start.is_integer() or start < 0:
+                return None
+            starts.add(int(start))
+            fields[field] = raw
+        if len(starts) != 1 or len({len(data) for data in fields.values()}) != 1:
+            return None
+        start = starts.pop()
+        length = len(fields["close"]) // 4 - 1
+        if incremental and start + length != len(cal):
+            return None
+        for i in range(min(length, len(cal) - start) - 1, 0, -1):
+            prior = struct.unpack_from("<f", fields["close"], i * 4)[0]
+            quote = {name: struct.unpack_from("<f", data, (i + 1) * 4)[0] for name, data in fields.items()}
+            if _usable_quote(prior, **quote):
                 return cal[start + i]
-    except (OSError, ValueError, struct.error):
-        # A short or disappearing optional feature must not abort the ten required checks.
+    except (ValueError, struct.error):
         return None
     return None
 
@@ -545,7 +578,7 @@ def qlib_summary(root: Path, cal: list[str], insts: list[list[str]], date: str, 
             continue
         c0, c1 = c.at(li - 1), c.at(li)
         h, lo, am = (b.at(li) for b in others)
-        if not all(math.isfinite(v) for v in (c0, c1, h, lo, am)):
+        if not _usable_quote(c0, c1, h, lo, am):
             invalid += 1
             continue
         chg = _f32(_f32(c1 / c0) - 1.0)
@@ -726,8 +759,7 @@ def collect(paths: dict, summary_dates: list[str] | None = None) -> dict:
     if q.get("ok"):
         cal, insts = q["calendar"], q["instruments"]
         dates = set(summary_dates or [])
-        refs = {s: _reference_date(paths["qlib"], cal, s) for s in REF_SYMS}
-        q["reference_dates"] = refs
+        refs = q["reference_dates"]
         common_date = next(iter(refs.values()), None)
         if common_date is not None and all(day == common_date for day in refs.values()):
             dates.add(common_date)

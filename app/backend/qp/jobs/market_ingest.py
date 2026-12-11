@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from qp.collect.market import INDEX_FILES, READER_CHECK, safe_update_status, snapshot_issues
+from qp.jobs.gates import MAX_FUTURE_SKEW
 from qp.jobs.inventory import set_inventory
 from qp.jobs.market_common import RETAIN_DAYS, canon, d, open_days
 from qp.jobs.market_fetch import board_of
@@ -75,8 +76,14 @@ def ingest(s: Session, snap: dict) -> list[dict]:
     # when there is no inventory row yet. A late reader may finish after its successor.
     s.execute(select(func.pg_advisory_xact_lock(20819, 1)))
     if not issues:
+        collected = dt.datetime.fromisoformat(snap["collected_at"])
+        # The wait for the publication lock may outlive the permitted clock skew.
+        # clock_timestamp() reads wall time here, unlike transaction-scoped now().
+        now = s.scalar(select(func.clock_timestamp()))
         published = s.scalar(select(Inventory.at).where(Inventory.kind == READER_CHECK))
-        if published is not None and dt.datetime.fromisoformat(snap["collected_at"]) < published:
+        if collected > now + MAX_FUTURE_SKEW:
+            issues.append({"item": READER_CHECK, "path": "snapshot", "reason": "future_collected_at"})
+        elif published is not None and collected < published:
             issues.append({"item": READER_CHECK, "path": "snapshot", "reason": "older_than_published"})
     if issues:
         for issue in issues:
