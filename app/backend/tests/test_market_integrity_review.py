@@ -5,12 +5,13 @@ import hashlib
 import json
 import struct
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from test_market_publish_p1 import _assert_rejected, _incremental, _publish, _snapshot, _sources
 from test_market_publish_p1 import mirror as mirror
 
-from qp.collect.market import INCREMENTAL, REF_SYMS
+from qp.collect.market import INCREMENTAL, REF_SYMS, canon, collect
 from qp.models.market import IndexMember, Instrument, MarketSummary
 
 DAY = "2026-12-11"
@@ -112,3 +113,154 @@ def test_shifted_nonreference_amount_cannot_move_tomorrows_quote_into_today(mirr
     _assert_rejected(mirror, _snapshot(paths))
     with Session(mirror) as reader:
         assert reader.get(MarketSummary, ("qp", dt.date.fromisoformat(DAY))).data["topAmount"][:1] == expected
+
+
+def test_earlier_incremental_day_cannot_be_hidden_by_a_correct_target(mirror, tmp_path):
+    paths, doc = _tree(tmp_path)
+    root = paths["qlib"]
+    first, base = doc["baseDate"], "2026-12-09"
+    doc.update(baseDate=base, calendarAdded=[first, DAY])
+    doc["legacyUnquotedCSI"]["baseDate"] = doc["indexPriceValidation"]["legacyUnquotedBaseDate"] = base
+    days = doc["priceValidation"]["daily_coverage"]
+    days.insert(0, dict(days[0], target_date=first, reference_dates={s.upper(): first for s in REF_SYMS}))
+    (root / INCREMENTAL).write_text(json.dumps(doc))
+    assert _publish(mirror, _snapshot(paths))["ok"]
+    inventory = root / "instruments/all.txt"
+    inventory.write_text(inventory.read_text().replace(f"{EXTRA} {base}", f"{EXTRA} {first}"))
+    _assert_rejected(mirror, _snapshot(paths), "qlib_instruments")
+
+
+def test_verified_first_day_listing_must_be_present_even_outside_denominator(mirror, tmp_path):
+    paths, doc = _tree(tmp_path)
+    root = paths["qlib"]
+    inventory = root / "instruments/all.txt"
+    inventory.write_text(inventory.read_text().replace(f"{EXTRA} 2026-12-09", f"{EXTRA} {DAY}"))
+    for path in (root / "features" / EXTRA.lower()).glob("*.day.bin"):
+        path.write_bytes(struct.pack("<2f", 2, 14))
+    price = doc["priceValidation"]
+    for row in (price, *price["daily_coverage"]):
+        row.update(eligible=4, valid=4, first_day_listings_checked=1)
+    (root / INCREMENTAL).write_text(json.dumps(doc))
+    assert _publish(mirror, _snapshot(paths))["ok"]
+    inventory.write_text("".join(line for line in inventory.read_text().splitlines(True) if not line.startswith(EXTRA)))
+    _assert_rejected(mirror, _snapshot(paths), "qlib_instruments")
+
+
+@pytest.mark.parametrize(
+    ("field", "incorrect"),
+    [
+        ("source_commit", "f" * 32),
+        ("base_date", "2026-12-09"),
+        ("target_date", "2026-12-10"),
+        ("historical_membership_unchanged", False),
+        ("indices", None),
+        ("target_members", True),
+        ("sha256", "broken"),
+    ],
+)
+def test_index_validator_must_describe_this_generation(mirror, tmp_path, field, incorrect):
+    paths, doc = _tree(tmp_path)
+    root = paths["qlib"]
+    _index_evidence(root, doc)
+    assert _publish(mirror, _snapshot(paths))["ok"]
+    claim = doc["indexValidation"]
+    if field in ("target_members", "sha256"):
+        claim = claim["indices"]["csi500"]
+    claim[field] = incorrect
+    (root / INCREMENTAL).write_text(json.dumps(doc))
+    _assert_rejected(mirror, _snapshot(paths), "qlib_calendar")
+
+
+@pytest.mark.parametrize("fault", ["altered_csiall", "missing_csiall", "handoff_hash"])
+def test_revalidate_constituent_evidence_at_publication(mirror, tmp_path, fault):
+    paths, doc = _tree(tmp_path)
+    root = paths["qlib"]
+    _index_evidence(root, doc)
+    snap = _snapshot(paths)
+    assert _publish(mirror, snap)["ok"]
+    if fault == "altered_csiall":
+        index = root / "instruments/csiall.txt"
+        index.write_text(index.read_text().replace("SZ300750", EXTRA))
+        snap = _snapshot(paths)
+    elif fault == "missing_csiall":
+        snap["qlib"]["members"].pop("csiall", None)
+    else:
+        snap["qlib"]["members"]["csi300"]["file_sha256"] = "f" * 64
+    _assert_rejected(mirror, snap)
+
+
+@pytest.mark.parametrize("fault", ["odd_tail", "different_length", "different_start", "missing_summary", "count"])
+def test_inconsistent_incremental_feature_or_handoff_is_rejected(mirror, tmp_path, fault):
+    paths, _ = _tree(tmp_path)
+    snap = _snapshot(paths)
+    assert _publish(mirror, snap)["ok"]
+    if fault == "missing_summary":
+        snap["qlib_summary"] = []
+    elif fault == "count":
+        snap["qlib_summary"][0]["coverage"].update(eligible=4, valid=4)
+    else:
+        high = paths["qlib"] / "features" / EXTRA.lower() / "high.day.bin"
+        high.write_bytes(
+            {
+                "odd_tail": high.read_bytes() + b"\0",
+                "different_length": struct.pack("<5f", 0, 10, 11, 14, 15),
+                "different_start": struct.pack("<4f", 1, 10, 11, 16),
+            }[fault]
+        )
+        snap = _snapshot(paths)
+    _assert_rejected(mirror, snap, "market.reader")
+
+
+def test_partial_increment_requires_exactly_the_proven_absence(mirror, tmp_path):
+    paths, doc = _tree(tmp_path)
+    root = paths["qlib"]
+    doc["sourceAbsence"]["dates"] = {EXTRA: [DAY]}
+    price = doc["priceValidation"]
+    price.update(sourceAbsentDates={EXTRA: [DAY]}, lastQuotedDate={EXTRA: doc["baseDate"]})
+    for row in (price, *price["daily_coverage"]):
+        row.update(
+            status="partial",
+            valid=4,
+            invalid=1,
+            coverage=0.8,
+            invalid_symbols=[EXTRA],
+            invalid_reasons={EXTRA: ["source_absent_today"]},
+        )
+    (root / INCREMENTAL).write_text(json.dumps(doc))
+    for field in (root / "features" / EXTRA.lower()).glob("*.day.bin"):
+        field.write_bytes(struct.pack("<4f", 0, 10, 11, float("nan")))
+    snap = _snapshot(paths)
+    assert _publish(mirror, snap)["ok"]
+    assert snap["qlib_summary"][0]["coverage"] == {"eligible": 5, "valid": 4, "invalid": 1, "ratio": 0.8}
+    snap["qlib_summary"][0]["invalid_symbols"] = ["SH600000"]
+    _assert_rejected(mirror, snap, "market.reader")
+
+
+def test_handoff_rows_cannot_drift_from_original_index_bytes(mirror, tmp_path):
+    paths, doc = _tree(tmp_path)
+    _index_evidence(paths["qlib"], doc)
+    snap = _snapshot(paths)
+    assert _publish(mirror, snap)["ok"]
+    indices = snap["qlib"]["members"]
+    a, b = indices["csi300"], indices["csi500"]
+    a["rows"], b["rows"] = b["rows"], a["rows"]
+    # A second producer may have normalized the wrong rows, retaining the
+    # original raw digests and generating internally consistent row checksums.
+    for idx in ("csi300", "csi500"):
+        indices[idx]["checksum"] = canon([idx + "|" + "|".join(indices[idx]["rows"][0])])
+    _assert_rejected(mirror, snap, "qlib_members:csi300")
+
+
+def test_entire_nonreference_feature_range_must_fit_in_calendar(mirror, tmp_path):
+    paths, _ = _tree(tmp_path)
+    assert _publish(mirror, _snapshot(paths))["ok"]
+    for field in (paths["qlib"] / "features" / EXTRA.lower()).glob("*.day.bin"):
+        field.write_bytes(struct.pack("<4f", 1, 10, 11, 14))
+    _assert_rejected(mirror, _snapshot(paths), "market.reader")
+
+
+def test_diagnostic_dates_cannot_displace_incremental_target(tmp_path):
+    paths, _ = _tree(tmp_path)
+    snap = collect(paths, summary_dates=["2026-12-14", "2026-12-15", "2026-12-16"])
+    assert len(snap["qlib_summary"]) == 3
+    assert [row["date"] for row in snap["qlib_summary"] if row["ok"]] == [DAY]

@@ -13,6 +13,13 @@ import math
 import re
 
 REFERENCES = ("sh600000", "sz000001", "sh600519", "sz300750")
+INDEX_SOURCES = {
+    "csi300": "399300.SZ",
+    "csi500": "000905.SH",
+    "csi800": "000906.SH",
+    "csi1000": "000852.SH",
+    "csiall": "000985.SH",
+}
 SYMBOL = re.compile(r"(?:SH|SZ|BJ)[0-9]{6}")
 # Canonical hashes of data_health.QLIB_TAIL_GAP_EXCEPTIONS, including the exact dates,
 # exchange evidence and resumption row. A new policy must be reviewed before import.
@@ -159,12 +166,23 @@ def _check_indexes(doc: dict, calendar: list[str], missing: dict) -> str:
     priced, usable = index["uniqueMembersWithPrices"], index["usableDailyReturnMembers"]
     _require(_count(priced) and priced == unique - len(old | absent))
     _require(_count(usable) and usable == unique - len(old | absent | prior | first))
-    names = {"csi300", "csi500", "csi800", "csi1000", "csiall"}
+    names = set(INDEX_SOURCES)
     inventory = index["indexMemberCounts"]
     _require(isinstance(inventory, dict) and set(inventory) == names)
     _require(
         all(_count(n, minimum=1) and n <= unique for n in inventory.values()) and sum(inventory.values()) >= unique
     )
+    # Older v1 documents have counts only. Never downgrade a present
+    # generation-bound producer proof to the older contract.
+    if "indexValidation" in doc:
+        proof = doc["indexValidation"]
+        _require(proof["source_commit"] == doc["sourceCommit"] and proof["base_date"] == doc["baseDate"])
+        _require(proof["target_date"] == calendar[-1] and proof["historical_membership_unchanged"] is True)
+        _require(isinstance(proof["indices"], dict) and set(proof["indices"]) == names)
+        for name, entry in proof["indices"].items():
+            _require(entry.get("source_index", INDEX_SOURCES[name]) == INDEX_SOURCES[name])
+            _require(_count(entry["target_members"]) and entry["target_members"] == inventory[name])
+            _require(re.fullmatch("[0-9a-f]{64}", entry["sha256"]))
     for key, affected in (
         ("missingQuoteCountsByIndex", absent),
         ("missingPreviousCloseCountsByIndex", prior),

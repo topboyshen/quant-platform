@@ -433,12 +433,12 @@ def test_active_csi_member_with_historical_price_boundary(mirror, candidate, mod
     (root / "calendars/day.txt").write_text("2026-12-09\n2026-12-10\n2026-12-11\n")
     (root / "instruments/all.txt").write_text("SH600519 2026-12-09 2026-12-11\nSZ000001 2026-12-09 2026-12-09\n")
     if mode != "full_release":
-        manifest = _incremental(candidate, legacy_symbol="SZ000001")
+        manifest = _incremental(candidate, legacy_symbol="SZ000002")
         claim = manifest["legacyUnquotedCSI"]
         if mode == "wrong_commit":
             claim["sourceCommit"] = "b" * 32
         elif mode == "wrong_date":
-            claim["lastQuotedDates"]["SZ000001"] = "2026-12-10"
+            claim["lastQuotedDates"]["SZ000002"] = "2026-12-10"
         elif mode == "wrong_target":
             manifest["targetDate"] = "2026-12-14"
         elif mode == "missing":
@@ -458,6 +458,15 @@ def _incremental(paths, *, legacy_symbol=None):
     (root / "calendars/day.txt").write_text(f"2026-12-09\n{base}\n{target}\n")
     for tag in (root.parent / ".tag", root / ".qlib-release"):
         tag.write_text(base)
+    # All four required, quoted references are in the market denominator. A
+    # long-unquoted CSI member is an additional, distinct historical instrument.
+    inventory = "".join(f"{symbol.upper()} 2026-12-09 {target}\n" for symbol in REF_SYMS)
+    if legacy_symbol:
+        inventory += f"{legacy_symbol} 2026-12-09 2026-12-09\n"
+        for idx in INDEX_FILES:
+            (root / f"instruments/{idx}.txt").write_text(f"{legacy_symbol} 2026-12-09 {target}\n")
+    (root / "instruments/all.txt").write_text(inventory)
+    (root / "instruments/csiall.txt").write_bytes((root / "instruments/csi300.txt").read_bytes())
     for symbol in REF_SYMS:
         folder = root / "features" / symbol
         folder.mkdir(parents=True)
@@ -754,18 +763,15 @@ def test_malformed_unicode_in_manifest_still_hands_off_a_diagnostic(candidate, t
 @pytest.mark.parametrize("fault", ["empty", "ended", "extra", "handoff", "legacy_count", "first_listing"])
 def test_incremental_manifest_must_match_physical_memberships(mirror, candidate, fault):
     root = candidate["qlib"]
-    inventory = root / "instruments/all.txt"
     index = root / "instruments/csi300.txt"
-    doc = _incremental(candidate, legacy_symbol="SZ000001" if fault == "legacy_count" else None)
+    doc = _incremental(candidate, legacy_symbol="SZ000002" if fault == "legacy_count" else None)
     if fault == "empty":
         index.write_bytes(b"")
     elif fault == "ended":
         index.write_text("SZ000001 2026-12-09 2026-12-10\n")
     elif fault == "extra":
-        for path in (inventory, index):
-            path.write_text(path.read_text() + "SH600519 2026-12-09 2026-12-11\n")
+        index.write_text(index.read_text() + "SH600519 2026-12-09 2026-12-11\n")
     elif fault == "legacy_count":
-        inventory.write_text("SH600519 2026-12-09 2026-12-11\nSZ000001 2026-12-09 2026-12-09\n")
         doc["indexPriceValidation"]["legacyUnquotedCountsByIndex"]["csi300"] = 0
     elif fault == "first_listing":
         doc["indexPriceValidation"].update(firstListingDayMembers=["SZ000001"], usableDailyReturnMembers=0)

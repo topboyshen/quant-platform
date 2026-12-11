@@ -8,10 +8,13 @@ research-data qlib_summary.qlib_market) by seeking into *.day.bin files (no copy
 The v1 mirror consumes calendar/index JSON, core and snapshot SQLite rows, and six Qlib
 files (day, all and the four INDEX_FILES). Each must have rows except for a genuinely
 empty index file, whose file digest distinguishes an exit from an unavailable file.
+Incremental trees also supply csiall as validation evidence for the five-index union.
+Only the original four indices are mirrored.
 Stopping a legacy producer leaves its frozen files in this contract (M9 phase 2, §12).
 Removing a source requires changing the manifest and reconciliation together. We do
 not require equal as-of dates across independent sources. Health, CNINFO, Qlib update
 status and optional shadow summaries do not replace any of the ten reconciliations.
+The incremental target summary also corroborates the claimed price coverage.
 
 The CLI exits successfully once it atomically hands off even an incomplete snapshot.
 qp-market-read.service runs the importer via OnSuccess so failures reach the job log.
@@ -126,7 +129,7 @@ def _catalog_stamp(root: Path) -> tuple:
     paths = [root, root.parent / ".tag", root / ".qlib-release", root / INCREMENTAL]
     paths.append(root / "calendars/day.txt")
     paths.extend(root / "features" / symbol / f"{field}.day.bin" for symbol in REF_SYMS for field in REF_FIELDS)
-    paths.extend(root / f"instruments/{idx}.txt" for idx in ("all", *INDEX_FILES))
+    paths.extend(root / f"instruments/{idx}.txt" for idx in ("all", *qlib_incremental.INDEX_SOURCES))
     stamp: list[tuple[int, int, int, int, int] | None] = []
     for path in paths:
         try:
@@ -137,15 +140,18 @@ def _catalog_stamp(root: Path) -> tuple:
     return tuple(stamp)
 
 
-def _lines(path: Path) -> tuple[list[str], str | None, str | None]:
+def _catalog_text(path: Path) -> tuple[str, str | None, str | None]:
     raw = _read(path)
     if raw is None:
-        return [], None, "missing" if not path.exists() else "unreadable"
+        return "", None, "missing" if not path.exists() else "unreadable"
     try:
-        lines = [ln.strip() for ln in raw.decode().splitlines() if ln.strip()]
+        return raw.decode(), sha256_bytes(raw), None
     except UnicodeError:
-        return [], None, "unreadable"
-    return lines, sha256_bytes(raw), None
+        return "", None, "unreadable"
+
+
+def _member_rows(text: str) -> list[list[str]]:
+    return [line.upper().split() for line in text.splitlines() if line.strip()]
 
 
 def _valid_day(day: object) -> TypeGuard[str]:
@@ -220,6 +226,22 @@ def _generation_valid(q: dict, cal: list[str]) -> bool:
     )
 
 
+def _inventory_matches_incremental(q: dict) -> bool:
+    """Match the producer's per-session denominator, counting first-day listings separately."""
+    for report in q["incremental"]["priceValidation"]["daily_coverage"]:
+        day = report["target_date"]
+        eligible = {symbol for symbol, start, end in q["instruments"] if start < day <= end}
+        listings = sum(start == day for _, start, _ in q["instruments"])
+        if (
+            len(eligible) != report["eligible"]
+            or listings != report["first_day_listings_checked"]
+            or not eligible.issuperset(report["reference_dates"])
+            or not eligible.issuperset(report["invalid_symbols"])
+        ):
+            return False
+    return True
+
+
 def _incremental_universe(q: dict) -> set[str]:
     """The validated legacy claim binds the older boundary to this commit and every added session."""
     quotes = q["incremental"]["legacyUnquotedCSI"]["lastQuotedDates"]
@@ -229,18 +251,44 @@ def _incremental_universe(q: dict) -> set[str]:
 
 def _members_match_incremental(q: dict, idx: str, rows: list) -> bool:
     """Bind the validated inventory claims to actual target-day members, excluding ended intervals."""
-    report = q["incremental"]["indexPriceValidation"]
+    doc = q["incremental"]
+    member = q["members"][idx]
+    if "indexValidation" in doc and doc["indexValidation"]["indices"][idx]["sha256"] != member["file_sha256"]:
+        return False
+    # A digest over producer bytes and a checksum over normalized rows are
+    # independent claims until we reconstruct one from the other at handoff.
+    raw = member.get("source_text")
+    if not isinstance(raw, str) or not _valid_json(raw) or sha256_bytes(raw.encode()) != member["file_sha256"]:
+        return False
+    report = doc["indexPriceValidation"]
     target = report["targetDate"]
     active = {symbol for symbol, _, end in rows if end == target}
     listings = {symbol for symbol, start, _ in q["instruments"] if start == target}
     if (
-        len(active) != report["indexMemberCounts"][idx]
+        member.get("raw_rows") != len(rows)
+        or sorted(_member_rows(raw)) != rows
+        or member["checksum"] != canon(sorted(f"{idx}|{'|'.join(row)}" for row in rows))
+        or len(active) != report["indexMemberCounts"][idx]
         or active.intersection(report["firstListingDayMembers"]) != active & listings
     ):
         return False
     return all(
         len(active.intersection(report[category + "Members"])) == report[category + "CountsByIndex"][idx]
         for category in ("missingQuote", "missingPreviousClose", "legacyUnquoted")
+    )
+
+
+def _member_union_matches_incremental(q: dict) -> bool:
+    report = q["incremental"]["indexPriceValidation"]
+    union = {
+        symbol
+        for name in qlib_incremental.INDEX_SOURCES
+        for symbol, _, end in q["members"][name]["rows"]
+        if end == report["targetDate"]
+    }
+    return len(union) == report["uniqueMembers"] and all(
+        union.issuperset(report[category + "Members"])
+        for category in ("missingQuote", "missingPreviousClose", "legacyUnquoted", "firstListingDay")
     )
 
 
@@ -272,12 +320,14 @@ def _catalog_issues(q: dict) -> list[dict]:
         issues.append(("qlib_instruments", "instruments/all.txt", "missing_or_invalid_universe"))
     elif "incremental" in q and not issues:
         universe = _incremental_universe(q)
+        if not _inventory_matches_incremental(q):
+            issues.append(("qlib_instruments", "instruments/all.txt", "incremental_inventory_mismatch"))
     else:
         # Original full releases can include long-unquoted CSI members without an incremental claim.
         universe = {a for a, _, _ in insts}
     check_claims = "incremental" in q and not issues
     members = _object(q.get("members"))
-    for idx in INDEX_FILES:
+    for idx in qlib_incremental.INDEX_SOURCES if check_claims else INDEX_FILES:
         member = _object(members.get(idx))
         rows = member.get("rows")
         if (
@@ -288,7 +338,11 @@ def _catalog_issues(q: dict) -> list[dict]:
             or (not rows and member["file_sha256"] != sha256_bytes(b""))
             or (check_claims and not _members_match_incremental(q, idx, rows))
         ):
-            issues.append((f"qlib_members:{idx}", f"instruments/{idx}.txt", "missing_or_invalid_members"))
+            # csiall is part of the generation check, with no separate mirror or audit item.
+            item = f"qlib_members:{idx}" if idx in INDEX_FILES else "qlib_calendar"
+            issues.append((item, f"instruments/{idx}.txt", "missing_or_invalid_members"))
+    if check_claims and not issues and not _member_union_matches_incremental(q):
+        issues.append(("qlib_calendar", INCREMENTAL, "incremental_index_union_mismatch"))
     return [
         {"item": item, "path": f"{q.get('root', '')}/{path}", "reason": errors.get(path, reason)}
         for item, path, reason in issues
@@ -388,6 +442,32 @@ def _valid_source(name: str, source: dict, rows: list) -> bool:
     return True
 
 
+def _summaries_match_incremental(doc: dict, summaries: list[dict]) -> bool:
+    """The target must be observed. Any other added sessions we publish need the same checks."""
+    reports = {row["target_date"]: row for row in doc["priceValidation"]["daily_coverage"]}
+    observed = set()
+    for summary in summaries:
+        day = summary.get("date")
+        if not isinstance(day, str) or day not in reports:
+            continue
+        report = reports[day]
+        counts = _object(summary.get("coverage"))
+        if (
+            day in observed
+            or summary.get("ok") is not True
+            or summary.get("structure_errors") != 0
+            or summary.get("invalid_symbols") != sorted(report["invalid_symbols"])
+            or any(
+                type(counts.get(key)) is not int or counts[key] != report[key]
+                for key in ("eligible", "valid", "invalid")
+            )
+            or counts.get("ratio") != round(report["valid"] / report["eligible"], 6)
+        ):
+            return False
+        observed.add(day)
+    return doc["targetDate"] in observed
+
+
 def snapshot_issues(snap: dict) -> list[dict]:
     """The v1 mirror has ten reconciliations. Frozen historical rows remain valid inputs."""
     issues = []
@@ -414,33 +494,45 @@ def snapshot_issues(snap: dict) -> list[dict]:
     catalog_issues = _catalog_issues(q)
     if (q.get("ok") is not True or not isinstance(q.get("root"), str)) and not catalog_issues:
         catalog_issues.append({"item": "qlib_calendar", "path": str(q.get("root") or "qlib"), "reason": "unavailable"})
+    if (
+        not issues
+        and not catalog_issues
+        and "incremental" in q
+        and not _summaries_match_incremental(q["incremental"], summaries)
+    ):
+        issues.append({"item": READER_CHECK, "path": "qlib_summary", "reason": "incremental_coverage_mismatch"})
     return issues + catalog_issues
 
 
 def qlib_catalog(root: Path, status_path: Path) -> dict:
     errors = {}
 
-    def read_lines(path: str) -> tuple[list[str], str | None]:
-        lines, sha, error = _lines(root / path)
+    def read_text(path: str) -> tuple[str, str | None]:
+        text, sha, error = _catalog_text(root / path)
         if error:
             errors[path] = error
-        return lines, sha
+        return text, sha
 
-    cal, cal_sha = read_lines("calendars/day.txt")
-    inst_lines, inst_sha = read_lines("instruments/all.txt")
-    insts = [ln.split() for ln in inst_lines]
+    calendar_text, cal_sha = read_text("calendars/day.txt")
+    cal = [line.strip() for line in calendar_text.splitlines() if line.strip()]
+    inventory_text, inst_sha = read_text("instruments/all.txt")
+    insts = [line.split() for line in inventory_text.splitlines() if line.strip()]
     members = {}
-    for idx in INDEX_FILES:
-        lines, sha = read_lines(f"instruments/{idx}.txt")
+    manifest = root / INCREMENTAL
+    incremental = manifest.exists() or manifest.is_symlink()
+    for idx in qlib_incremental.INDEX_SOURCES if incremental else INDEX_FILES:
+        text, sha = read_text(f"instruments/{idx}.txt")
         # Fold before deduplication and checksumming. The file hash still covers the original bytes.
-        raw_rows = [tuple(ln.upper().split()) for ln in lines]
-        rows = [list(r) for r in sorted(set(raw_rows))]
+        raw_rows = _member_rows(text)
+        rows = [list(r) for r in sorted(set(map(tuple, raw_rows)))]
         members[idx] = {
             "file_sha256": sha,
             "rows": rows,
             "raw_rows": len(raw_rows),
             "checksum": canon(sorted(f"{idx}|{'|'.join(row)}" for row in rows)),
         }
+        if incremental:
+            members[idx]["source_text"] = text
     try:
         feature_dirs = sum(1 for _ in os.scandir(root / "features"))
     except OSError:
@@ -481,8 +573,7 @@ def qlib_catalog(root: Path, status_path: Path) -> dict:
         catalog["release"] = (_read(release, 128) or b"").decode().strip()
         if catalog["release"] != tag:
             catalog["error"] = "release_tag_mismatch"
-    manifest = root / INCREMENTAL
-    if manifest.exists() or manifest.is_symlink():
+    if incremental:
         try:
             doc = qlib_incremental.parse_manifest(_read(manifest, 65_536) or b"")
             # Do not attach an unencodable document to the diagnostic handoff.
@@ -513,7 +604,9 @@ class _Bin:
         if not math.isfinite(start) or not start.is_integer() or start < 0:
             raise ValueError("bad header")
         self.start = int(start)
-        self.length = (self.path.stat().st_size - 4) // 4
+        self.length, remainder = divmod(self.path.stat().st_size - 4, 4)
+        if remainder or self.length < 1:
+            raise ValueError("incomplete field")
 
     def at(self, i: int) -> float:
         with open(self.path, "rb") as fh:
@@ -559,7 +652,8 @@ def qlib_summary(root: Path, cal: list[str], insts: list[list[str]], date: str, 
     if date not in cal:
         return {"ok": False, "date": date, "error": "date_not_in_calendar"}
     di = cal.index(date)
-    up = down = flat = invalid = eligible = 0
+    up = down = flat = eligible = 0
+    invalid = []
     rows = []
     errors = 0
     for sym, sd, ed in insts:
@@ -572,17 +666,22 @@ def qlib_summary(root: Path, cal: list[str], insts: list[list[str]], date: str, 
             others = [_Bin(root, s, f) for f in ("high", "low", "amount")]
         except (OSError, ValueError):
             errors += 1
-            invalid += 1
+            invalid.append(sym)
             continue
         li = di - c.start
-        if li < 1 or any(li >= b.length for b in [c, *others]):
+        # A common row number is meaningful only on the same field timeline.
+        if (
+            not 1 <= li < c.length
+            or c.start + c.length > len(cal)
+            or any((b.start, b.length) != (c.start, c.length) for b in others)
+        ):
             errors += 1
-            invalid += 1
+            invalid.append(sym)
             continue
         c0, c1 = c.at(li - 1), c.at(li)
         h, lo, am = (b.at(li) for b in others)
         if not _usable_quote(c0, c1, h, lo, am):
-            invalid += 1
+            invalid.append(sym)
             continue
         chg = _f32(_f32(c1 / c0) - 1.0)
         if chg > 1e-4:
@@ -597,7 +696,8 @@ def qlib_summary(root: Path, cal: list[str], insts: list[list[str]], date: str, 
     out = {
         "ok": True,
         "date": date,
-        "coverage": {"valid": len(rows), "eligible": eligible, "invalid": invalid, "ratio": round(coverage, 6)},
+        "coverage": {"valid": len(rows), "eligible": eligible, "invalid": len(invalid), "ratio": round(coverage, 6)},
+        "invalid_symbols": sorted(invalid),
         "breadth": {"up": up, "down": down, "flat": flat, "total": up + down + flat},
         "structure_errors": errors,
         "topGainers": [{"sym": r[0], "chg": round(r[1] * 100, 2)} for r in rows[:10]],
@@ -769,6 +869,10 @@ def collect(paths: dict, summary_dates: list[str] | None = None) -> dict:
         core_rows = (snap.get("core_market") or {}).get("rows") or []
         if core_rows:
             dates.add(core_rows[-1]["date"])
+        # Extra diagnostic dates must not crowd out the incremental target.
+        if "incremental" in q:
+            target = q["incremental"]["targetDate"]
+            dates = set(sorted(dates - {target})[-2:]) | {target}
         for d in sorted(dates)[-3:]:
             try:
                 sums.append(qlib_summary(paths["qlib"], cal, insts, d, tag=q.get("tag")))
