@@ -23,6 +23,31 @@ provider 路径或 URL 确认来源，文件名相似的订阅可能属于不同
 11 月 27 日备份中的生产订阅地址经香港返回 HTTP 401，直连返回 HTTP 403。
 这些响应未给出账号到期或欠费的证据。
 
+同日上午，更新后的授权地址经生产代理返回 HTTP 200。供应方报告账户有效且有流量余额，
+返回的配置与 12 月 7 日缓存逐字节相同，共 82 个 Shadowsocks 节点和三个入口域名。
+按生产解析方式，以及在隔离端口复现订阅的节点别名和 DNS 后，两轮均为 0/82 直连可用。
+代表节点的实际拨号使用了别名对应的公网地址。日本节点的一次连接在生产网卡上发出
+6 个 TCP SYN，等待 6 秒均未收到 SYN-ACK 或 RST。现场能定位到 TCP 握手阶段，
+仅凭这些观测无法判定连接在哪一侧被丢弃。
+
+### 订阅刷新
+
+`qp-telegram-subscription-refresh.timer` 每小时通过生产代理获取候选清单。
+凭据文件为 `/etc/mihomo/telegram-subscription.url`，权限 `root:mihomo 0640`。
+服务验证 HTTPS、节点和相关域名映射后，原子更新私有候选文件
+`/var/lib/qp-telegram-subscription/candidate.yaml`。获取或校验失败会保留上次成功的文件。
+候选包含节点及其关联的 hosts 别名。供应商 DNS 属于其完整客户端配置，若单独验证，
+应在隔离端口复现。候选通过生产机到 Telegram 的 HTTPS 测试后再接入正式路由。
+
+程序安装在 `/usr/local/libexec/qp-telegram-subscription-refresh`，对应 service 和 timer
+安装在 `/etc/systemd/system`。以下命令可核对最近一次下载时间和结果。
+
+```bash
+systemctl list-timers qp-telegram-subscription-refresh.timer
+journalctl -u qp-telegram-subscription-refresh.service -n 10
+sudo -u mihomo /usr/bin/python3 -IB /usr/local/libexec/qp-telegram-subscription-refresh --check-age
+```
+
 ## 上线顺序
 
 1. 在生产主机用系统 Python 和 PyYAML 运行 `deploy/bin/qp-telegram-routes --out <新的私有候选文件>`。

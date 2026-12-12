@@ -1,0 +1,237 @@
+#!/usr/bin/python3
+"""Fetch the authorized subscription into a private candidate cache."""
+
+import argparse
+import fcntl
+import fnmatch
+import http.client
+import ipaddress
+import json
+import os
+import re
+import ssl
+import stat
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+import yaml
+
+URL_FILE = Path("/etc/mihomo/telegram-subscription.url")
+CANDIDATE = Path("/var/lib/qp-telegram-subscription/candidate.yaml")
+HOST = "huaikhwang.central-world.org"
+PATH = "/api/v1/trails/bolster"
+MAX_BYTES = 2 * 1024 * 1024
+MAX_AGE = 2 * 3600 + 15 * 60
+
+
+class RefreshError(Exception):
+    """Only fixed diagnostic codes and integer HTTP statuses belong in logs."""
+
+
+def request_target(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), "rb") as stream:
+        mode = os.fstat(stream.fileno()).st_mode
+        if not stat.S_ISREG(mode) or mode & 0o027:
+            raise RefreshError("credential_permissions")
+        raw = stream.read(4097)
+    url = raw.removesuffix(b"\n").removesuffix(b"\r")
+    if len(raw) > 4096 or not re.fullmatch(rb"[!-~]+", url) or b"#" in url:
+        raise RefreshError("credential_format")
+    parts = urlsplit(url.decode("ascii"))
+    if parts.scheme != "https" or parts.netloc.lower() not in (HOST, HOST + ":443") or parts.path != PATH:
+        raise RefreshError("credential_origin")
+    query = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True, max_num_fields=3)
+    params = dict(query)
+    if set(params) != {"token", "np", "target"} or not params["token"] or params["target"] != "clashmeta":
+        raise RefreshError("credential_query")
+    return PATH + "?" + parts.query
+
+
+def download(target):
+    # CONNECT contains only the hostname. The request path is sent inside verified TLS.
+    conn = http.client.HTTPSConnection("127.0.0.1", 7890, timeout=15, context=ssl.create_default_context())
+    try:
+        conn.set_tunnel(HOST, 443)
+        conn.request("GET", target, headers={"User-Agent": "clash.meta", "Accept-Encoding": "identity"})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise RefreshError(f"http_{response.status:d}")
+            if response.getheader("Content-Encoding", "identity").lower() != "identity":
+                raise RefreshError("unsupported_encoding")
+            length = response.getheader("Content-Length")
+            if length is not None and (not re.fullmatch(r"[0-9]{1,10}", length) or int(length) > MAX_BYTES):
+                raise RefreshError("response_size")
+            body = response.read(MAX_BYTES + 1)
+            if len(body) > MAX_BYTES or (length is not None and len(body) != int(length)):
+                raise RefreshError("response_size")
+            return body
+    finally:
+        conn.close()
+
+
+class SubscriptionLoader(yaml.SafeLoader):
+    def compose_node(self, parent, index):
+        # Reject aliases before YAML merge expansion on untrusted profiles.
+        if self.check_event(yaml.AliasEvent):
+            raise RefreshError("yaml_alias")
+        return super().compose_node(parent, index)
+
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep)
+        if len(mapping) != len(node.value):
+            raise RefreshError("duplicate_key")
+        return mapping
+
+
+def endpoint_host(value):
+    if not isinstance(value, str) or not value.isascii():
+        raise RefreshError("node_host")
+    host = value.removesuffix(".").lower()
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        labels = host.split(".")
+        if len(host) > 253 or len(labels) < 2 or not re.match(r"[a-z]", labels[-1]):
+            raise RefreshError("node_domain") from None
+        if any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels):
+            raise RefreshError("node_domain") from None
+        if host.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+            raise RefreshError("node_local_endpoint") from None
+    else:
+        if not address.is_global or address.is_multicast or "%" in host:
+            raise RefreshError("node_local_endpoint")
+    return host
+
+
+def node_hosts(doc, servers):
+    source = doc.get("hosts", {})
+    if not isinstance(source, dict) or any(not isinstance(key, str) for key in source):
+        raise RefreshError("hosts_schema")
+    exact = {}
+    patterns = []
+    for key, value in source.items():
+        key = key.removesuffix(".").lower()
+        if key.startswith(("+.", ".")) or any(char in key for char in "*?["):
+            patterns.append(key)
+        elif key in exact:
+            raise RefreshError("ambiguous_host")
+        else:
+            exact[key] = value
+    result = {}
+    for server in servers:
+        host = server
+        visited = set()
+        while True:
+            if host in visited:
+                raise RefreshError("host_alias_cycle")
+            if host in result:
+                break  # A previous walk has already checked this entire chain.
+            if host not in exact:
+                for pattern in patterns:
+                    if pattern.startswith(("+.", ".")):
+                        suffix = pattern.lstrip("+.")
+                        matches = host == suffix or host.endswith("." + suffix)
+                    else:
+                        matches = fnmatch.fnmatchcase(host, pattern)
+                    if matches:
+                        raise RefreshError("unsupported_node_host_pattern")
+                break
+            visited.add(host)
+            target = endpoint_host(exact[host])
+            result[host] = target
+            host = target
+    return result
+
+
+def node_data(body):
+    doc = yaml.load(body, Loader=SubscriptionLoader)
+    nodes = doc.get("proxies") if isinstance(doc, dict) else None
+    if not isinstance(nodes, list) or not nodes or len(nodes) > 2048:
+        raise RefreshError("node_list")
+    required = {"name", "type", "server", "port", "cipher", "password"}
+    allowed = required | {"udp", "plugin", "plugin-opts"}
+    names = set()
+    servers = set()
+    for node in nodes:
+        if not isinstance(node, dict) or not required <= node.keys() <= allowed or node["type"] != "ss":
+            raise RefreshError("node_schema")
+        for key in ("name", "server", "password", "cipher"):
+            value = node[key]
+            if not isinstance(value, str) or not value or not value.isprintable():
+                raise RefreshError("node_field")
+        servers.add(endpoint_host(node["server"]))
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", node["cipher"]):
+            raise RefreshError("node_cipher")
+        if type(node["port"]) is not int or not 1 <= node["port"] <= 65535 or type(node.get("udp", False)) is not bool:
+            raise RefreshError("node_port_or_udp")
+        if "plugin" in node or "plugin-opts" in node:
+            opts = node.get("plugin-opts")
+            if node.get("plugin") != "obfs" or not isinstance(opts, dict) or set(opts) != {"mode", "host"}:
+                raise RefreshError("node_plugin")
+            if opts["mode"] not in ("http", "tls") or not isinstance(opts["host"], str) or not re.fullmatch(
+                r"[A-Za-z0-9.:_-]+", opts["host"]
+            ):
+                raise RefreshError("node_plugin_options")
+        if node["name"] in names:
+            raise RefreshError("duplicate_node")
+        names.add(node["name"])
+    hosts = node_hosts(doc, sorted(servers))
+    # Keep endpoint aliases for isolated testing. The profile's own DNS listener and
+    # proxy-server-nameserver (which may point back at that listener) are never adopted.
+    candidate = {"proxies": nodes, "hosts": hosts}
+    return (json.dumps(candidate, ensure_ascii=False) + "\n").encode(), len(nodes), len(hosts)
+
+
+def write_candidate(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".candidate-", delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def cache_age(path):
+    try:
+        return int(time.time() - path.stat().st_mtime)
+    except FileNotFoundError:
+        return None
+
+
+def run(check_age=False, url_file=URL_FILE, candidate=CANDIDATE):
+    try:
+        if check_age:
+            age = cache_age(candidate)
+            print(f"candidate_age_seconds={age if age is not None else 'missing'}")
+            return 0 if age is not None and 0 <= age <= MAX_AGE else 1
+        lock = os.open(candidate.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            data, count, aliases = node_data(download(request_target(url_file)))
+            write_candidate(candidate, data)
+            os.fsync(lock)
+        finally:
+            os.close(lock)
+    except Exception as exc:
+        # Parser/transport exceptions may quote the URL, a node password or subscription content.
+        reason = str(exc) if isinstance(exc, RefreshError) else type(exc).__name__
+        try:
+            age = cache_age(candidate)
+        except OSError:
+            age = None
+        print(f"refresh_error={reason} candidate_age_seconds={age if age is not None else 'missing'}", file=sys.stderr)
+        return 1
+    print(f"http_status=200 nodes={count} host_aliases={aliases} dns=local profile_dns=discarded candidate_age_seconds=0")
+    return 0
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-age", action="store_true", help="Check the last successful refresh, without networking")
+    sys.exit(run(parser.parse_args().check_age))

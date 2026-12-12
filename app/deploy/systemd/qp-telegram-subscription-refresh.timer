@@ -1,0 +1,10 @@
+[Unit]
+Description=Fetch the Telegram proxy subscription candidate hourly
+
+[Timer]
+OnCalendar=hourly
+Persistent=yes
+RandomizedDelaySec=3min
+
+[Install]
+WantedBy=timers.target
