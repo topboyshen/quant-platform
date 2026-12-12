@@ -13,6 +13,8 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from qp.jobs.telegram_egress import JOB as TELEGRAM_JOB
+from qp.jobs.telegram_egress import check_heartbeat
 from qp.models.base import utcnow
 from qp.models.ops import JobRun
 from qp.signals.pipeline_alerts import evaluate as evaluate_pipeline_alerts
@@ -73,9 +75,10 @@ def evaluate_alerts(session: Session, run_id: int, *, now: dt.datetime | None = 
 
     current = now or utcnow()
     enqueued: list[str] = []
+    check_heartbeat(session, run_id, current)
 
     for name in sorted(JOBS):
-        if name in {"ops.healthcheck", "ops.backup"}:
+        if name in {"ops.healthcheck", "ops.backup", TELEGRAM_JOB}:
             continue
         runs = _job_runs(session, name, 2)
         if len(runs) == 2 and all(run.status in {"failed", "blocked"} or shadow_failure(run) for run in runs):

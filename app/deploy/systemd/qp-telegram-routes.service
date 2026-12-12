@@ -1,0 +1,15 @@
+[Unit]
+Description=Validate Telegram route definitions against the current provider
+
+[Service]
+Type=oneshot
+User=mihomo
+Group=mihomo
+ExecStart=/usr/bin/python3 -IB /opt/qp/current/deploy/bin/qp-telegram-routes
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=150M
+TimeoutStartSec=30

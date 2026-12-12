@@ -1,0 +1,111 @@
+#!/usr/bin/python3
+"""Render the Telegram-only Mihomo overlay from local providers. Never reload a live service here."""
+
+import argparse
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+PRIMARY = "📲 Telegram"
+GROUP = "QP-Telegram"
+NODES = {"QP-TG-JP": "🇯🇵 日本 01丨1x JP", "QP-TG-SG": "🇸🇬 新加坡 01丨1x SG"}
+START = "# BEGIN qp-telegram-routes"
+END = "# END qp-telegram-routes"
+
+
+def block(text):
+    return f"{START}\n{text}{END}\n"
+
+
+def render(original, provider):
+    base = re.sub(f"(?ms)^{START}\\n.*?^{END}\\n", "", original)
+    config = yaml.safe_load(base)
+    if any(mark in base for mark in (START, END, GROUP, *NODES)) or config.get(
+        "proxies"
+    ):
+        raise ValueError("unexpected existing proxies or incomplete markers")
+    if not any(g["name"] == PRIMARY for g in config["proxy-groups"]):
+        raise ValueError("no original Telegram group")
+    nodes = []
+    for alias, name in NODES.items():
+        (node,) = [p for p in provider["proxies"] if p["name"] == name]
+        if node["type"] != "ss" or not node.get("password") or node.get("dialer-proxy"):
+            raise ValueError("unexpected provider")
+        nodes.append({**node, "name": alias, "dialer-proxy": PRIMARY})
+    members = [PRIMARY, *NODES]
+    group = {"name": GROUP, "type": "select", "proxies": members}
+    listeners = []
+    rules = []
+    for port, member in enumerate(members, start=17891):
+        listeners.append(
+            {
+                "name": f"qp-tg-{port}",
+                "type": "http",
+                "listen": "127.0.0.1",
+                "port": port,
+            }
+        )
+        rules.extend(
+            [
+                f"AND,((IN-PORT,{port}),(DOMAIN,api.telegram.org)),{member}",
+                f"IN-PORT,{port},REJECT",
+            ]
+        )
+    rules.append(f"DOMAIN,api.telegram.org,{GROUP}")
+    rendered = base
+    for section, indent, items in (
+        ("listeners", 2, listeners),
+        ("proxy-groups", 0, [group]),
+        ("rules", 4, rules),
+    ):
+        anchor = section + ":\n"
+        if rendered.count("\n" + anchor) != 1:
+            raise ValueError("unknown layout")
+        body = "".join(
+            " " * indent + "- " + json.dumps(item, ensure_ascii=False) + "\n"
+            for item in items
+        )
+        rendered = rendered.replace(anchor, anchor + block(body), 1)
+        config[section] = items + config[section]
+    config["proxies"] = nodes
+    rendered = (
+        block("proxies: " + json.dumps(nodes, ensure_ascii=False) + "\n") + rendered
+    )
+    if yaml.safe_load(rendered) != config:
+        raise ValueError("unrelated configuration changed")
+    return rendered
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", type=Path, default=Path("/etc/mihomo/config.yaml"))
+    ap.add_argument(
+        "--provider", type=Path, default=Path("/etc/mihomo/subscription-1x.yaml")
+    )
+    ap.add_argument(
+        "--out",
+        type=Path,
+        help="Create a new private candidate. By default verify the existing overlay.",
+    )
+    args = ap.parse_args()
+    try:
+        original = args.config.read_text()
+        rendered = render(original, yaml.safe_load(args.provider.read_text()))
+        if args.out:
+            with os.fdopen(
+                os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w"
+            ) as f:
+                f.write(rendered)
+        elif original != rendered:
+            sys.exit("Telegram route definitions missing or changed")
+    except (OSError, TypeError, KeyError, ValueError, yaml.YAMLError) as exc:
+        sys.exit("Telegram overlay validation failed: " + type(exc).__name__)
+    print("Validated Telegram selector and three restricted loopback routes")
+
+
+if __name__ == "__main__":
+    main()

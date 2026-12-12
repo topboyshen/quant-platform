@@ -18,6 +18,9 @@ RUNTIME_ENV_DEFAULTS = {
     "QP_CHAIN_READS_FALLBACK": "1",
     "QP_NOTIFY_KILL_SWITCH": "0",
     "QP_NOTIFY_DISABLED_FILE": "/nonexistent/qp-test-notify.disabled",
+    "QP_TELEGRAM_EGRESS_ENABLED": "0",
+    "QP_EGRESS_BACKUP_SMTP_FILE": "",
+    "QP_EGRESS_BACKUP_WECOM_FILE": "",
 }
 _ORIGINAL_ENV: dict[str, str | None] = {}
 

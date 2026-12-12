@@ -15,6 +15,7 @@ import ssl
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from collections import Counter
 from datetime import UTC, datetime
@@ -189,21 +190,46 @@ def certs() -> list[dict]:
     return res
 
 
+class _TelegramFirstHop(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # The API root redirects to core.telegram.org/bots. Its docs have a separate failure domain.
+        return None
+
+
+def _probe_egress(name: str, url: str, via_proxy: bool) -> dict:
+    handlers: list[urllib.request.BaseHandler] = [
+        urllib.request.ProxyHandler({"http": PROXY, "https": PROXY} if via_proxy else {})
+    ]
+    if name in {"telegram_api", "telegram_direct"}:
+        handlers.append(_TelegramFirstHop())
+    opener = urllib.request.build_opener(*handlers)
+    timeout = EGRESS_PROXY_TIMEOUT if via_proxy else EGRESS_DIRECT_TIMEOUT
+    item = {"target": name, "via_proxy": via_proxy}
+    for attempt in (1, 2):
+        try:
+            req = urllib.request.Request(url, method="GET", headers={"User-Agent": "qp-egress-probe/1"})
+            with opener.open(req, timeout=timeout) as r:
+                item.update(ok=True, status=r.status)
+        except urllib.error.HTTPError as e:  # Includes an unfollowed redirect. Any non-5xx proves reachability.
+            with e:
+                item.update(ok=e.code < 500, status=e.code)
+        except Exception as e:
+            reason = e.reason if isinstance(e, urllib.error.URLError) and isinstance(e.reason, OSError) else e
+            transient = isinstance(reason, OSError) and not isinstance(reason, ssl.SSLCertVerificationError)
+            if attempt == 1 and name == "telegram_api" and via_proxy and transient:
+                item.update(attempts=2, first_error=type(reason).__name__)
+                time.sleep(1)
+                continue
+            item.update(ok=False, error=type(reason).__name__)
+        break
+    return item
+
+
 def egress() -> list[dict]:
     res = []
     for name, url, via_proxy in EGRESS_TARGETS:
-        handlers = [urllib.request.ProxyHandler({"http": PROXY, "https": PROXY} if via_proxy else {})]
-        opener = urllib.request.build_opener(*handlers)
         t0 = time.monotonic()
-        item = {"target": name, "via_proxy": via_proxy}
-        try:
-            req = urllib.request.Request(url, method="GET", headers={"User-Agent": "qp-egress-probe/1"})
-            with opener.open(req, timeout=EGRESS_PROXY_TIMEOUT if via_proxy else EGRESS_DIRECT_TIMEOUT) as r:
-                item.update(ok=True, status=r.status)
-        except urllib.error.HTTPError as e:  # an HTTP answer still proves reachability
-            item.update(ok=e.code < 500, status=e.code)
-        except Exception as e:
-            item.update(ok=False, error=type(e).__name__)
+        item = _probe_egress(name, url, via_proxy)
         item["ms"] = round((time.monotonic() - t0) * 1000)
         res.append(item)
     return res

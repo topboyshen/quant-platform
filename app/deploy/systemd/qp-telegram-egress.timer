@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Telegram API routes once per minute including inventory quiet hours
+
+[Timer]
+OnCalendar=*-*-* *:*:15 Asia/Shanghai
+AccuracySec=1s
+Persistent=false
+Unit=qp-job@ops.telegram_egress.service
+
+[Install]
+WantedBy=timers.target

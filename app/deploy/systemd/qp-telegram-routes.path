@@ -1,0 +1,11 @@
+[Unit]
+Description=Validate Telegram routing on subscription or configuration changes
+
+[Path]
+PathChanged=/etc/mihomo/config.yaml
+PathChanged=/etc/mihomo/subscription-1x.yaml
+PathChanged=/etc/mihomo/home04-relay.yaml
+Unit=qp-telegram-routes.service
+
+[Install]
+WantedBy=multi-user.target
