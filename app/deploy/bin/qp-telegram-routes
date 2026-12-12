@@ -2,9 +2,11 @@
 """Render the Telegram-only Mihomo overlay from local providers. Never reload a live service here."""
 
 import argparse
+import ipaddress
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
 
@@ -12,6 +14,7 @@ import yaml
 
 PRIMARY = "📲 Telegram"
 GROUP = "QP-Telegram"
+INDEPENDENT = "QP-TG-Independent"
 NODES = {"QP-TG-JP": "🇯🇵 日本 01丨1x JP", "QP-TG-SG": "🇸🇬 新加坡 01丨1x SG"}
 START = "# BEGIN qp-telegram-routes"
 END = "# END qp-telegram-routes"
@@ -21,10 +24,69 @@ def block(text):
     return f"{START}\n{text}{END}\n"
 
 
-def render(original, provider):
+def endpoint(node):
+    host = node["server"].strip("[]").casefold().rstrip(".")
+    port = node["port"]
+    if not host or type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("invalid relay endpoint")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return ("localhost" if host == "localhost.localdomain" else host, port)
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    local = address.is_loopback or address.is_unspecified
+    return ("localhost" if local else str(address), port)
+
+
+def independent_node(path, config):
+    # O_NONBLOCK prevents an accidental FIFO from stalling the verification job.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        mode = os.fstat(f.fileno()).st_mode
+        if not stat.S_ISREG(mode) or mode & 0o027:
+            raise ValueError("independent provider must be private")
+        doc = yaml.safe_load(f)
+    if not isinstance(doc, dict) or set(doc) != {"proxies"}:
+        raise ValueError("expected one independent proxy")
+    (node,) = doc["proxies"]
+    common = {"name", "type", "server", "port", "udp"}
+    options = {
+        "ss": {"cipher", "password"},
+        "socks5": {"username", "password", "tls", "skip-cert-verify"},
+        "http": {"username", "password", "tls", "sni", "skip-cert-verify"},
+    }
+    if node["type"] not in options or set(node) - common - options[node["type"]]:
+        raise ValueError("unsupported independent proxy options")
+    if node.get("skip-cert-verify", False) is not False:
+        raise ValueError("certificate verification required")
+    if node["type"] == "ss" and not (node.get("cipher") and node.get("password")):
+        raise ValueError("incomplete Shadowsocks node")
+    host, port = endpoint(node)
+    if host != "localhost" and node["type"] in {"socks5", "http"}:
+        if (node.get("username") or node.get("password")) and node.get("tls") is not True:
+            raise ValueError("remote proxy credentials require TLS")
+    primary = yaml.safe_load((config.parent / "home04-relay.yaml").read_text())
+    for existing in primary["proxies"]:
+        old_host, old_port = endpoint(existing)
+        if old_host == host and (host != "localhost" or port == old_port):
+            raise ValueError("primary relay reused")
+    if host == "localhost" and port in {7890, 9090, 17891, 17892, 17893, 17894}:
+        raise ValueError("local proxy loop")
+    return {**node, "name": INDEPENDENT}
+
+
+def render(original, provider, independent=None):
+    if independent is None and INDEPENDENT in original:
+        raise ValueError("deployed independent relay has no provider file")
     base = re.sub(f"(?ms)^{START}\\n.*?^{END}\\n", "", original)
     config = yaml.safe_load(base)
-    if any(mark in base for mark in (START, END, GROUP, *NODES)) or config.get(
+    if independent is not None:
+        host, port = endpoint(independent)
+        local_ports = {config.get(key) for key in ("port", "mixed-port", "socks-port", "redir-port", "tproxy-port")}
+        local_ports.update(listener.get("port") for listener in config["listeners"])
+        if host == "localhost" and port in local_ports:
+            raise ValueError("local proxy loop")
+    if any(mark in base for mark in (START, END, GROUP, INDEPENDENT, *NODES)) or config.get(
         "proxies"
     ):
         raise ValueError("unexpected existing proxies or incomplete markers")
@@ -37,10 +99,15 @@ def render(original, provider):
             raise ValueError("unexpected provider")
         nodes.append({**node, "name": alias, "dialer-proxy": PRIMARY})
     members = [PRIMARY, *NODES]
+    listeners_by_port = list(enumerate(members, start=17891))
+    if independent is not None:
+        nodes.append(independent)
+        members.insert(1, INDEPENDENT)
+        listeners_by_port.append((17894, INDEPENDENT))
     group = {"name": GROUP, "type": "select", "proxies": members}
     listeners = []
     rules = []
-    for port, member in enumerate(members, start=17891):
+    for port, member in listeners_by_port:
         listeners.append(
             {
                 "name": f"qp-tg-{port}",
@@ -87,6 +154,10 @@ def main():
         "--provider", type=Path, default=Path("/etc/mihomo/subscription-1x.yaml")
     )
     ap.add_argument(
+        "--independent", type=Path,
+        help="Private single-node provider; defaults to telegram-independent.yaml next to --config.",
+    )
+    ap.add_argument(
         "--out",
         type=Path,
         help="Create a new private candidate. By default verify the existing overlay.",
@@ -94,7 +165,11 @@ def main():
     args = ap.parse_args()
     try:
         original = args.config.read_text()
-        rendered = render(original, yaml.safe_load(args.provider.read_text()))
+        path = args.independent or args.config.with_name("telegram-independent.yaml")
+        independent = None
+        if args.independent is not None or os.path.lexists(path):
+            independent = independent_node(path, args.config)
+        rendered = render(original, yaml.safe_load(args.provider.read_text()), independent)
         if args.out:
             with os.fdopen(
                 os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w"
@@ -102,9 +177,10 @@ def main():
                 f.write(rendered)
         elif original != rendered:
             sys.exit("Telegram route definitions missing or changed")
-    except (OSError, TypeError, KeyError, ValueError, yaml.YAMLError) as exc:
+    except (OSError, AttributeError, TypeError, KeyError, ValueError, yaml.YAMLError) as exc:
         sys.exit("Telegram overlay validation failed: " + type(exc).__name__)
-    print("Validated Telegram selector and three restricted loopback routes")
+    count = "four" if independent is not None else "three"
+    print(f"Validated Telegram selector and {count} restricted loopback routes")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,9 +16,17 @@ CONTROLLER = 9090
 ENTRY = 7890
 SELECTOR = "/proxies/QP-Telegram"
 PRIMARY = "📲 Telegram"
-ROUTES = {PRIMARY: 17891, "QP-TG-JP": 17892, "QP-TG-SG": 17893}
+INDEPENDENT = "QP-TG-Independent"
 CALL_TIMEOUT = 6
 FAILBACK_SECONDS = 300
+
+
+def _expected_routes() -> dict[str, int]:
+    routes = {PRIMARY: 17891}
+    if os.getenv("QP_TELEGRAM_INDEPENDENT_ENABLED") == "1":
+        routes[INDEPENDENT] = 17894
+    routes.update({"QP-TG-JP": 17892, "QP-TG-SG": 17893})
+    return routes
 
 
 def _get(port: int) -> dict:
@@ -75,11 +84,12 @@ def _controller(method: str = "GET", target: str | None = None) -> str:
             if response.status != 200 or method != "GET":
                 raise ValueError("selector unavailable")
             data = json.loads(response.read(8192))
+            expected = _expected_routes()
             if (
                 not isinstance(data, dict)
                 or data.get("type") != "Selector"
-                or data.get("all") != list(ROUTES)
-                or data.get("now") not in ROUTES
+                or data.get("all") != list(expected)
+                or data.get("now") not in expected
             ):
                 raise ValueError("unexpected route configuration")
             return data["now"]
@@ -101,9 +111,10 @@ def probe(previous: dict | None = None) -> dict:
     except (OSError, http.client.HTTPException, ValueError, TypeError) as exc:
         selected = None
         control_error = type(exc).__name__
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        entry, *checks = pool.map(_measure, [ENTRY, *ROUTES.values()])
-    routes = [dict(name=name, **result) for name, result in zip(ROUTES, checks, strict=True)]
+    expected = _expected_routes()
+    with ThreadPoolExecutor(max_workers=len(expected) + 1) as pool:
+        entry, *checks = pool.map(_measure, [ENTRY, *expected.values()])
+    routes = [dict(name=name, **result) for name, result in zip(expected, checks, strict=True)]
     healthy = [r["name"] for r in routes if r["ok"]]
     since = None
     if PRIMARY in healthy:
@@ -162,7 +173,8 @@ def probe(previous: dict | None = None) -> dict:
         "routes": routes,
         "selected": selected,
         "healthy_routes": len(healthy),
-        "degraded": bool(control_error or selected != PRIMARY or len(healthy) < len(ROUTES) or not entry["ok"]),
+        "independent_ok": INDEPENDENT in healthy if INDEPENDENT in expected else None,
+        "degraded": bool(control_error or selected != PRIMARY or len(healthy) < len(expected) or not entry["ok"]),
         "control_error": control_error,
         "switched": changed,
         "entry_before_switch": before if targets else None,

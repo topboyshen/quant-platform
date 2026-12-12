@@ -206,6 +206,8 @@ def test_missing_backups_are_visible_even_when_production_entry_works(db):
     observe(db, 0, True, healthy_routes=1)
     observe(db, 1, True, healthy_routes=3, control_error="ValueError")
     observe(db, 2, True, healthy_routes=2)
+    observe(db, 3, True, healthy_routes=3, independent_ok=False)
+    observe(db, 4, True, healthy_routes=2, independent_ok=True)
     rows = history(db, "telegram.egress.routes")
-    assert [(row.ok, row.value) for row in rows] == [(False, 1), (False, 3), (True, 2)]
+    assert [(row.ok, row.value) for row in rows] == [(False, 1), (False, 3), (True, 2), (False, 3), (True, 2)]
     assert not tg._open(db, tg.KEY)

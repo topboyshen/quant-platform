@@ -112,9 +112,13 @@ def _record(s: Session, run_id: int, now: dt.datetime, sample: dict) -> dict:
             HealthCheck(
                 check="telegram.egress.routes",
                 at=now,
-                ok=count >= 2 and not sample.get("control_error"),
+                ok=count >= 2 and not sample.get("control_error") and sample.get("independent_ok") is not False,
                 value=count,
-                detail={"selected": sample.get("selected"), "control_error": sample.get("control_error")},
+                detail={
+                    "selected": sample.get("selected"),
+                    "control_error": sample.get("control_error"),
+                    "independent_ok": sample.get("independent_ok"),
+                },
                 job_run_id=run_id,
             )
         )

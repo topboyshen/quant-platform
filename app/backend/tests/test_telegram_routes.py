@@ -9,7 +9,7 @@ import pytest
 
 from qp.collect import telegram_egress as tg
 
-HK, JP, SG = tg.ROUTES
+HK, JP, SG = tg.PRIMARY, "QP-TG-JP", "QP-TG-SG"
 GOOD = {"ok": True, "status": 302, "ms": 100}
 BAD = {"ok": False, "error": "curl_28", "ms": 6000}
 
@@ -30,7 +30,7 @@ def sim(monkeypatch):
             if route in state.broken_entry:
                 return BAD
         else:
-            route = next(k for k, v in tg.ROUTES.items() if v == port)
+            route = next(k for k, v in tg._expected_routes().items() if v == port)
         return BAD if route in state.failed else GOOD
 
     monkeypatch.setattr(tg, "_controller", control)
@@ -78,10 +78,31 @@ def test_failed_verification_tries_next_candidate_or_rolls_back(sim):
 
 
 def test_all_down_no_blind_write(sim):
-    sim.failed.update(tg.ROUTES)
+    sim.failed.update(tg._expected_routes())
     sample = tg.probe()
     assert not sample["ok"] and sample["healthy_routes"] == 0
     assert sample["attempts"] == 2 and not sim.writes
+
+
+@pytest.mark.parametrize("failed", [[HK], [HK, JP, SG]])
+def test_independent_route_preferred_and_survives_hk_outage(sim, monkeypatch, failed):
+    monkeypatch.setenv("QP_TELEGRAM_INDEPENDENT_ENABLED", "1")
+    sim.failed.update(failed)
+    sample = tg.probe()
+    assert sample["ok"] and sample["independent_ok"]
+    assert sample["switched"] == {"from": HK, "to": tg.INDEPENDENT}
+    assert [row["name"] for row in sample["routes"]] == [HK, tg.INDEPENDENT, JP, SG]
+
+
+def test_missing_independent_route_blocks_writes_when_enabled(monkeypatch):
+    monkeypatch.setenv("QP_TELEGRAM_INDEPENDENT_ENABLED", "1")
+    conn = Mock()
+    data = {"type": "Selector", "all": [HK, JP, SG], "now": HK}
+    response = SimpleNamespace(status=200, read=lambda n: json.dumps(data))
+    conn.getresponse.return_value = nullcontext(response)
+    monkeypatch.setattr(tg.http.client, "HTTPConnection", lambda *args, **kw: conn)
+    with pytest.raises(ValueError, match="configuration"):
+        tg._controller()
 
 
 def test_control_outage_keeps_real_measurement_and_disables_switches(sim, monkeypatch):
@@ -94,7 +115,7 @@ def test_control_outage_keeps_real_measurement_and_disables_switches(sim, monkey
 
 
 def test_racing_admin_change_does_not_trigger_rollback(sim, monkeypatch):
-    sim.broken_entry.update(tg.ROUTES)
+    sim.broken_entry.update(tg._expected_routes())
     control = Mock(side_effect=[HK, JP, JP])
     monkeypatch.setattr(tg, "_controller", control)
     result = tg.probe()
