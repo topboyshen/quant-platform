@@ -51,7 +51,7 @@ def independent_node(path, config):
     (node,) = doc["proxies"]
     common = {"name", "type", "server", "port", "udp"}
     options = {
-        "ss": {"cipher", "password"},
+        "ss": {"cipher", "password", "plugin", "plugin-opts"},
         "socks5": {"username", "password", "tls", "skip-cert-verify"},
         "http": {"username", "password", "tls", "sni", "skip-cert-verify"},
     }
@@ -61,6 +61,14 @@ def independent_node(path, config):
         raise ValueError("certificate verification required")
     if node["type"] == "ss" and not (node.get("cipher") and node.get("password")):
         raise ValueError("incomplete Shadowsocks node")
+    if "plugin" in node or "plugin-opts" in node:
+        opts = node.get("plugin-opts")
+        if node.get("plugin") != "obfs" or not isinstance(opts, dict):
+            raise ValueError("unsupported Shadowsocks plugin")
+        if opts.get("mode") not in ("tls", "http") or opts.keys() - {"mode", "host"}:
+            raise ValueError("unsupported obfs options")
+        if "host" in opts and not (isinstance(opts["host"], str) and re.fullmatch(r"[!-~]+", opts["host"])):
+            raise ValueError("invalid obfs host")
     host, port = endpoint(node)
     if host != "localhost" and node["type"] in {"socks5", "http"}:
         if (node.get("username") or node.get("password")) and node.get("tls") is not True:

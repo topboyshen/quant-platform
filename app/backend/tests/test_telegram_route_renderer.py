@@ -98,3 +98,42 @@ def test_remote_credentials_require_tls(config, tmp_path, kind, tls):
     result = run(config, "--out", tmp_path / "candidate")
     assert (result.returncode == 0) == (tls is True)
     assert "fixture-secret" not in result.stderr + result.stdout
+
+
+@pytest.mark.parametrize("mode", ["tls", "http"])
+def test_direct_ss_obfs_options_survive_render_and_verify(config, tmp_path, mode):
+    opts = {"mode": mode, "host": "relay.example.invalid"}
+    private = write_node(
+        config,
+        type="ss",
+        server="192.0.2.17",
+        cipher="aes-256-gcm",
+        password="fixture-secret",
+        plugin="obfs",
+        **{"plugin-opts": opts},
+    )
+    out = tmp_path / "candidate"
+    assert run(config, "--out", out).returncode == 0
+    line = next(line for line in out.read_text().splitlines() if line.startswith("proxies: "))
+    node = json.loads(line.removeprefix("proxies: "))[-1]
+    assert node == {**json.loads(private.read_text())["proxies"][0], "name": INDEPENDENT}
+    assert run(out).returncode == 0
+
+
+@pytest.mark.parametrize(
+    "plugin_fields",
+    [
+        {"plugin": "external-tool", "plugin-opts": {"mode": "tls"}},
+        {"plugin-opts": {"mode": "http"}},
+        {"plugin": "obfs", "plugin-opts": {"mode": "other"}},
+        {"plugin": "obfs", "plugin-opts": {"mode": "http", "host": "example.invalid\r\nInvalid"}},
+        {"plugin": "obfs", "plugin-opts": {"mode": "tls", "dialer-proxy": HK}},
+        {"plugin": "obfs", "plugin-opts": {"mode": "tls"}, "dialer-proxy": HK},
+    ],
+)
+def test_refuses_invalid_obfs_or_chained_ss(config, tmp_path, plugin_fields):
+    write_node(config, type="ss", cipher="aes-256-gcm", password="fixture-secret", **plugin_fields)
+    out = tmp_path / "candidate"
+    result = run(config, "--out", out)
+    assert result.returncode != 0 and not out.exists()
+    assert "fixture-secret" not in result.stderr + result.stdout
