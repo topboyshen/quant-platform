@@ -8,6 +8,7 @@ SSH 隧道、香港中继或本机 Mihomo 整体故障仍会影响全部出口�
 
 Mihomo 可以直接连接订阅节点。`dialer-proxy` 指定连接该节点时使用的上游。
 当前生产的 `subscription-1x` 是 file 类型，实际读取 `home04-relay.yaml`。
+2026 年 12 月 12 日起，Telegram 单独使用 `qp-telegram-home04` 来检查同一份节点文件。
 11 月 27 日备份中的同名 HTTP provider 则每小时刷新一次。排查时应从配置里的
 provider 路径或 URL 确认来源，文件名相似的订阅可能属于不同服务。
 
@@ -47,6 +48,22 @@ systemctl list-timers qp-telegram-subscription-refresh.timer
 journalctl -u qp-telegram-subscription-refresh.service -n 10
 sudo -u mihomo /usr/bin/python3 -IB /usr/local/libexec/qp-telegram-subscription-refresh --check-age
 ```
+
+## Mihomo 内部的 Telegram 健康检查
+
+2026 年 12 月 12 日，控制器的历史记录显示共享 provider 对 Telegram 的检查间隔为
+300 秒。代理组通过 `use` 引入节点时，单独设置组的 `interval: 60` 未达到预期。
+为 Telegram 单独创建 file provider，在 provider 上直接设置 API 根地址、60 秒间隔、
+10 秒超时、`lazy: false` 和成功状态码 200–399。原有共享 provider 继续检查 gstatic。
+两个 provider 使用同一条 SSH 转发。应用的分钟探针负责验证实际入口及主备切换。
+
+用系统 Python 运行 `deploy/bin/qp-telegram-provider` 可校验生产配置。
+需要重建时用 `--config <原文件> --out <新的私有文件>`。工具仅修改 Telegram 引用和
+专用 provider，校验整份配置的语义差异。依次运行 Mihomo 原生配置检查、现有
+`qp-telegram-routes` 校验和隔离实例实测。热加载后检查控制器
+`/providers/proxies` 的 `qp-telegram-home04` 健康历史，核实相邻两次自然采样相距约一分钟。
+本次变更的原始配置备份为 `/etc/mihomo/config.yaml.bak.20261212-telegram-provider`。
+如需单独回退此项，先核实备份之后的其他修改，恢复对应的 provider 和组引用并重新校验、热加载。
 
 ## 上线顺序
 

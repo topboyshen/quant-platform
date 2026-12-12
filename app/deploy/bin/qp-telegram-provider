@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+"""Validate or render a private Mihomo candidate with a Telegram-specific health check."""
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import yaml
+
+PRIMARY = "📲 Telegram"
+SHARED = "subscription-1x"
+DEDICATED = "qp-telegram-home04"
+RELAY = "./home04-relay.yaml"
+CHECK = {
+    "url": "https://api.telegram.org",
+    "interval": 60,
+    "timeout": 10000,
+    "lazy": False,
+    "expected-status": "200-399",
+}
+PROVIDER = {"type": "file", "path": RELAY, "health-check": {"enable": True, **CHECK}}
+
+
+class Loader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep=deep)
+        if len(result) != len(node.value):
+            raise ValueError("duplicate keys")
+        return result
+
+
+def field(node, key):
+    (value,) = [v for k, v in node.value if k.value == key]
+    return value
+
+
+def render(original):
+    # Use YAML source marks so comments, rule ordering and the route overlay survive byte-for-byte.
+    loader = Loader(original)
+    try:
+        root = loader.get_single_node()
+        config = loader.construct_document(root)
+    finally:
+        loader.dispose()
+    providers = config["proxy-providers"]
+    shared = providers[SHARED]
+    if shared["type"] != "file" or shared["path"] != RELAY:
+        raise ValueError("unexpected shared provider")
+    groups = config["proxy-groups"]
+    (index,) = [i for i, group in enumerate(groups) if group["name"] == PRIMARY]
+    group = groups[index]
+    if group["type"] != "fallback" or any(group[k] != v for k, v in CHECK.items()):
+        raise ValueError("unexpected Telegram check")
+    if any(DEDICATED in other.get("use", []) for i, other in enumerate(groups) if i != index):
+        raise ValueError("dedicated provider reused")
+    if DEDICATED in providers:
+        if providers[DEDICATED] != PROVIDER or group["use"] != [DEDICATED]:
+            raise ValueError("inconsistent dedicated provider")
+        return original
+    if group["use"] != [SHARED]:
+        raise ValueError("unexpected Telegram source")
+
+    mapping = field(root, "proxy-providers")
+    (source,) = field(field(root, "proxy-groups").value[index], "use").value
+    line = json.dumps(DEDICATED) + ": " + json.dumps(PROVIDER)
+    if mapping.flow_style:
+        pos = mapping.start_mark.index + 1
+        line += ", "
+    else:
+        pos = mapping.start_mark.index
+        line += ("\r\n" if "\r\n" in original else "\n") + " " * mapping.start_mark.column
+    edits = [(pos, pos, line), (source.start_mark.index, source.end_mark.index, json.dumps(DEDICATED))]
+    candidate = original
+    for start, end, text in sorted(edits, reverse=True):
+        candidate = candidate[:start] + text + candidate[end:]
+    expected = dict(config)
+    expected["proxy-providers"] = {**providers, DEDICATED: PROVIDER}
+    expected["proxy-groups"] = list(groups)
+    expected["proxy-groups"][index] = {**group, "use": [DEDICATED]}
+    if yaml.load(candidate, Loader=Loader) != expected:
+        raise ValueError("unrelated changes")
+    return candidate
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path("/etc/mihomo/config.yaml"))
+    parser.add_argument("--out", type=Path, help="Create a new private candidate. By default only verify.")
+    args = parser.parse_args()
+    try:
+        original = args.config.read_bytes().decode("utf-8")
+        candidate = render(original)
+        if args.out is not None:
+            with os.fdopen(os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+                stream.write(candidate.encode("utf-8"))
+        elif original != candidate:
+            sys.exit("Dedicated Telegram provider missing")
+    except (OSError, AttributeError, TypeError, KeyError, ValueError, yaml.YAMLError) as exc:
+        sys.exit("Telegram provider validation failed: " + type(exc).__name__)
+    print("Validated dedicated Telegram provider")
+
+
+if __name__ == "__main__":
+    main()
