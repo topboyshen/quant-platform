@@ -16,6 +16,7 @@ CONTROLLER = 9090
 ENTRY = 7890
 SELECTOR = "/proxies/QP-Telegram"
 PRIMARY = "📲 Telegram"
+SHARED = "🦄 独角兽"
 INDEPENDENT = "QP-TG-Independent"
 CALL_TIMEOUT = 6
 FAILBACK_SECONDS = 300
@@ -29,7 +30,7 @@ def _expected_routes() -> dict[str, int]:
     return routes
 
 
-def _get(port: int) -> dict:
+def _get(port: int, url: str = "https://api.telegram.org/") -> dict:
     # curl's total deadline covers CONNECT, TLS and slow headers together. No
     # redirects, ambient proxy exclusions, curlrc, response bodies or secrets.
     started = time.monotonic()
@@ -49,7 +50,7 @@ def _get(port: int) -> dict:
                 "/dev/null",
                 "--write-out",
                 "%{http_code}",
-                "https://api.telegram.org/",
+                url,
             ],
             capture_output=True,
             text=True,
@@ -74,30 +75,55 @@ def _measure(port: int) -> dict:
     return {**last, "attempts": 2, "first_error": first.get("error", first.get("status")), "first_ms": first["ms"]}
 
 
-def _controller(method: str = "GET", target: str | None = None) -> str:
+def _network_ok() -> bool:
+    # Same URL and status as the shared fallback, only needed on an entry failure.
+    return _get(ENTRY, "https://www.google.com/generate_204").get("status") == 204
+
+
+def _shared_route() -> str:
+    with closing(http.client.HTTPConnection(HOST, CONTROLLER, timeout=0.5)) as conn:
+        conn.request("GET", "/proxies")
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise ValueError("shared route unavailable")
+            groups = json.loads(response.read(2_000_000))["proxies"]
+    group = groups[SHARED]
+    (hk,) = groups[PRIMARY]["all"]
+    if (
+        group["type"] != "Fallback" or group["fixed"] != ""
+        or group["all"] != [hk, "jd-telegram"] or group["now"] not in group["all"]
+        or hk in {"DIRECT", "REJECT", "jd-telegram"}
+    ):
+        raise ValueError("unexpected shared fallback")
+    return PRIMARY if group["now"] == hk else INDEPENDENT
+
+
+def _controller(method: str = "GET", target: str | None = None) -> tuple[str, str]:
     with closing(http.client.HTTPConnection(HOST, CONTROLLER, timeout=0.5)) as conn:
         body = None if target is None else json.dumps({"name": target})
         conn.request(method, SELECTOR, body=body, headers={"Content-Type": "application/json"})
         with conn.getresponse() as response:
             if method == "PUT" and response.status == 204:
-                return ""
+                return "", ""
             if response.status != 200 or method != "GET":
                 raise ValueError("selector unavailable")
             data = json.loads(response.read(8192))
-            expected = _expected_routes()
+            expected = list(_expected_routes())
+            if isinstance(data, dict) and INDEPENDENT in expected and data.get("all") == [SHARED, *expected]:
+                expected.insert(0, SHARED)
             if (
                 not isinstance(data, dict)
                 or data.get("type") != "Selector"
-                or data.get("all") != list(expected)
+                or data.get("all") != expected
                 or data.get("now") not in expected
             ):
                 raise ValueError("unexpected route configuration")
-            return data["now"]
+            return data["now"], expected[0]
 
 
-def _switch(target: str) -> None:
+def _switch(target: str, default: str) -> None:
     _controller("PUT", target)
-    if _controller() != target:
+    if _controller() != (target, default):
         raise ValueError("selector change not confirmed")
 
 
@@ -107,25 +133,42 @@ def probe(previous: dict | None = None) -> dict:
     previous = previous or {}
     control_error = None
     try:
-        selected = _controller()
+        selected, default = _controller()
     except (OSError, http.client.HTTPException, ValueError, TypeError) as exc:
-        selected = None
+        selected, default = None, PRIMARY
         control_error = type(exc).__name__
     expected = _expected_routes()
     with ThreadPoolExecutor(max_workers=len(expected) + 1) as pool:
         entry, *checks = pool.map(_measure, [ENTRY, *expected.values()])
     routes = [dict(name=name, **result) for name, result in zip(expected, checks, strict=True)]
     healthy = [r["name"] for r in routes if r["ok"]]
+    carrier = PRIMARY
+    if default == SHARED:
+        try:
+            carrier = _shared_route()
+            if selected == SHARED and not entry["ok"]:
+                # A native failover can finish while the four checks are running.
+                # Do not pin the Bot to JD during a general relay failure.
+                network_ok = _network_ok()
+                entry = _get(ENTRY)
+                current = _shared_route()
+                carrier = current if entry["ok"] or (network_ok and current == carrier) else None
+        except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as exc:
+            control_error = type(exc).__name__
+            carrier = None
     since = None
-    if PRIMARY in healthy:
-        since = previous.get("primary_healthy_since") if previous.get("consecutive") else None
+    if carrier in healthy:
+        if previous.get("consecutive") and (default == PRIMARY or carrier == previous.get("shared_route")):
+            since = previous.get("primary_healthy_since")
         if not isinstance(since, (int, float)) or not 0 < since <= started:
             since = started
     targets = []
-    if selected and not entry["ok"]:
-        targets = [name for name in healthy if name != selected]
-    elif selected and selected != PRIMARY and since is not None and started - since >= FAILBACK_SECONDS:
-        targets = [PRIMARY]
+    if selected and carrier and not entry["ok"]:
+        targets = [name for name in healthy if name != selected and (selected != SHARED or name != carrier)]
+        if default == SHARED and selected != SHARED and carrier in healthy and carrier != selected:
+            targets = [SHARED, *[name for name in targets if name != carrier]]
+    elif selected and selected != default and since is not None and started - since >= FAILBACK_SECONDS:
+        targets = [default]
     changed = None
     before = entry
     old = selected
@@ -133,10 +176,17 @@ def probe(previous: dict | None = None) -> dict:
     for target in targets:
         attempted = None
         try:
-            if _controller() != selected:
+            if _controller() != (selected, default):
                 raise ValueError("selector changed externally")
+            if selected == SHARED:
+                current = _shared_route()
+                if current != carrier:
+                    carrier = current
+                    entry = _get(ENTRY)
+                    since = None
+                    break
             attempted = target
-            _switch(target)
+            _switch(target, default)
             selected = target
             entry = _get(ENTRY)
             if entry["ok"]:
@@ -144,11 +194,11 @@ def probe(previous: dict | None = None) -> dict:
                 since = None
                 break
             control_error = "switch_verification_failed"
-        except (OSError, http.client.HTTPException, ValueError, TypeError) as exc:
+        except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError) as exc:
             # A lost PUT response is ambiguous. Reconcile before any further write.
             control_error = type(exc).__name__
             try:
-                selected = _controller()
+                selected, _ = _controller()
             except (OSError, http.client.HTTPException, ValueError, TypeError):
                 selected = None
             entry = _get(ENTRY)
@@ -158,8 +208,8 @@ def probe(previous: dict | None = None) -> dict:
             break
     if attempted and not entry["ok"] and selected == attempted and old:
         try:
-            if _controller() == selected:
-                _switch(old)
+            if _controller() == (selected, default):
+                _switch(old, default)
                 selected = old
             else:
                 selected = None
@@ -172,9 +222,12 @@ def probe(previous: dict | None = None) -> dict:
         **entry,
         "routes": routes,
         "selected": selected,
+        "shared_route": carrier if default == SHARED else None,
+        "effective_route": carrier if selected == SHARED else selected,
         "healthy_routes": len(healthy),
         "independent_ok": INDEPENDENT in healthy if INDEPENDENT in expected else None,
-        "degraded": bool(control_error or selected != PRIMARY or len(healthy) < len(expected) or not entry["ok"]),
+        "degraded": bool(control_error or selected != default or carrier != PRIMARY
+                         or len(healthy) < len(expected) or not entry["ok"]),
         "control_error": control_error,
         "switched": changed,
         "entry_before_switch": before if targets else None,

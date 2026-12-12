@@ -1,0 +1,212 @@
+#!/usr/bin/python3
+"""Render or verify the two-provider fallback for the Shanghai Mihomo rule set."""
+
+import argparse
+import http.client
+import json
+import os
+import sys
+from pathlib import Path
+
+import yaml
+
+MAIN = "🦄 独角兽"
+UPDATE = "订阅更新出口"
+PRIMARY = "subscription-1x"
+BACKUP = "qp-global-jd"
+TG_PRIMARY = "📲 Telegram"
+TG = "QP-Telegram"
+CHECK = {
+    "url": "https://www.google.com/generate_204",
+    "interval": 30,
+    "timeout": 6000,
+    "lazy": False,
+    "expected-status": 204,
+}
+FALLBACK = {
+    "type": "fallback",
+    "use": [PRIMARY, BACKUP],
+    "empty-fallback": "REJECT",
+    **CHECK,
+}
+
+
+class Loader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise ValueError("duplicate keys")
+        return mapping
+
+
+def field(node, name):
+    (value,) = [v for k, v in node.value if k.value == name]
+    return value
+
+
+def group_config(group):
+    name = group["name"]
+    if name in (TG_PRIMARY, TG):
+        return group
+    if name in (MAIN, UPDATE):
+        if group.get("use") not in ([PRIMARY], [PRIMARY, BACKUP]):
+            raise ValueError("unexpected provider order")
+        if any(group.get(k) for k in ("proxies", "include-all", "include-all-proxies",
+                                     "include-all-providers", "exclude-filter", "exclude-type")):
+            raise ValueError("unexpected fallback members")
+        # The old subscription-update filter matched only the Hong Kong node.
+        return {**{k: v for k, v in group.items() if k != "filter"}, **FALLBACK}
+    if group.get("type") != "select" or group.get("use", []) not in ([], [PRIMARY]):
+        raise ValueError("unknown business group")
+    if any(group.get(k) for k in ("include-all", "include-all-proxies", "include-all-providers")):
+        raise ValueError("unmanaged proxy members")
+    members = list(group.get("proxies", []))
+    if set(members) - {MAIN, "DIRECT", "REJECT"}:
+        raise ValueError("unexpected business route")
+    if MAIN not in members and group.get("use"):
+        members.append(MAIN)
+    if MAIN not in members:
+        raise ValueError("missing fallback")
+    return {**{k: v for k, v in group.items() if k != "use"}, "proxies": members}
+
+
+def render(text):
+    loader = Loader(text)
+    try:
+        root = loader.get_single_node()
+        cfg = loader.construct_document(root)
+    finally:
+        loader.dispose()
+    if cfg.get("mode", "").lower() != "rule" or cfg.get("sub-rules"):
+        raise ValueError("unsupported routing mode")
+    edits = []
+
+    def replace(node, value):
+        start, end = node.start_mark.index, node.end_mark.index
+        end = start + len(text[start:end].rstrip())
+        edits.append((start, end, json.dumps(value, ensure_ascii=False)))
+
+    providers = cfg["proxy-providers"]
+    jd = {"type": "file", "path": "./telegram-independent.yaml", "health-check": {"enable": True, **CHECK}}
+    hk = {**jd, "path": "./home04-relay.yaml"}
+    for name, new in ((PRIMARY, hk), (BACKUP, jd)):
+        old = providers.get(name)
+        if old is None and name == BACKUP:
+            continue
+        if old is None or {k: v for k, v in old.items() if k != "health-check"} != {
+            "type": "file", "path": new["path"]
+        }:
+            raise ValueError("unexpected relay provider")
+    if providers.get(PRIMARY) != hk or providers.get(BACKUP) != jd:
+        providers.update({PRIMARY: hk, BACKUP: jd})
+        # Replace only this mapping. The route renderer owns separate marked blocks.
+        replace(field(root, "proxy-providers"), providers)
+
+    groups = cfg["proxy-groups"]
+    names = {g["name"] for g in groups}
+    if len(names) != len(groups) or not {TG, TG_PRIMARY, MAIN, UPDATE} <= names:
+        raise ValueError("unexpected group layout")
+    for index, group in enumerate(groups):
+        new = group_config(group)
+        if new != group:
+            replace(field(root, "proxy-groups").value[index], new)
+            groups[index] = new
+
+    # Never rewrite the Telegram-only listeners or their single-path probes.
+    header = next(k.end_mark.index for k, _ in root.value if k.value == "rules")
+    begin = text.index("# BEGIN qp-telegram-routes", header)
+    end = text.index("# END qp-telegram-routes", begin)
+    rules = field(root, "rules").value
+    marked = [i for i, node in enumerate(rules) if begin < node.start_mark.index < end]
+    if marked != list(range(9)) or cfg["rules"][8] != f"DOMAIN,api.telegram.org,{TG}":
+        raise ValueError("unexpected Telegram overlay")
+    allowed = (names - {TG, TG_PRIMARY}) | {"DIRECT", "REJECT"}
+    for i, rule in enumerate(cfg["rules"]):
+        if i < len(marked):
+            continue
+        node = rules[i]
+        parts = rule.split(",")
+        target = -2 if parts[-1] == "no-resolve" else -1
+        if parts[target] == TG_PRIMARY:
+            parts[target] = MAIN
+            cfg["rules"][i] = ",".join(parts)
+            replace(node, cfg["rules"][i])
+        elif parts[target] not in allowed:
+            raise ValueError("unmanaged rule target")
+
+    # Marks refer to the input, including when individual rules are quoted.
+    chunks = []
+    cursor = 0
+    for start, end, value in sorted(edits):
+        if cursor > start:
+            raise ValueError("overlapping edits")
+        chunks.extend([text[cursor:start], value])
+        cursor = end
+    result = "".join(chunks) + text[cursor:]
+    if yaml.load(result, Loader=Loader) != cfg:
+        raise ValueError("unexpected routing changes")
+    return result
+
+
+def controller(path):
+    conn = http.client.HTTPConnection("127.0.0.1", 9090, timeout=5)
+    try:
+        conn.request("GET", path)
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise ValueError("controller unavailable")
+            return json.loads(response.read(4_000_000))
+    finally:
+        conn.close()
+
+
+def verify_runtime(groups, providers):
+    # A cached override can survive even when the selected node no longer exists.
+    nodes = []
+    for key in (PRIMARY, BACKUP):
+        (node,) = providers[key]["proxies"]
+        nodes.append(node)
+    names = [node["name"] for node in nodes]
+    expected = next((node["name"] for node in nodes if node["alive"]), None)
+    if not expected or len(set(names)) != 2:
+        raise RuntimeError("No usable HK/JD fallback pair")
+    for name in (MAIN, UPDATE):
+        group = groups[name]
+        if group["type"] != "Fallback" or group["all"] != names:
+            raise RuntimeError(f"Unexpected runtime members in {name}")
+        if group["fixed"] != "":
+            raise RuntimeError(f"Manual override in {name} prevents automatic selection")
+        if group["now"] != expected:
+            raise RuntimeError(f"Selected route in {name} disagrees with relay health")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=Path("/etc/mihomo/config.yaml"))
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--out", type=Path, help="Create a private candidate. Without this flag, verify only.")
+    mode.add_argument("--runtime", action="store_true", help="Also check live selection and cached overrides.")
+    args = parser.parse_args()
+    try:
+        original = args.config.read_bytes().decode("utf-8")
+        candidate = render(original)
+        if args.out:
+            with os.fdopen(os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+                stream.write(candidate.encode("utf-8"))
+        elif candidate != original:
+            sys.exit("Mihomo failover configuration missing or changed")
+        elif args.runtime:
+            if controller("/configs")["mode"].lower() != "rule":
+                sys.exit("Mihomo is not in rule mode")
+            verify_runtime(controller("/proxies")["proxies"], controller("/providers/proxies")["providers"])
+            print("Verified live fallback order, current routes and absence of manual overrides")
+    except RuntimeError as exc:
+        sys.exit(str(exc))
+    except (OSError, http.client.HTTPException, KeyError, TypeError, IndexError, AttributeError,
+            ValueError, yaml.YAMLError) as exc:
+        sys.exit("Mihomo failover validation failed: " + type(exc).__name__)
+    print("Validated HK/JD fallback, business groups and non-Bot Telegram routes")
+
+
+if __name__ == "__main__":
+    main()

@@ -16,17 +16,17 @@ BAD = {"ok": False, "error": "curl_28", "ms": 6000}
 
 @pytest.fixture
 def sim(monkeypatch):
-    state = SimpleNamespace(now=HK, writes=[], failed=set(), broken_entry=set(), clock=1000)
+    state = SimpleNamespace(now=HK, default=HK, relay=HK, writes=[], failed=set(), broken_entry=set(), clock=1000)
 
     def control(method="GET", target=None):
         if method == "PUT":
             state.writes.append(target)
             state.now = target
-        return state.now
+        return state.now, state.default
 
     def get(port):
         if port == tg.ENTRY:
-            route = state.now
+            route = state.relay if state.now == tg.SHARED else state.now
             if route in state.broken_entry:
                 return BAD
         else:
@@ -38,6 +38,81 @@ def sim(monkeypatch):
     monkeypatch.setattr(tg.time, "sleep", lambda _: None)
     monkeypatch.setattr(tg.time, "time", lambda: state.clock)
     return state
+
+
+@pytest.fixture
+def shared(sim, monkeypatch):
+    monkeypatch.setenv("QP_TELEGRAM_INDEPENDENT_ENABLED", "1")
+    sim.now = sim.default = tg.SHARED
+    sim.network = Mock(return_value=True)
+    monkeypatch.setattr(tg, "_shared_route", lambda: sim.relay)
+    monkeypatch.setattr(tg, "_network_ok", sim.network)
+    return sim
+
+
+def test_shared_failover_and_failback_follow_mihomo_without_writes(shared):
+    shared.failed.update([HK, JP, SG])
+    shared.relay = tg.INDEPENDENT
+    outage = tg.probe()
+    assert outage["ok"] and outage["healthy_routes"] == 1 and outage["independent_ok"]
+    assert outage["effective_route"] == tg.INDEPENDENT
+    assert [r["name"] for r in outage["routes"]] == [HK, tg.INDEPENDENT, JP, SG]
+
+    shared.failed.clear()
+    shared.relay = HK
+    shared.clock += 1
+    recovery = tg.probe({**outage, "consecutive": True})
+    assert recovery["ok"] and recovery["healthy_routes"] == 4
+    assert recovery["effective_route"] == HK
+    for sample in (outage, recovery):
+        assert sample["selected"] == tg.SHARED and sample["switched"] is None
+    assert not shared.writes
+
+
+def test_common_outage_during_native_detection_does_not_pin_jd(shared):
+    shared.failed.update([HK, JP, SG])
+    shared.network.return_value = False
+    sample = tg.probe()
+    assert not sample["ok"] and sample["independent_ok"]
+    assert sample["selected"] == tg.SHARED and not shared.writes
+
+
+def test_native_failover_during_recheck_reports_new_carrier_without_override(shared):
+    shared.failed.update([HK, JP, SG])
+
+    def failover():
+        shared.relay = tg.INDEPENDENT
+        return True
+
+    shared.network.side_effect = failover
+    sample = tg.probe()
+    assert sample["ok"] and sample["selected"] == tg.SHARED
+    assert sample["effective_route"] == tg.INDEPENDENT
+    assert not shared.writes
+
+
+def test_telegram_only_failure_holds_override_then_returns_to_shared(shared):
+    shared.failed.add(HK)
+    outage = tg.probe()
+    assert outage["switched"] == {"from": tg.SHARED, "to": tg.INDEPENDENT}
+    assert outage["ok"] and outage["effective_route"] == tg.INDEPENDENT
+    shared.failed.clear()
+    prev = tg.probe({**outage, "consecutive": True})
+    for offset in (60, 120, 180, 240, 299, 300):
+        shared.clock = 1000 + offset
+        prev = tg.probe({**prev, "consecutive": True})
+        assert prev["selected"] == (tg.SHARED if offset == 300 else tg.INDEPENDENT)
+    assert prev["ok"] and prev["effective_route"] == HK
+    assert shared.writes == [tg.INDEPENDENT, tg.SHARED]
+
+
+def test_telegram_only_failure_on_jd_can_use_fixed_hk(shared):
+    shared.relay = tg.INDEPENDENT
+    shared.failed.add(tg.INDEPENDENT)
+    sample = tg.probe()
+    assert sample["ok"] and sample["effective_route"] == HK
+    assert sample["switched"] == {"from": tg.SHARED, "to": HK}
+    assert shared.writes == [HK]
 
 
 def test_failover_and_five_minute_continuous_recovery(sim):
@@ -105,6 +180,53 @@ def test_missing_independent_route_blocks_writes_when_enabled(monkeypatch):
         tg._controller()
 
 
+@pytest.mark.parametrize("enabled, shared", [(False, False), (True, False), (True, True)])
+def test_selector_default_matches_deployed_membership(monkeypatch, enabled, shared):
+    monkeypatch.setenv("QP_TELEGRAM_INDEPENDENT_ENABLED", str(int(enabled)))
+    members = [HK, JP, SG]
+    if enabled:
+        members.insert(1, tg.INDEPENDENT)
+    if shared:
+        members.insert(0, tg.SHARED)
+    conn = Mock()
+    data = {"type": "Selector", "all": members, "now": JP}
+    conn.getresponse.return_value = nullcontext(SimpleNamespace(status=200, read=lambda n: json.dumps(data)))
+    monkeypatch.setattr(tg.http.client, "HTTPConnection", lambda *args, **kw: conn)
+    assert tg._controller() == (JP, members[0])
+
+
+@pytest.mark.parametrize("drift", ["wrong_order", "unexpected_member", "bad_selection"])
+def test_shared_selector_rejects_drift(monkeypatch, drift):
+    monkeypatch.setenv("QP_TELEGRAM_INDEPENDENT_ENABLED", "1")
+    members = [tg.SHARED, HK, tg.INDEPENDENT, JP, SG]
+    data = {"type": "Selector", "all": members, "now": tg.SHARED}
+    if drift == "wrong_order":
+        members[:2] = [HK, tg.SHARED]
+    elif drift == "unexpected_member":
+        members.append("DIRECT")
+    else:
+        data["now"] = "DIRECT"
+    conn = Mock()
+    conn.getresponse.return_value = nullcontext(SimpleNamespace(status=200, read=lambda n: json.dumps(data)))
+    monkeypatch.setattr(tg.http.client, "HTTPConnection", lambda *args, **kw: conn)
+    with pytest.raises(ValueError):
+        tg._controller()
+    assert conn.request.call_args.args[0] == "GET"
+
+
+@pytest.mark.parametrize("relay,expected", [("hk04", HK), ("jd-telegram", tg.INDEPENDENT)])
+def test_shared_route_reads_actual_relay_and_rejects_manual_pins(monkeypatch, relay, expected):
+    conn = Mock()
+    group = {"type": "Fallback", "all": ["hk04", "jd-telegram"], "now": relay, "fixed": ""}
+    data = {"proxies": {HK: {"all": ["hk04"]}, tg.SHARED: group}}
+    conn.getresponse.return_value = nullcontext(SimpleNamespace(status=200, read=lambda n: json.dumps(data)))
+    monkeypatch.setattr(tg.http.client, "HTTPConnection", lambda *args, **kw: conn)
+    assert tg._shared_route() == expected
+    group["fixed"] = "hk02-retired"
+    with pytest.raises(ValueError):
+        tg._shared_route()
+
+
 def test_control_outage_keeps_real_measurement_and_disables_switches(sim, monkeypatch):
     control = Mock(side_effect=TimeoutError("sensitive"))
     monkeypatch.setattr(tg, "_controller", control)
@@ -116,7 +238,7 @@ def test_control_outage_keeps_real_measurement_and_disables_switches(sim, monkey
 
 def test_racing_admin_change_does_not_trigger_rollback(sim, monkeypatch):
     sim.broken_entry.update(tg._expected_routes())
-    control = Mock(side_effect=[HK, JP, JP])
+    control = Mock(side_effect=[(HK, HK), (JP, HK), (JP, HK)])
     monkeypatch.setattr(tg, "_controller", control)
     result = tg.probe()
     assert not result["ok"] and result["selected"] == JP and not result["switched"]

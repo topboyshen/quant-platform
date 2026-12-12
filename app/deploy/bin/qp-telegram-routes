@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 PRIMARY = "📲 Telegram"
+SHARED = "🦄 独角兽"
 GROUP = "QP-Telegram"
 INDEPENDENT = "QP-TG-Independent"
 NODES = {"QP-TG-JP": "🇯🇵 日本 01丨1x JP", "QP-TG-SG": "🇸🇬 新加坡 01丨1x SG"}
@@ -83,6 +84,33 @@ def independent_node(path, config):
     return {**node, "name": INDEPENDENT}
 
 
+def validate_shared(config, independent):
+    # The default route and the fixed probes must refer to the same two relays.
+    if independent != {
+        "name": INDEPENDENT, "type": "http", "server": "127.0.0.1", "port": 38188, "udp": False,
+    }:
+        raise ValueError("unexpected independent relay")
+    for name, path in (
+        ("subscription-1x", "./home04-relay.yaml"),
+        ("qp-global-jd", "./telegram-independent.yaml"),
+        ("qp-telegram-home04", "./home04-relay.yaml"),
+    ):
+        source = config["proxy-providers"][name]
+        if {k: v for k, v in source.items() if k != "health-check"} != {"type": "file", "path": path}:
+            raise ValueError("unexpected relay source")
+    for name, sources in (
+        (SHARED, ["subscription-1x", "qp-global-jd"]),
+        (PRIMARY, ["qp-telegram-home04"]),
+    ):
+        (group,) = [g for g in config["proxy-groups"] if g["name"] == name]
+        if group["type"] != "fallback" or group["use"] != sources:
+            raise ValueError("unexpected fallback order")
+        if any(group.get(k) for k in ("proxies", "include-all", "include-all-providers", "include-all-proxies")):
+            raise ValueError("unexpected fallback members")
+        if name == SHARED and any(group.get(k) for k in ("filter", "exclude-filter", "exclude-type")):
+            raise ValueError("filtered fallback members")
+
+
 def render(original, provider, independent=None):
     if independent is None and INDEPENDENT in original:
         raise ValueError("deployed independent relay has no provider file")
@@ -112,6 +140,10 @@ def render(original, provider, independent=None):
         nodes.append(independent)
         members.insert(1, INDEPENDENT)
         listeners_by_port.append((17894, INDEPENDENT))
+    if "qp-global-jd" in config.get("proxy-providers", {}):
+        validate_shared(config, independent)
+        # Only the selector follows native failover. Keep all four probes pinned.
+        members.insert(0, SHARED)
     group = {"name": GROUP, "type": "select", "proxies": members}
     listeners = []
     rules = []

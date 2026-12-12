@@ -1,0 +1,6 @@
+proxies:
+  - name: jd-telegram
+    type: http
+    server: 127.0.0.1
+    port: 38188
+    udp: false

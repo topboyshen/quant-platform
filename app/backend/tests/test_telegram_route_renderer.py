@@ -44,6 +44,91 @@ def write_node(config, **overrides):
     return path
 
 
+def test_jd_backup_matches_ssh_forward_and_is_first_alternate(config, tmp_path):
+    deploy = SCRIPT.parents[1]
+    private = config.with_name("telegram-independent.yaml")
+    private.write_bytes((deploy / "telegram-independent.yaml.example").read_bytes())
+    private.chmod(0o640)
+    out = tmp_path / "jd.yaml"
+    assert run(config, "--out", out).returncode == 0
+    text = out.read_text()
+    line = next(line for line in text.splitlines() if line.startswith("proxies: "))
+    backup = json.loads(line.removeprefix("proxies: "))[-1]
+    assert backup == {"name": INDEPENDENT, "type": "http", "server": "127.0.0.1", "port": 38188, "udp": False}
+    assert json.dumps([HK, INDEPENDENT, JP, SG], ensure_ascii=False) in text
+    assert f"AND,((IN-PORT,17894),(DOMAIN,api.telegram.org)),{INDEPENDENT}" in text
+    assert "IN-PORT,17894,REJECT" in text
+    unit = (deploy / "systemd" / "qp-telegram-jd.service").read_text()
+    policy = (deploy / "ssh" / "qp-telegram-jd.conf").read_text()
+    assert f"-L {backup['server']}:{backup['port']}:127.0.0.1:7890" in unit
+    assert "StrictHostKeyChecking=yes" in unit and "Restart=always" in unit
+    assert "PermitOpen 127.0.0.1:7890" in policy and "MaxSessions 0" in policy
+
+
+@pytest.fixture()
+def shared(config):
+    write_node(config, type="http", udp=False)
+    config.write_text(
+        """mixed-port: 7890
+listeners:
+  - {name: original, port: 7891}
+proxy-providers:
+  subscription-1x: {type: file, path: ./home04-relay.yaml}
+  qp-global-jd: {type: file, path: ./telegram-independent.yaml}
+  qp-telegram-home04: {type: file, path: ./home04-relay.yaml}
+proxy-groups:
+- {name: 📲 Telegram, type: fallback, use: [qp-telegram-home04]}
+- {name: 🦄 独角兽, type: fallback, use: [subscription-1x, qp-global-jd]}
+rules:
+    - MATCH,DIRECT
+"""
+    )
+    return config
+
+
+def test_shared_default_keeps_all_fixed_probes_and_dialers(shared, tmp_path):
+    candidate = tmp_path / "candidate"
+    assert run(shared, "--out", candidate).returncode == 0
+    text = candidate.read_text()
+    selector = next(line for line in text.splitlines() if line.startswith('- {"name": "QP-Telegram"'))
+    assert json.loads(selector[2:])["proxies"] == ["🦄 独角兽", HK, INDEPENDENT, JP, SG]
+    assert text.count(f'"dialer-proxy": "{HK}"') == 2
+    assert text.count("IN-PORT,") == 8
+    for port, name in enumerate([HK, JP, SG, INDEPENDENT], start=17891):
+        assert f"AND,((IN-PORT,{port}),(DOMAIN,api.telegram.org)),{name}" in text
+        assert f"IN-PORT,{port},REJECT" in text
+    assert "DOMAIN,api.telegram.org,QP-Telegram" in text
+    assert "four restricted" in run(candidate).stdout
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("subscription-1x, qp-global-jd", "qp-global-jd, subscription-1x"),
+        ("🦄 独角兽, type: fallback", "🦄 独角兽, type: select"),
+        ("🦄 独角兽,", "🦄 独角兽, proxies: [DIRECT],"),
+        ("🦄 独角兽,", "🦄 独角兽, include-all-providers: true,"),
+        ("🦄 独角兽,", "🦄 独角兽, filter: HK,"),
+        ("[qp-telegram-home04]", "[qp-telegram-home04, qp-global-jd]"),
+        ("./telegram-independent.yaml", "./other.yaml"),
+        ("./home04-relay.yaml", "./other.yaml"),
+    ],
+)
+def test_shared_rejects_unexpected_members_or_providers(shared, tmp_path, old, new):
+    shared.write_text(shared.read_text().replace(old, new))
+    out = tmp_path / "candidate"
+    result = run(shared, "--out", out)
+    assert result.returncode != 0 and not out.exists()
+    assert "fixture-secret" not in result.stderr + result.stdout
+
+
+def test_shared_requires_the_independent_node(shared, tmp_path):
+    private = write_node(shared, type="http", port=38189, udp=False)
+    assert run(shared, "--out", tmp_path / "candidate").returncode != 0
+    private.unlink()
+    assert run(shared, "--out", tmp_path / "candidate").returncode != 0
+
+
 def test_existing_and_independent_overlays(config, tmp_path):
     old = tmp_path / "old.yaml"
     assert run(config, "--out", old).returncode == 0
