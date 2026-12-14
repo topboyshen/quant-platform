@@ -44,6 +44,7 @@ from qp.models.signals import (
     TargetDecision,
 )
 from qp.signals import rotation_shadow as rot
+from qp.signals.outcome_core import decision_close_matches_reference
 from qp.signals.outcomes import PRICE_BASIS_CONFLICT_REASON, evaluate_decision, evaluate_pending
 from qp.signals.risk import is_growth_risk_target
 from qp.signals.universe import TARGETS
@@ -676,6 +677,65 @@ def test_reference_close_rounding_boundary():
     assert "reference_close_mismatch" in outside[1]["details"]["conflict_kinds"]
     assert outside[1]["details"]["compared_close"] == 1.08
     assert outside[1]["details"]["compared_bar_rule"] == "decision_date_close"
+
+
+def _cent_quoted_rows(reference_close: float, decision_close: float) -> dict[int, dict]:
+    """Evaluate against a decision-day close that a feed republished at 0.001."""
+    code = [
+        _bar(dt.date(2026, 12, 4), 2.906, decision_close, 2.909, 2.877),
+        _bar(dt.date(2026, 12, 7), 2.890, 2.884, 2.896, 2.877),
+        _bar(dt.date(2026, 12, 8), 2.884, 2.887, 2.898, 2.870),
+    ]
+    bench = [_bar(row.date, 1.0, 1.0) for row in code]
+    decision = {
+        "decision_id": 1,
+        "decision_date": "2026-12-04",
+        "reference_close": reference_close,
+        "completed_horizons": set(),
+    }
+    return {
+        row["horizon_sessions"]: row
+        for row in evaluate_decision(decision, code_bars=code, benchmark_bars=bench, as_of=dt.date(2026, 12, 8))
+    }
+
+
+def test_cent_quantized_reference_close_matches_republished_three_decimal_close():
+    """A cent-quantized reference accepts the 0.001 republish of the same session.
+
+    Tencent's qfq feed and Eastmoney's fqt=1 feed publish the latest adjusted
+    session at 0.01 and republish it at 0.001 once a newer session exists.
+    Stored 2.8900 must match 2.891, 2.887 and 2.892: all quantize to 2.89.
+    """
+    for decision_close in (2.891, 2.887, 2.892):
+        rows = _cent_quoted_rows(2.89, decision_close)
+        row = rows[1]
+        details = row.get("details") or {}
+        assert row["fill_status"] == "filled", decision_close
+        assert row["fill_reason"] == "next_session_open"
+        assert row["net_return"] is not None
+        assert "reference_close_mismatch" not in (details.get("conflict_kinds") or [])
+        assert details.get("price_basis") != "conflict"
+
+
+def test_cent_quantized_reference_close_keeps_the_half_up_boundary():
+    """At 0.01 half-up: 2.894 matches 2.89, 2.895 rounds to 2.90 and conflicts."""
+    inside = _cent_quoted_rows(2.89, 2.894)
+    outside = _cent_quoted_rows(2.89, 2.895)
+    assert inside[1]["fill_status"] == "filled"
+    assert outside[1]["fill_status"] == "uncertain"
+    assert outside[1]["fill_reason"] == PRICE_BASIS_CONFLICT_REASON
+    assert outside[1]["net_return"] is None
+    assert "reference_close_mismatch" in outside[1]["details"]["conflict_kinds"]
+
+
+def test_decision_close_matches_reference_uses_the_stored_precision():
+    """The reconcile helper accepts a cent-quantized reference and a 0.001 close."""
+    day = dt.date(2026, 12, 4)
+    bars = [DailyBar(day, open=2.906, high=2.909, low=2.877, close=2.890, volume=1_000_000.0)]
+    assert decision_close_matches_reference(bars, day, 2.89)
+    assert not decision_close_matches_reference(bars, day, 2.88)
+    assert decision_close_matches_reference(bars, day, 2.89004)
+    assert not decision_close_matches_reference(bars, day, 2.89005)
 
 
 def test_missing_decision_day_bar_does_not_compare_an_earlier_close():
