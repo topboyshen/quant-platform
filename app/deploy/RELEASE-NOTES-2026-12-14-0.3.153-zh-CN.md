@@ -66,6 +66,10 @@
   `origin` 被网关改写为 relay 地址，`--windows-worktree` 准入只接受
   `github.com/topboyshen/quant-platform`，故改在 WSL 测试仓 fetch 同一提交后
   运行。
+- 前端检查（2026-12-14 21:09 CST，同一提交 `38b5096`）：`npm ci` 245 packages /
+  0 vulnerabilities；`npm run lint` 通过；`npm test`（vitest）14 个文件 / 125 个
+  测试全部通过，2.50s；`npm run build`（`vue-tsc --noEmit` + `vite build`）
+  通过，3368 modules，6.47s。仅有既有的 chunk 体积提示，无失败。
 
 ## 4. 激活与健康检查
 
