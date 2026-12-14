@@ -59,6 +59,13 @@
 - `requirements.lock` 保持 `3a22e1b353b9f83bafd0632ac47f09be2c7a77e14d868690064c64b46c234434`；
   frontend 62/62 与上一版逐字节一致。
 - PR #168 CI：**5/5 success**；合并后 main CI：**5/5 success**。
+- 发布后全量回归（2026-12-14 20:50 CST）：在 WSL 测试工作树测试合并后的
+  `38b5096b470b435f8b80f42b31390fd75ae52642`（`origin/main`，含本记录与补算
+  记录；代码与 `0.3.153` 一致），`1322 passed, 0 failed, 7 warnings`，1m56s，
+  覆盖全量后端与仓库资产测试。入口以 `--ref origin/main` 运行；Windows 检出的
+  `origin` 被网关改写为 relay 地址，`--windows-worktree` 准入只接受
+  `github.com/topboyshen/quant-platform`，故改在 WSL 测试仓 fetch 同一提交后
+  运行。
 
 ## 4. 激活与健康检查
 
