@@ -12,12 +12,16 @@ legacy rows:
 * commission is 0.03% (minimum 5 CNY), slippage 0.05%, stamp duty 0 for ETFs;
 * a missing entry/exit bar or an unexecutable limit-up gap is recorded as
   ``unfilled`` with a reason - never as a zero return;
-* a stored ``reference_close`` that does not quantize to the same 4-decimal
-  price as the valid same-symbol decision-day close is not a fill: the horizon
-  is ``uncertain`` with reason ``price_basis_conflict`` and a null net return.
-  An overnight open gap is not that check. If that decision-day bar is absent
-  or not valid OHLC, the close comparison is skipped — an earlier bar is not a
-  substitute.
+* a stored ``reference_close`` that does not quantize to the same price as the
+  valid same-symbol decision-day close is not a fill: the horizon is
+  ``uncertain`` with reason ``price_basis_conflict`` and a null net return.
+  The comparison quantum follows the stored reference: a reference that is
+  exactly a cent value came from a feed that publishes the latest adjusted
+  session at 0.01 and is compared at 0.01; a stored reference with non-zero
+  sub-cent digits is compared at 0.0001. An overnight open gap is not that
+  check. If that
+  decision-day bar is absent or not valid OHLC, the close comparison is
+  skipped — an earlier bar is not a substitute.
 
 ``evaluate_pending`` and ``reconcile_recorded`` skip and do not write when the
 ``qp`` calendar is missing or unusable.  Only ``evaluate_decision`` still follows
@@ -92,11 +96,21 @@ class OutcomeSettings:
 # the lower stored price. Example: reference 1.0800 matches close 1.08004 and
 # conflicts with close 1.08005.
 #
+# Source quantization: Tencent's qfq daily feed publishes the latest adjusted
+# session rounded to cents. It returns the current session as ``2.89`` and
+# republishes it as ``2.891`` once a newer session exists (verified 2026-12-14).
+# A stored reference that is exactly a cent value is therefore compared at 0.01,
+# not at 0.0001. The same 0.01 half-up boundary applies: 2.8900 matches
+# 2.887-2.892 but conflicts with 2.896. A stored reference with non-zero
+# sub-cent digits keeps the exact 0.0001 comparison above. The rule keys off the
+# stored value, not a source name; Eastmoney cannot be checked from nnG8 (KL-001).
+#
 # Explicit labels are compared only when both are passed into ``evaluate_decision``.
 # ``unknown``, ``uncertain`` and ``not_provided`` are not explicit and do not
 # contradict ``raw``. Callers pass the decision reference and fetched series
 # separately. No label is inferred from a source name or an open gap.
 REFERENCE_CLOSE_QUANTUM = Decimal("0.0001")
+SOURCE_PRICE_QUANTUM = Decimal("0.01")
 PRICE_BASIS_CONFLICT_REASON = "price_basis_conflict"
 _NON_EXPLICIT_PRICE_BASIS = frozenset({"unknown", "uncertain", "not_provided"})
 
@@ -414,6 +428,22 @@ def _quantize_reference_close(value: float) -> Decimal | None:
     return number.quantize(REFERENCE_CLOSE_QUANTUM, rounding=ROUND_HALF_UP)
 
 
+def _close_comparison_quantum(reference_close: float) -> Decimal:
+    """Quantum at which a stored reference is compared with the decision-day close.
+
+    A reference exactly representable in cents is what a feed that quantizes the
+    latest adjusted session to 0.01 stored (verified for Tencent qfq). It is only
+    known to that precision, so comparing it at 0.0001 would turn the later 0.001
+    republish of the same session into a false ``price_basis_conflict``.
+    """
+    number = _quantize_reference_close(reference_close)
+    if number is None:
+        return REFERENCE_CLOSE_QUANTUM
+    if number == number.quantize(SOURCE_PRICE_QUANTUM, rounding=ROUND_HALF_UP):
+        return SOURCE_PRICE_QUANTUM
+    return REFERENCE_CLOSE_QUANTUM
+
+
 def _decision_day_close(code_bars: Sequence[DailyBar], decision_date: dt.date) -> DailyBar | None:
     """Last valid same-symbol bar on the decision date, or None.
 
@@ -448,7 +478,11 @@ def decision_close_matches_reference(
     if selected is None:
         return False
     reference = _quantize_reference_close(reference_close)
-    return reference is not None and reference > 0 and reference == _quantize_reference_close(selected.close)
+    compared = _quantize_reference_close(selected.close)
+    if reference is None or compared is None or reference <= 0:
+        return False
+    quantum = _close_comparison_quantum(reference_close)
+    return reference.quantize(quantum, rounding=ROUND_HALF_UP) == compared.quantize(quantum, rounding=ROUND_HALF_UP)
 
 
 def _price_basis_conflict(
@@ -482,19 +516,40 @@ def _price_basis_conflict(
         compared = float(selected.close)
         reference_q = _quantize_reference_close(reference_value)
         compared_q = _quantize_reference_close(compared)
+        quantum = _close_comparison_quantum(reference_value)
+        effective_rule = (
+            "match iff both prices quantize half-up to the same 0.01 unit; the stored reference "
+            "is a cent-quantized feed value, so a 0.001 republish of the same session does not conflict"
+            if quantum == SOURCE_PRICE_QUANTUM
+            else (
+                "match iff both prices quantize half-up to the same Numeric(18, 4) unit; "
+                "a remainder of 0.00004 matches the lower unit, exactly 0.00005 conflicts"
+            )
+        )
         evidence.update(
             {
                 "reference_close": reference_value,
                 "reference_close_q": None if reference_q is None else str(reference_q),
                 "compared_close": compared,
                 "compared_close_q": None if compared_q is None else str(compared_q),
+                "reference_close_effective_q": (
+                    None if reference_q is None else str(reference_q.quantize(quantum, rounding=ROUND_HALF_UP))
+                ),
+                "compared_close_effective_q": (
+                    None if compared_q is None else str(compared_q.quantize(quantum, rounding=ROUND_HALF_UP))
+                ),
+                "quantum": str(quantum),
+                "tolerance_rule": effective_rule,
                 "compared_bar_date": selected.date.isoformat(),
                 "compared_bar_rule": "decision_date_close",
                 "abs_diff": abs(reference_value - compared),
             }
         )
-        if reference_q is not None and compared_q is not None and reference_q != compared_q:
-            kinds.append("reference_close_mismatch")
+        if reference_q is not None and compared_q is not None:
+            if reference_q.quantize(quantum, rounding=ROUND_HALF_UP) != compared_q.quantize(
+                quantum, rounding=ROUND_HALF_UP
+            ):
+                kinds.append("reference_close_mismatch")
     decision_basis = _explicit_price_basis(decision.get("price_basis"))
     series_basis = _explicit_price_basis(code_price_basis)
     if decision_basis is not None and series_basis is not None and decision_basis.casefold() != series_basis.casefold():
