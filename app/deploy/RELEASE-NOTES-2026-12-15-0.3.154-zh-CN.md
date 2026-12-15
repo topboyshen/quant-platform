@@ -1,0 +1,114 @@
+# quant-platform 版本说明（2026-12-15：0.3.154）
+
+> **正式发布记录（发布后补记）**。候选为 PR #173，合并提交
+> `608c5c961571316157e953e96604e32b7ec1b395`；2026-12-15 09:56:56 CST 在
+> nnG8 激活，`DB_CHECK_OK` → `ACTIVATE_OK`。本文在发布后写入 `main`，不包含在
+> `0.3.154` 的内容哈希内。
+
+## 1. 版本与发布身份
+
+| 项目 | 值 |
+|---|---|
+| 版本 | `0.3.154-qlib-revision-4f53cae8` |
+| 源码基线 | `608c5c961571316157e953e96604e32b7ec1b395`（PR #173 合并提交；父提交 `a298d8b898a45e9a4c257f85c65f4e6d077d53d2`） |
+| 修复提交 | `8875e4a659bb928df26abc1976c3cdbdb7da9e0b` |
+| 内容 SHA256 | `4f53cae870d717217106404421b4122efada37c4040f02a245bf20c7702c0000` |
+| 内容文件数 | 582（backend 386 / deploy 134 / frontend 62；`CONTENT.sha256.json` 自校验 582/582，0 差异） |
+| 构建方式 | 以 `0.3.153` 完整发布包为基座，覆盖本次修复的 7 个源码/测试/文档文件 + 同提交前端构建；venv 按 `requirements-runtime.lock` 重建 |
+| 激活时间 | 2026-12-15 09:56:56 CST；`qp-api` 于 09:56:56 CST 启动 |
+| 激活结果 | `DB_CHECK_OK` → `ACTIVATE_OK`；未触发回滚 |
+| 生产路径 | `/opt/qp/releases/0.3.154-qlib-revision-4f53cae8`（`/opt/qp/current`） |
+| 数据库 | Alembic `0020`，无迁移 |
+| 部署前备份 | `/var/lib/qp/backups/qp-pre-0.3.154-20261215T0952.dump`（7,932,823 B；sha256 `5e631c150d6c7a44e0db7b9b211454ae1c8795269ee68ee681a7510b817b7b68`；0600 `qp:qp`；`pg_restore --list` 653 行） |
+| 上一版 / 回滚目标 | `0.3.153-shadow-price-ac601cc1`（`RELEASE_SHA` `ac601cc1d680b52959ddebfcfda97ee39fc86977760020468b37a4d24f5ef50f`） |
+
+`RELEASE_BASE` 记录为：
+`0.3.153-shadow-price-ac601cc1 (ac601cc1d680b52959ddebfcfda97ee39fc86977760020468b37a4d24f5ef50f) + Qlib historical revision compare overlay content sha256 4f53cae870d717217106404421b4122efada37c4040f02a245bf20c7702c0000`。
+
+## 2. 发布内容
+
+- **PR #173（本版主体）**：修复 `snapshot.core_vs_qp` 在 Qlib 历史数据修订后的误报。
+  2026-12-15 04:48–05:07 CST 对 Qlib 树 `2026-12-11` 做了手工历史修订
+  （2108 个标的、10 个字段；`manualRepair.completedAt=2026-12-15T04:51:20.769509+08:00`，
+  `sourceCommit=o65cl8m810l7p8g05e7vb9gal2mqvcku`），而 legacy 封存行生成于
+  `2026-12-11T22:30:02+08:00`，仍为修订前旧值；06:45 重算的 qp 影子摘要与
+  legacy `qlib_summary.qlib_market("2026-12-11")` 在修订后树上的结果逐字段一致。
+- `qp/collect/market.py`：从增量 manifest 的 `manualRepair`（含
+  `laterDateRepairs`、`carriedFactorSlots`）提取带时区的修订日期，将
+  `source_revision` 写入对应日期的 qlib 摘要。
+- `qp/jobs/market_compare.py`：同一代次摘要存在差异且 `source_revision.completed_at`
+  晚于 legacy 行 `generated_at` 时，`snapshot.core_vs_qp` 判 `revised`（保留
+  `diff_fields`、修订时间与 legacy 封存时间作为证据，不计为差异）；无修订记录、
+  时间非法/无时区或修订早于封存仍判 `mismatch`。`compare.latest` 将 `revised`
+  计入实比、恢复 `ok` 并注明“已解释源数据修订 1 项”；`market.compare` 可解析既有
+  告警。
+- `qp/jobs/market_ingest.py`：后续 manifest 重写省略 `manualRepair`、且重算摘要
+  事实与已存行一致时保留修订来源；事实变化则丢弃旧标记，保持 fail-closed。
+- 前端 `Compare.vue`：增加“源数据修订”状态、判定与计数。
+- 文档：`MARKET-COMPARE-QLIB-REVISION-2026-12-15.md`；测试：
+  `test_m3_verdict.py`、`test_m3.py`、`test_market_publish_p1.py`。
+- 无数据库迁移、无依赖锁变更、无定时器变更。
+
+## 3. 构建与验证
+
+- 以 `0.3.153` 发布包的 `backend/`、`deploy/`、`frontend/` 为基座；覆盖 PR #173
+  的 7 个文件（`backend/qp/collect/market.py`、`backend/qp/jobs/market_compare.py`、
+  `backend/qp/jobs/market_ingest.py`、`backend/tests/test_m3.py`、
+  `backend/tests/test_m3_verdict.py`、`backend/tests/test_market_publish_p1.py`、
+  `deploy/MARKET-COMPARE-QLIB-REVISION-2026-12-15.md`），以及同提交的
+  `npm run build` 前端产物（62 个文件）。
+- `CONTENT.sha256.json` 582/582 逐文件自校验，0 差异；内容 SHA256 与
+  `RELEASE_SHA`、版本名后缀一致。
+- venv 按 `backend/requirements-runtime.lock` 重建；发布包与 venv 内
+  `qp/collect/market.py`、`qp/jobs/market_compare.py`、`qp/jobs/market_ingest.py`
+  逐字节一致；`requirements.lock` 保持
+  `3a22e1b353b9f83bafd0632ac47f09be2c7a77e14d868690064c64b46c234434`。
+- PR #173 CI：**5/5 success**（backend pytest 含 repo asset tests 与 blocking /
+  report-only mypy；另有 security and lint、dependency audit、frontend build、
+  frontend smoke）。
+- 本地验证（nnG8 worktree，修复提交 `8875e4a`）：后端全量 `1179 passed, 154 skipped`；
+  仓库资产测试 `154 passed`；前端 `npm run lint`、`npm test`（14 文件 / 125 项）、
+  `npm run build` 通过；`ruff check` / `ruff format --check` 通过。
+- 真实只读采集（nnG8）：`qp.collect.market` 在修订后树上 `issues=[]`，
+  `2026-12-11` 与 `2026-12-14` 摘要均带 `source_revision`。
+
+## 4. 激活与健康检查
+
+```bash
+sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activate \
+  --release /opt/qp/releases/0.3.154-qlib-revision-4f53cae8 \
+  --previous /opt/qp/releases/0.3.153-shadow-price-ac601cc1 \
+  --health-url http://127.0.0.1:18800/api/health
+```
+
+- 输出：`DB_CHECK_OK` → `ACTIVATE_OK`；`qp-api` 于 09:56:56 CST 启动。
+- `/api/health`：`{"status":"ok","db":true,"version":"0.3.154-qlib-revision-4f53cae8","package_version":"0.1.0"}`。
+- `qp db check`：current/heads 均为 `0020`；`qp-api` active。
+
+## 5. 生产核对与观察
+
+- 09:57–09:58 CST 手动触发 `qp-market-read.service`（OnSuccess 触发
+  `market.ingest_legacy`）、`market.compare`、`market.health`：
+  - `market.ingest_legacy` 成功：`items=10, stale=false, mismatch=[]`；
+    `market_summary(origin=qp, 2026-12-11)` 写入 `source_revision`
+    （`completed_at=2026-12-15T04:51:20.769509+08:00`）。
+  - `market.compare` 成功（run 43214）：`snapshot.core_vs_qp=revised`，
+    detail 保留 `diff_fields` 与 `source_revision`，`diffs=0`；
+    `calendar.legacy_vs_qp` 等其余 4 项 `match`。
+  - `market.health` 成功（run 43215）：`compare.latest=ok`，
+    `应比 5，实比 5，缺失 0，差异 0；已解释源数据修订 1 项`。
+- 两条既有 firing 告警均已 resolved：
+  `market:compare:snapshot.core_vs_qp`（09:58:08）、`market:health:compare.latest`
+  （09:58:10）；当前 `ops.alert` firing 总数为 0，总览三条同源待处理项清除。
+- `market_summary(origin=legacy, 2026-12-11)` 封存行保持原值未改写；后续定时
+  compare 若 legacy 追加新日期则按新日期比对，若仍停在 12-11 则继续判 `revised`
+  并保留修订证据。
+
+## 6. 证据位置
+
+- 生产：`/opt/qp/current/{RELEASE_NAME,RELEASE_SHA,RELEASE_BASE,CONTENT.sha256.json}`
+- 备份：`/var/lib/qp/backups/qp-pre-0.3.154-20261215T0952.dump`
+- 上一版：`/opt/qp/releases/0.3.153-shadow-price-ac601cc1`
+- 操作回执：`/home/ubuntu/qp-release-0.3.154-20261215/release-receipt.txt`
+- 合并提交：`608c5c961571316157e953e96604e32b7ec1b395`（PR #173）
+- 修复提交：`8875e4a659bb928df26abc1976c3cdbdb7da9e0b`
