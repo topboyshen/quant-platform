@@ -24,16 +24,17 @@ def upgrade() -> None:
         "rule_shadow_outcome",
         "chain_outcome",
     ):
+        # Adding a constant server default populates existing rows as part of the
+        # DDL without firing row-level UPDATE triggers (chain_outcome is append-only)
+        # and without rewriting any numeric value.  Drop the default immediately so
+        # only the migration backfill uses it; application writes set the convention
+        # explicitly.
         op.add_column(
             table,
-            sa.Column("return_convention", sa.Text(), nullable=True),
+            sa.Column("return_convention", sa.Text(), nullable=True, server_default=_LEGACY),
             schema="signals",
         )
-        op.execute(
-            sa.text(
-                f"UPDATE signals.{table} SET return_convention = :legacy WHERE return_convention IS NULL"
-            ).bindparams(legacy=_LEGACY)
-        )
+        op.alter_column(table, "return_convention", schema="signals", server_default=None)
 
 
 def downgrade() -> None:

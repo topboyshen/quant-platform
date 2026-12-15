@@ -523,6 +523,49 @@ def test_reference_and_series_basis_reach_first_settlement_and_reconciliation(en
         _cleanup(engine)
 
 
+def test_migration_0021_marks_existing_append_only_chain_outcomes_legacy(engine, chain_on):
+    from alembic.operations import Operations
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+
+    from qp.cli import _alembic_cfg
+    from qp.signals.return_convention import LEGACY_RETURN_CONVENTION
+
+    _cleanup(engine)
+    _calendar(engine, DAY)
+    run_id = _run(engine)
+    try:
+        with Session(engine) as session:
+            out = chain.register_run(
+                session,
+                run=session.get(EodRun, run_id),
+                decisions=_decisions(),
+                run_status="success",
+                source="timer",
+            )
+            session.commit()
+        assert out["outcomes"] == 5
+        with Session(engine) as session:
+            before = [
+                (o.outcome_uid, o.horizon_sessions, o.execution_state, o.result_state)
+                for o in session.scalars(select(ChainOutcome).order_by(ChainOutcome.outcome_uid))
+            ]
+        assert len(before) == 5
+        migration = ScriptDirectory.from_config(_alembic_cfg()).get_revision("0021").module
+        with Session(engine) as session:
+            with Operations.context(MigrationContext.configure(session.connection())):
+                migration.downgrade()
+                migration.upgrade()
+            session.commit()
+        with Session(engine) as session:
+            rows = list(session.scalars(select(ChainOutcome).order_by(ChainOutcome.outcome_uid)))
+            assert len(rows) == 5
+            assert all(row.return_convention == LEGACY_RETURN_CONVENTION for row in rows)
+            assert [(o.outcome_uid, o.horizon_sessions, o.execution_state, o.result_state) for o in rows] == before
+    finally:
+        _cleanup(engine)
+
+
 def test_reconcile_skips_legacy_return_convention_without_explicit_opt_in(engine, chain_on):
     _cleanup(engine)
     _calendar(engine, DAY, 40)

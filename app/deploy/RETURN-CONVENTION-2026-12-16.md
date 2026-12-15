@@ -42,7 +42,9 @@
 - 新迁移 `0021_return_convention.py` 给 `signals.decision_outcome`、`shadow_outcome`、
   `rule_shadow_outcome`、`chain_outcome` 增加可空 `return_convention` 列；只把存量行标记为
   `legacy_deployed_gross_benchmark_v0`（旧口径：已投入资金净收益、基准毛收益），**不改写任何
-  历史收益数字**，不执行回填。新写入行记录 `equity_net_same_cost_v1`。
+  历史收益数字**，不执行回填。标记通过 `ADD COLUMN ... DEFAULT` 的常量默认值在 DDL 阶段完成，
+  不执行 `UPDATE`，因此不触发 `chain_outcome` 的 append-only UPDATE 触发器；随后立即
+  `DROP DEFAULT`，新写入行仍由应用显式记录 `equity_net_same_cost_v1`。
 - `outcome_pending`、`shadow`、`rule_shadow`、`chain_writer`、`chain_import` 均持久化/复制口径
   标识；`ChainOutcome` 视图 `SELECT o.*` 自动带出新列。
 - `reconcile_recorded` 默认跳过非 `equity_net_same_cost_v1` 的存量行并汇总
@@ -69,7 +71,8 @@ python -m pytest -q --run-assets tests/test_return_convention_research.py
 
 - `tests/test_return_convention.py`：共享净收益/现金/费用/滑点恒等式、最低佣金资金约束、
   基准同成本净收益与超额、基准买不起时留空、内核字段与口径元数据、挂单不输出毛基准、
-  迁移 `0021` 仅标记存量行且保留数值；`tests/test_m10_chain.py` 另含历史行默认跳过与显式
+  迁移 `0021` 仅标记存量行且保留数值；`tests/test_m10_chain.py` 另含存在 append-only
+  `chain_outcome` 存量行时迁移可执行的回归用例、历史行默认跳过与显式
   `recompute_legacy_returns` 路径的集成用例。
 - `tests/test_return_convention_research.py`：与阶段四 `_buy/_net_return` 普通及边界价格逐一
   一致、基准净收益一致，以及冻结阶段三正常路径一致与资金边界差异记录。
