@@ -139,6 +139,35 @@ sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activ
   非 succeeded 任务。`ops.alert` firing 总数为 0（278 条均为 `resolved`）；
   `systemctl list-units --state=failed` 无失败单元；`/api/health` 正常，版本
   `0.3.154-qlib-revision-4f53cae8`。无异常。
+- 17:00 后定时任务复查（2026-12-15 18:03 CST，查询窗口 17:56–18:03）：
+  17:00 `qp-market-read.service` 成功（Result=success、exit 0，
+  17:00:01–17:00:23 完成），OnSuccess 触发 `market.ingest_legacy`
+  （job 43991，succeeded，17:00:24–17:00:36，`items=10, stale=false,
+  mismatch=[]`）；17:10 `market.instruments`（job 44006，succeeded，
+  17:10:02–17:10:39，`names=6178, source=tencent`）；17:15 `market.compare`
+  （job 44017，succeeded，17:15:02 完成）5 项中 `snapshot.core_vs_qp=revised`
+  （其余 4 项 `match`，`diffs=0`）；17:20 `market.health`（job 44026，
+  succeeded，17:20:02 完成）9 项检查全部 `ok`，`compare.latest=ok`（`应比 5，
+  实比 5，缺失 0，差异 0；已解释源数据修订 1 项`）。同期
+  `research.etf_score_import`（17:25，job 44037）、
+  `research.import_backtests`（17:30，job 44047）、
+  `research.etf_shadow_report`（17:40，job 44066）、
+  `research.import_ai`（17:40，job 44067）、
+  `research.import_profit`（17:45，job 44077）、
+  `research.import_projects`（17:50，job 44086）、
+  `signals.acceptance`（17:50，job 44089）及周期任务 `ops.healthcheck`（13 次）、
+  `ops.inventory`（7 次）、`ops.telegram_egress`（63 次）、`notify.send`
+  （32 次）全部 succeeded；17:00 后 `ops.job_run` 共 126 条记录（id 43987–44112）
+  全部 succeeded，无失败或缺失任务（`qp-market-read.timer`、
+  `qp-market-compare.timer`、`qp-market-health.timer` 均已触发并排好下一轮）。
+  `ops.alert` firing 总数为 0（278 条全部 `resolved`，16:00 后无新增或状态变化）；
+  17:42 `notify.send` 发送 1 条为 ETF 研究观察日报（outbox 515，非告警）。
+  `systemctl list-units --state=failed`（system 与 user）无失败单元；
+  `/api/health` 返回 `status=ok, db=true`，版本
+  `0.3.154-qlib-revision-4f53cae8`。`ops.telegram_egress` 当日均为
+  `degraded=true, reachable=true`（既有状态，未触发告警）。本轮复查无异常。
+  （更正：前条 17:26 复查中 17:10 `market.instruments` 的 job 记为 44007 有误，
+  实为 job 44006；44007 是同期 `notify.send`。）
 
 ## 6. 证据位置
 
