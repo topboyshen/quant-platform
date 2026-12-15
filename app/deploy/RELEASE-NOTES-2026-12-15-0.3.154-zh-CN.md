@@ -72,6 +72,10 @@
   与仓库资产测试。入口以 `--ref fa9dae66a70375ddb126b8cabfd63448cb48287b` 运行；
   Windows 检出的 `origin` 被网关改写为 relay 地址，`--windows-worktree` 准入只
   接受 `github.com/topboyshen/quant-platform`，故改在 WSL 测试仓 fetch 同一提交
+- 前端检查（2026-12-15 10:24 CST，同一提交 `fa9dae66a70375ddb126b8cabfd63448cb48287b`）：
+  `npm ci` 245 packages；`npm run lint` 通过；`npm test`（vitest）14 个文件 /
+  125 项全部通过，2.66s；`npm run build`（`vue-tsc --noEmit` + `vite build`）
+  通过，4.47s。仅有既有的 chunk 体积提示，无失败。
   后运行。
 - 本地验证（nnG8 worktree，修复提交 `8875e4a`）：后端全量 `1179 passed, 154 skipped`；
   仓库资产测试 `154 passed`；前端 `npm run lint`、`npm test`（14 文件 / 125 项）、
