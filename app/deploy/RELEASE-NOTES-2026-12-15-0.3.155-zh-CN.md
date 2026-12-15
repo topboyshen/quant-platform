@@ -67,6 +67,11 @@
   `npm ci` 245 packages；`npm run lint` 通过；`npm test`（vitest）14 个文件 /
   125 项全部通过，2.25s；`npm run build`（`vue-tsc --noEmit` + `vite build`）
   通过，4.29s。仅有既有的 chunk 体积提示，无失败。
+- 最新 main 全量回归（2026-12-16 00:33 CST）：在 WSL 测试工作树测试最新
+  `origin/main` `050fdc0e8dc231fc1f1e77d335ce6a9590afa19e`（含 0.3.155 发布记录、
+  测试结果及后续合并 PR），`1388 passed, 0 failed, 7 warnings`，1m58s，覆盖
+  全量后端与仓库资产测试。入口以 `--ref 050fdc0e8dc231fc1f1e77d335ce6a9590afa19e`
+  运行（同一 WSL 测试仓 fetch 后运行）。
 
 ## 4. 激活与健康检查
 
