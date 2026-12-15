@@ -238,7 +238,19 @@ sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activ
   注意：生产实际版本已由 `0.3.154-qlib-revision-4f53cae8` 变更为
   `0.3.155-research-r10-0a519fff`（`/opt/qp/current` 指向
   `/opt/qp/releases/0.3.155-research-r10-0a519fff`，`qp-api.service` 于
-  22:05:05 CST 启动）。本轮复查无失败任务、无新增告警。
+  22:05:05 CST 启动）。升级原因：PR #188（合并提交
+  `3ed6509f7bb2c4886b5ecec17a97df678daf2339`，修复提交
+  `df2b691b33c14ab7a90100064101a7a3ff45c0df`）修复 R10 研究对比告警审批，
+  `APPROVED_OPS_ALERT_RULES` 补充来源绑定的 `market.compare` 五个已登记
+  告警族；此前 18:10 `research.compare`（job 44124）虽有 10 PASS，但因遗漏
+  `market.compare` 而将 `alert:market:compare:snapshot.core_vs_qp:20261214T2300`
+  （`live/sent, source=market.compare`）误判为 `unexpected_live`，报告整体 FAIL。
+  0.3.155 以 0.3.154 完整包为基座覆盖 3 个修复文件，2026-12-15 22:05:05 CST
+  在 nnG8 激活（`DB_CHECK_OK` → `ACTIVATE_OK`，Alembic 0020 无迁移，回执
+  `/home/ubuntu/qp-release-0.3.155-20261215/release-receipt.txt`）；升级后
+  22:05:16 `research.compare`（job 44549）`overall=PASS`（11 PASS / 0 FAIL，
+  `unexpected_live=[]`）。详见 `RELEASE-NOTES-2026-12-15-0.3.155-zh-CN.md`。
+  本轮复查无失败任务、无新增告警。
 
 ## 6. 证据位置
 
