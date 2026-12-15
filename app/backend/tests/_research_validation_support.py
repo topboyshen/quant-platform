@@ -7,7 +7,7 @@ import datetime as dt
 import sqlite3
 from pathlib import Path
 
-from _research_freeze_support import SCHEMA_SQL, WEEKLY_COLUMNS  # noqa: F401
+from _research_freeze_support import DAILY_COLUMNS, SCHEMA_SQL, WEEKLY_COLUMNS, write_events_csv  # noqa: F401
 
 from qp.research.freeze import build_frozen_dataset
 
@@ -329,6 +329,8 @@ def build_c13_dataset(
     adjust_overrides: dict[tuple[str, dt.date], dict] | None = None,
     omit_bars: set[tuple[str, dt.date]] | None = None,
     dataset_name: str = "validation-c13",
+    weekly_events_rows: list[dict[str, str]] | None = None,
+    daily_events_rows: list[dict[str, str]] | None = None,
 ) -> dict:
     root = tmp_path / subdir
     root.mkdir(parents=True, exist_ok=True)
@@ -380,15 +382,19 @@ def build_c13_dataset(
             if adjust_overrides and (code, day) in adjust_overrides:
                 adj.update(adjust_overrides[(code, day)])
             adjust_rows.append(adj)
-    events = [
-        make_weekly_event(
-            codes[0],
-            window_days[0],
-            allowed_first=True,
-            data_date=window_days[0],
-            allowed_dates=[window_days[0]],
-        )
-    ]
+    events = (
+        weekly_events_rows
+        if weekly_events_rows is not None
+        else [
+            make_weekly_event(
+                codes[0],
+                window_days[0],
+                allowed_first=True,
+                data_date=window_days[0],
+                allowed_dates=[window_days[0]],
+            )
+        ]
+    )
     snapshot = root / "etf_master.sqlite"
     connection = sqlite3.connect(snapshot)
     try:
@@ -455,6 +461,9 @@ def build_c13_dataset(
     finally:
         connection.close()
     events_path = write_events(root / "events.csv", events)
+    daily_path = None
+    if daily_events_rows is not None:
+        daily_path = write_events_csv(root / "daily_macd_events.csv", daily_events_rows, DAILY_COLUMNS)
     calendar_file = root / "calendar_qp.csv"
     calendar_file.write_text(
         "\n".join(["date", *(day.isoformat() for day in window_days)]) + "\n",
@@ -464,7 +473,7 @@ def build_c13_dataset(
     dataset = build_frozen_dataset(
         snapshot=snapshot,
         weekly_events=events_path,
-        daily_events=None,
+        daily_events=daily_path,
         calendar_file=calendar_file,
         out_dir=out_dir,
         research_start=start,
@@ -478,4 +487,6 @@ def build_c13_dataset(
         "all_days": all_days,
         "codes": codes,
         "bars": bars_map,
+        "out_dir": out_dir,
+        "daily_events_path": daily_path,
     }
