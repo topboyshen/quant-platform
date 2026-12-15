@@ -194,6 +194,16 @@ sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activ
   519/520/521 已 sent；17:00 后 `market.*` 任务均 succeeded，`market.compare`
   的 `snapshot.core_vs_qp=revised` / `market.health` 的 `compare.latest=ok`
   不变；`systemctl list-units --state=failed` 无失败单元，`/api/health` 返回
+- 当前告警状态复查（2026-12-15 20:56 CST）：`ops.alert` firing 总数为 0；
+  `notify:outbox:516/517/518` 已于 20:44:30 CST 变为 `resolved`（outbox 行仍为
+  `failed:network_error`，未重发），市场告警
+  `market:compare:snapshot.core_vs_qp`、`market:health:compare.latest` 保持
+  `resolved`。`notify.send` 自 20:30 起均 succeeded（最新 20:56，`sent=0,
+  failed=0`），`ops.healthcheck` 20:55 成功（`enqueued=[]`），`ops.inventory`
+  20:50 成功（`kept_open=0`）；无失败 systemd 单元，`/api/health` 正常
+  （`status=ok, db=true, version=0.3.154-qlib-revision-4f53cae8`）。下一次定时
+  任务：`qp-notify` 20:58、行情 `qp-market-read` 23:25、`qp-market-compare`
+  23:45、`qp-market-health` 23:50 CST。
   `status=ok, db=true`，版本 `0.3.154-qlib-revision-4f53cae8`。
 
 ## 6. 证据位置
