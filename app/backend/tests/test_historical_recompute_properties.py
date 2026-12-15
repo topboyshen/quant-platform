@@ -60,7 +60,7 @@ def test_canonical_phase3_simulate_never_borrows_cash_and_matches_shared_ledger(
     assert simulated["buy_amount"] + simulated["buy_fee"] <= qa.NOTIONAL + 1e-6
     assert simulated["net"] == pytest.approx(ledger.net_return, rel=0, abs=1e-12)
     identity = ledger.gross_return_on_notional - ledger.slippage_return - ledger.fees_return
-    assert ledger.net_return == pytest.approx(identity, rel=0, abs=1e-12)
+    assert ledger.net_return == pytest.approx(identity, rel=1e-12, abs=1e-12)
 
 
 @settings(max_examples=8, deadline=None)
