@@ -16,8 +16,6 @@ from qp.research.statistics import (
     permutation_test,
 )
 
-pytestmark = pytest.mark.assets
-
 VALUES = st.lists(
     st.floats(min_value=-1.0, max_value=1.0, allow_nan=False, allow_infinity=False),
     min_size=0,

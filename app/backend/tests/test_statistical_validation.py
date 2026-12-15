@@ -34,8 +34,6 @@ from qp.research.statistics import (  # noqa: E402
 from qp.research.statistics import cli as statistics_cli  # noqa: E402
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION  # noqa: E402
 
-pytestmark = pytest.mark.assets
-
 
 @pytest.fixture(scope="module")
 def recompute_case(tmp_path_factory):
