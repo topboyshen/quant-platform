@@ -326,6 +326,46 @@ def test_compare_allows_documented_market_health_alerts(engine):
         cleanup(engine)
 
 
+PRODUCTION_MARKET_COMPARE_ALERTS = [
+    "alert:market:compare:calendar.legacy_vs_qp:20261214T2300",
+    "alert:market:compare:calendar.qlib_vs_qp:20261214T2300",
+    "alert:market:compare:index_close.legacy_vs_qp:20261214T2300",
+    "alert:market:compare:snapshot.core_vs_qp:20261214T2300",
+    "alert:market:compare:instruments.qlib_active_vs_names:20261214T2300",
+]
+
+
+def test_compare_allows_documented_market_compare_alerts(engine):
+    cleanup(engine)
+    try:
+        reader = StubReader(source_tables())
+        seed(engine, reader)
+        with Session(engine) as session:
+            run = JobRun(job_name="market.compare", status="succeeded", trigger="timer", result={})
+            session.add(run)
+            session.flush()
+            for key in PRODUCTION_MARKET_COMPARE_ALERTS:
+                session.add(
+                    Outbox(
+                        channel="telegram",
+                        recipient="ops",
+                        dedup_key=key,
+                        body="x",
+                        mode="live",
+                        status="sent",
+                        source_job_run_id=run.id,
+                    )
+                )
+            session.commit()
+            result = compare_research(session, ledger=reader, phase2=reader, qd=reader)
+        r10 = next(c for c in result["checks"] if c["id"] == "R10")
+        assert r10["status"] == "PASS", r10
+        assert sorted(r10["details"]["approved_ops_alerts"]) == sorted(PRODUCTION_MARKET_COMPARE_ALERTS)
+        assert r10["details"]["unexpected_live"] == []
+    finally:
+        cleanup(engine)
+
+
 def test_compare_allows_direct_healthcheck_alert(engine):
     cleanup(engine)
     try:
@@ -366,6 +406,9 @@ def test_compare_allows_direct_healthcheck_alert(engine):
         ("ops.inventory", "ops.rule:market_source_failure:20261207T10", True),
         ("market.health", "alert:market:health:unknown_check:20261207T1550", True),
         ("market.health", "alert:egress:telegram_api:20261207T0910", True),
+        ("market.compare", "alert:market:compare:unknown_item:20261214T2300", True),
+        ("market.compare", "alert:egress:telegram_api:20261207T0910", True),
+        ("market.compare", "alert:market:health:compare.latest:20261214T2305", True),
         (None, "ops.rule:signal_no_allowed:2026-W50", False),
         (None, "alert:egress:telegram_api:20261207T0910", False),
     ],
