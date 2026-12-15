@@ -119,6 +119,13 @@ sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activ
 - `market_summary(origin=legacy, 2026-12-11)` 封存行保持原值未改写；后续定时
   compare 若 legacy 追加新日期则按新日期比对，若仍停在 12-11 则继续判 `revised`
   并保留修订证据。
+- 告警复查（2026-12-15 12:07 CST）：`ops.alert` firing 总数仍为 0；
+  `market:compare:snapshot.core_vs_qp` 与 `market:health:compare.latest` 均为
+  `resolved`；最近一次 `market.compare` 的 `snapshot.core_vs_qp=revised`（其余 4 项
+  `match`），`market.health` 的 `compare.latest=ok`（`应比 5，实比 5，缺失 0，
+  差异 0；已解释源数据修订 1 项`），其余健康检查全部 `ok`；生产版本仍为
+  `0.3.154-qlib-revision-4f53cae8`，`/api/health` 正常。新一轮定时采集/对比将在
+  17:00/17:15/17:20 CST 自动运行。
 
 ## 6. 证据位置
 
