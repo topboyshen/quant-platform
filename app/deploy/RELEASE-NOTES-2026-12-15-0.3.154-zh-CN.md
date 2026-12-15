@@ -66,6 +66,13 @@
 - PR #173 CI：**5/5 success**（backend pytest 含 repo asset tests 与 blocking /
   report-only mypy；另有 security and lint、dependency audit、frontend build、
   frontend smoke）。
+- 发布后全量回归（2026-12-15 10:09 CST）：在 WSL 测试工作树测试合并后的
+  `fa9dae66a70375ddb126b8cabfd63448cb48287b`（`origin/main`，含 PR #173 修复与
+  PR #174 发布记录），`1333 passed, 0 failed, 7 warnings`，1m55s，覆盖全量后端
+  与仓库资产测试。入口以 `--ref fa9dae66a70375ddb126b8cabfd63448cb48287b` 运行；
+  Windows 检出的 `origin` 被网关改写为 relay 地址，`--windows-worktree` 准入只
+  接受 `github.com/topboyshen/quant-platform`，故改在 WSL 测试仓 fetch 同一提交
+  后运行。
 - 本地验证（nnG8 worktree，修复提交 `8875e4a`）：后端全量 `1179 passed, 154 skipped`；
   仓库资产测试 `154 passed`；前端 `npm run lint`、`npm test`（14 文件 / 125 项）、
   `npm run build` 通过；`ruff check` / `ruff format --check` 通过。
