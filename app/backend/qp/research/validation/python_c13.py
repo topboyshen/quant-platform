@@ -8,7 +8,13 @@ from typing import Any
 
 from qp.research.freeze import FrozenDataset
 
-from .common import ValidationEngineError, as_dataset, engine_version_hashes, research_modules
+from .common import (
+    ValidationEngineError,
+    as_dataset,
+    engine_version_hashes,
+    research_modules,
+    validate_c13_parameters,
+)
 from .python_engine import frozen_sqlite_connection
 
 C13_MODE_MAP = {
@@ -65,6 +71,7 @@ def run_c13_python(
     parameters: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     handle = as_dataset(dataset)
+    validate_c13_parameters(parameters)
     modules = research_modules()
     rotation = modules["c13_evaluation"]
     window = handle.manifest["parameters"]["research_window"]

@@ -7,11 +7,14 @@ import hashlib
 import importlib
 import math
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from qp.research.freeze import FrozenDataset, Issue, open_frozen_dataset
 from qp.research.freeze.source import sha256_file
+
+from .parameters import C13_PARAMETERS
 
 
 class ValidationError(Exception):
@@ -106,3 +109,27 @@ def json_sha256(payload: Any) -> str:
 
     text = json.dumps(normalize_value(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def validate_c13_parameters(parameters: Mapping[str, Any] | None) -> dict[str, Any]:
+    """C13's existing phase-5 script uses frozen module constants; reject overrides."""
+
+    defaults = dict(C13_PARAMETERS)
+    if parameters is None:
+        return defaults
+    provided = dict(parameters)
+    overrides = {key: value for key, value in provided.items() if defaults.get(key) != value}
+    if overrides:
+        issue = Issue(
+            "unsupported_parameter",
+            "error",
+            "parameters",
+            "C13 reconciliation supports the frozen default parameter list only",
+            {"overrides": {key: repr(value) for key, value in sorted(overrides.items())}},
+        )
+        raise ValidationInputError(
+            "C13 parameter overrides are not supported by the existing Python engine adapter: "
+            + ", ".join(sorted(overrides)),
+            issues=[issue],
+        )
+    return defaults

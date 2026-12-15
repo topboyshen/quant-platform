@@ -100,7 +100,24 @@ python -m pytest -q --run-assets \
     `total_return` 2、`vol` 4、`yearly` 3），**未解释差异 0，accepted=true**。
     所有成交明细、目标、资格、缺失、`cash_after`、`shares_after` 精确一致。
 
-## 6. 未解决差异与边界
+## 6. 独立审查反例与修复
+
+独立审查在初版 `df8c48a` 上复跑 24 项测试通过，但发现并复现了：
+
+- C13 SQL 买入可负担数量公式漏乘 `(1+slippage)`：在现金受限且整手边界介于两种公式之间的
+  合成场景中，Python 买入 500 份、SQL 买入 600 份，对账器正确报告未解释差异并拒绝通过；
+  已修正 `c13_buy_qty` 并加入回归反例 `test_c13_cash_constrained_buy_uses_slippage_in_affordability`。
+- C13 参数覆盖只作用于 SQL 引擎而 Python 引擎仍用冻结常量：现在 `run_c13_reconciliation`/
+  `run_c13_python` 显式拒绝任何非默认参数并登记 `unsupported_parameter`，不再产生误导性报告。
+- `shares_after` 未列入 C13 对账字段：已加入 `C13_REBALANCE_FIELDS`。
+- 仅含已解释精度差异的通过报告仍输出 `minimal_failure_sample`：现仅在存在未解释差异时
+  生成最小失败样本。
+- C3 SQL 日历窗口改用与 phase-4 相同的冻结常量（2020-01-02..2026-11-13），避免与 manifest
+  窗口不一致；C13 报告固定 `SET threads=1` 使浮点聚合可复现。
+
+修复后 PR 2 定向 27 项测试全部通过（原 24 项 + 审查反例 3 项）。
+
+## 7. 未解决差异与边界
 
 - 未解释差异：无。C13 浮动累加机器精度差异已逐项登记（`c13_floating_accumulation`），
   报告保留每个字段的 Python/SQL 原值，不修改旧结果、不隐藏差异。

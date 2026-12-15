@@ -11,6 +11,8 @@ from copy import deepcopy
 
 C3_EVENT_SET = "weekly_macd"
 C3_HORIZON = 20
+C3_CALENDAR_START = "2020-01-02"
+C3_CALENDAR_END = "2026-11-13"
 BENCHMARK_CODE = "510300"
 NOTIONAL = 1_000_000.0
 LOT = 100
@@ -116,6 +118,7 @@ C13_REBALANCE_FIELDS: tuple[str, ...] = (
     "n_target",
     "n_eligible",
     "cash_after",
+    "shares_after",
     "nav_close",
 )
 

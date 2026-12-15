@@ -8,10 +8,9 @@ from typing import Any
 
 from qp.research.freeze import FrozenDataset
 
-from .common import as_dataset, json_sha256, normalize_value
+from .common import as_dataset, json_sha256, normalize_value, validate_c13_parameters
 from .compare import reconcile_results
 from .parameters import (
-    C13_PARAMETERS,
     C13_REBALANCE_FIELDS,
     C13_SUMMARY_FIELDS,
 )
@@ -47,9 +46,7 @@ def run_c13_reconciliation(
     parameters: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     handle = as_dataset(dataset)
-    params = dict(C13_PARAMETERS)
-    if parameters:
-        params.update(dict(parameters))
+    params = validate_c13_parameters(parameters)
     python_result = run_c13_python(handle, parameters=params)
     sql_result = run_c13_sql(handle, parameters=params)
     report_parameters = {

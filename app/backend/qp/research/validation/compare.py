@@ -287,8 +287,9 @@ def reconcile_results(
         "accepted": unexplained_count == 0 and not integrity_errors,
     }
     minimal = None
-    if differences:
-        candidate = next((diff for diff in differences if not diff["explained"]), differences[0])
+    unexplained_differences = [diff for diff in differences if not diff["explained"]]
+    if unexplained_differences:
+        candidate = unexplained_differences[0]
         minimal = {
             "case": case,
             "key": candidate["key"],

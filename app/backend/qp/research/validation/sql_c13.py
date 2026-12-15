@@ -365,7 +365,8 @@ def _create_trade_fills(
         LEAST(
             diff,
             CAST(FLOOR(GREATEST(0.0, cash - {_double(min_commission)})
-                       / (open_price * (1.0 + {_double(rate)})) / {float(lot)}) AS BIGINT) * {int(lot)}
+                       / (open_price * (1.0 + {_double(slippage)})
+                          * (1.0 + {_double(rate)})) / {float(lot)}) AS BIGINT) * {int(lot)}
         )
         """
     )
@@ -755,6 +756,7 @@ def run_c13_sql(
     output_rows: list[dict[str, Any]] = []
     query_hashes: dict[str, str] = {}
     with handle.connect() as connection:
+        connection.execute("SET threads=1")
         setup = _create_setup(connection, params, window)
         modes = tuple(params["portfolio_modes"])
         benchmark_mode = "benchmark_510300"
