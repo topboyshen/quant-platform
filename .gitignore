@@ -23,3 +23,6 @@ venv/
 \!
 
 .coverage
+# local research freeze outputs (raw/frozen data stays outside the repo)
+*.duckdb
+*.parquet
