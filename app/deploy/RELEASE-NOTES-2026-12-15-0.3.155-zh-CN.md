@@ -92,6 +92,20 @@ sudo /opt/qp/releases/0.3.155-research-r10-0a519fff/deploy/bin/qp-release-activa
 - `ops.alert` firing 总数为 0；`systemctl list-units --state=failed` 无失败单元。
 - 生产版本 `0.3.155-research-r10-0a519fff`；`qp-market-read.timer`、`qp-market-compare.timer`、
   `qp-market-health.timer` 下一次分别为 23:25 / 23:45 / 23:50 CST。
+- 23:25 后定时任务复查（2026-12-16 00:23 CST，查询窗口 23:25–00:23）：
+  23:25 `qp-market-read.service` 成功（journal 23:25:00–23:25:15，`ok=true,
+  issues=[], duration_s=14.1`），OnSuccess 触发 `market.ingest_legacy`
+  （job 44687，succeeded，23:25:16–23:25:29，`items=10, stale=false,
+  mismatch=[]`）；23:45 `market.compare`（job 44723，succeeded，23:45:02 完成）
+  5 项中 `snapshot.core_vs_qp=revised`（其余 4 项 `match`，`diffs=0`，alerts 全 0）；
+  23:50 `market.health`（job 44733，succeeded，23:50:02 完成）9 项检查全部 `ok`，
+  `compare.latest=ok`（`应比 5，实比 5，缺失 0，差异 0；已解释源数据修订 1 项`）。
+  截至 00:23 查询，23:25 后 `ops.job_run` 共 109 条（id 44686–44794）全部
+  succeeded，无失败或缺失任务；同期 `notify.send`、`ops.healthcheck`、
+  `ops.inventory`、`ops.telegram_egress` 周期任务均 succeeded；`ops.alert`
+  firing 总数为 0；`systemctl list-units --state=failed` 无失败单元；
+  `/api/health` 返回 `status=ok, db=true, version=0.3.155-research-r10-0a519fff`。
+  下一次行情定时任务为 2026-12-16 06:45/07:00/07:05 CST。
 
 ## 6. 证据位置
 
