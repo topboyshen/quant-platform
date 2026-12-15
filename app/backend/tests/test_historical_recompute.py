@@ -375,6 +375,9 @@ def test_cli_writes_verification_reports_and_records_experiment(tmp_path):
     verified = store.verify_experiment("exp-recompute-test")
     assert verified["ok"] is True
     assert [item["experiment_id"] for item in store.list_experiments()] == ["exp-recompute-test"]
+    metadata = store.list_experiments()[0]
+    assert metadata["results_rows"] == 9
+    assert (Path(metadata["path"]) / "results.parquet").is_file()
 
     before = out.read_bytes()
     code2 = recompute_cli.main(["run", "--dataset", str(fixture["out_dir"]), "--out", str(out)])

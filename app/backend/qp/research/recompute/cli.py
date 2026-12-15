@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import Any
 
 from qp.research.freeze import ExperimentStore
 from qp.research.freeze.errors import FreezeError
@@ -14,6 +15,54 @@ from .archive import compare_archived_results
 from .common import recompute_code_version, write_recompute_result
 from .errors import RecomputeError
 from .runner import PHASES, run_historical_recomputation
+
+
+def _experiment_result_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    results = report.get("results", {})
+    phase3 = results.get("phase3")
+    if isinstance(phase3, dict):
+        summary = phase3.get("full_sample", {}).get("h20", {})
+        classification = phase3.get("classification") or {}
+        rows.append(
+            {
+                "record_type": "summary",
+                "phase": "phase3",
+                "metric": "classification",
+                "text_value": str(classification.get("final")),
+                "numeric_value": summary.get("mean_excess"),
+                "status": classification.get("reason"),
+            }
+        )
+    phase4 = results.get("phase4")
+    if isinstance(phase4, dict):
+        for name, candidate in sorted((phase4.get("candidates") or {}).items()):
+            primary = (candidate or {}).get("primary") or {}
+            rows.append(
+                {
+                    "record_type": "summary",
+                    "phase": "phase4",
+                    "metric": f"candidate_{name}",
+                    "text_value": "worth_v2" if candidate.get("worth_v2_hypothesis") else "not_worth_v2",
+                    "numeric_value": primary.get("mean_net"),
+                    "status": "holm_reject" if (candidate.get("holm") or {}).get("reject") else "holm_not_rejected",
+                }
+            )
+    phase5 = results.get("phase5")
+    if isinstance(phase5, dict):
+        for name, portfolio in sorted((phase5.get("portfolios") or {}).items()):
+            metrics = (portfolio or {}).get("metrics") or {}
+            rows.append(
+                {
+                    "record_type": "summary",
+                    "phase": "phase5",
+                    "metric": f"portfolio_{name}",
+                    "text_value": str(portfolio.get("return_status")),
+                    "numeric_value": metrics.get("total_return"),
+                    "status": str(portfolio.get("return_status")),
+                }
+            )
+    return rows
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -48,6 +97,8 @@ def main(argv: list[str] | None = None) -> int:
     ]
     handle = None
     try:
+        if args.out.exists():
+            raise FileExistsError(f"refusing to overwrite existing result: {args.out}")
         handle = as_dataset(args.dataset)
         report = run_historical_recomputation(
             handle,
@@ -77,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
                 command=command,
                 parameters=report["parameters"],
                 code_version=report["code_version"],
+                results=_experiment_result_rows(report),
                 artifacts=artifacts,
             )
     except (RecomputeError, FreezeError, FileExistsError, OSError, ValueError, KeyError) as exc:

@@ -39,12 +39,7 @@ def _verification_json_bytes(report: dict[str, Any]) -> bytes:
     return (text + "\n").encode("utf-8")
 
 
-def _verify_case(
-    case: str,
-    report: dict[str, Any],
-    *,
-    verification_dir: Path | None,
-) -> dict[str, Any]:
+def _verify_case(case: str, report: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
     summary = report.get("summary") if isinstance(report, dict) else None
     if not isinstance(summary, dict) or summary.get("accepted") is not True:
         raise RecomputeVerificationError(
@@ -60,13 +55,24 @@ def _verify_case(
         "explained_differences": normalize_value(report.get("explained_differences", [])),
         "report_sha256": digest,
     }
-    if verification_dir is not None:
-        path = Path(verification_dir) / f"{case}-reconciliation.json"
+    return entry, payload
+
+
+def _write_verification_reports(
+    verification_path: Path,
+    entries: dict[str, tuple[dict[str, Any], bytes]],
+) -> None:
+    targets = []
+    for case, (_entry, payload) in entries.items():
+        path = verification_path / f"{case}-reconciliation.json"
+        if path.exists():
+            raise FileExistsError(f"refusing to overwrite verification report: {path}")
+        targets.append((case, path, payload))
+    for case, path, payload in targets:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("x", encoding="utf-8") as handle:
             handle.write(payload.decode("utf-8"))
-        entry["path"] = str(path)
-    return entry
+        entries[case][0]["path"] = str(path)
 
 
 def run_historical_recomputation(
@@ -87,9 +93,14 @@ def run_historical_recomputation(
     verification_path = Path(verification_dir) if verification_dir is not None else None
 
     c3_report = run_c3_reconciliation(handle)
-    c3_entry = _verify_case("c3", c3_report, verification_dir=verification_path)
+    c3_entry, c3_payload = _verify_case("c3", c3_report)
     c13_report = run_c13_reconciliation(handle)
-    c13_entry = _verify_case("c13", c13_report, verification_dir=verification_path)
+    c13_entry, c13_payload = _verify_case("c13", c13_report)
+    if verification_path is not None:
+        _write_verification_reports(
+            verification_path,
+            {"c3": (c3_entry, c3_payload), "c13": (c13_entry, c13_payload)},
+        )
 
     modules = research_modules()
     results: dict[str, Any] = {}
