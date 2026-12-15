@@ -1,0 +1,333 @@
+"""Independent statistical validation over verified recomputation results."""
+
+from __future__ import annotations
+
+import copy
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from test_historical_recompute import _build_recompute_fixture  # noqa: E402
+
+from qp.research.freeze import ExperimentStore  # noqa: E402
+from qp.research.recompute import (
+    run_historical_recomputation,  # noqa: E402
+    write_recompute_result,  # noqa: E402
+)
+from qp.research.statistics import (  # noqa: E402
+    STATISTICS_FORMAT,
+    STATISTICS_SCHEMA_VERSION,
+    StatisticsInputError,
+    StatisticsVerificationError,
+    block_bootstrap_stat,
+    bootstrap_stat,
+    build_event_clusters,
+    holm_correction,
+    permutation_test,
+    run_statistical_validation,
+    write_statistics_report,
+)
+from qp.research.statistics import cli as statistics_cli  # noqa: E402
+from qp.signals.return_convention import RETURN_CONVENTION_VERSION  # noqa: E402
+
+pytestmark = pytest.mark.assets
+
+
+@pytest.fixture(scope="module")
+def recompute_case(tmp_path_factory):
+    root = tmp_path_factory.mktemp("stats-recompute")
+    fixture = _build_recompute_fixture(root, subdir="stats")
+    report = run_historical_recomputation(fixture["out_dir"])
+    report_path = root / "recompute.json"
+    write_recompute_result(report, report_path)
+    return fixture, report, report_path
+
+
+def test_bootstrap_block_permutation_and_holm_primitives():
+    values = [0.01, 0.02, -0.01, 0.03, 0.015]
+    boot = bootstrap_stat(values, "mean", n=500, seed=123)
+    assert boot["n"] == 5
+    assert boot["value"] == pytest.approx(sum(values) / len(values))
+    assert boot["ci_low"] <= boot["ci_high"]
+    assert 0.0 <= boot["p_two_sided"] <= 1.0
+    assert boot == bootstrap_stat(values, "mean", n=500, seed=123)
+    assert bootstrap_stat([], "mean", n=50, seed=1)["value"] is None
+    assert bootstrap_stat([0.01], "mean", n=50, seed=1)["p_two_sided"] is None
+
+    block = block_bootstrap_stat(values, "mean", block_length=2, n=500, seed=123)
+    assert block["n"] == 5
+    assert block["block_length"] == 2
+    assert block["value"] == pytest.approx(sum(values) / len(values))
+    assert block["ci_low"] <= block["ci_high"]
+    assert block == block_bootstrap_stat(values, "mean", block_length=2, n=500, seed=123)
+
+    perm = permutation_test(values, n=500, seed=7)
+    assert perm["n"] == 5
+    assert perm["observed_mean"] == pytest.approx(sum(values) / len(values))
+    assert 0.0 <= perm["p_two_sided"] <= 1.0
+    assert 0.0 <= perm["p_one_sided_positive"] <= 1.0
+    assert perm == permutation_test(values, n=500, seed=7)
+    positive = permutation_test([0.01, 0.02, 0.03, 0.04], n=1000, seed=7)
+    assert positive["p_one_sided_positive"] <= positive["p_two_sided"]
+    assert permutation_test([], n=100, seed=1)["p_two_sided"] is None
+
+    holm = holm_correction({"A": 0.01, "B": 0.02, "C": 0.03, "D": 0.5}, family_size=4, alpha=0.05)
+    assert holm["A"]["reject"] is True and holm["A"]["threshold"] == pytest.approx(0.05 / 4)
+    assert holm["B"]["reject"] is False and holm["B"]["adjusted_p"] == pytest.approx(0.06)
+    assert holm["C"]["reject"] is False and holm["D"]["reject"] is False
+    with_none = holm_correction({"A": 0.01, "B": None}, family_size=2, alpha=0.05)
+    assert with_none["A"]["reject"] is True
+    assert with_none["B"]["p"] is None and with_none["B"]["reject"] is False
+    assert with_none["B"]["adjusted_p"] is None
+
+
+def test_build_event_clusters_groups_by_week_and_cost_and_keeps_pending_counts():
+    rows = [
+        {
+            "candidate": "C1",
+            "cost_model": "primary",
+            "status": "matured",
+            "decision_date": "2020-01-02",
+            "net_return": 0.01,
+            "excess_return": 0.005,
+        },
+        {
+            "candidate": "C1",
+            "cost_model": "primary",
+            "status": "matured",
+            "decision_date": "2020-01-03",
+            "net_return": 0.03,
+            "excess_return": 0.015,
+        },
+        {
+            "candidate": "C1",
+            "cost_model": "primary",
+            "status": "pending",
+            "decision_date": "2020-01-06",
+            "net_return": None,
+            "excess_return": None,
+        },
+        {
+            "candidate": "C1",
+            "cost_model": "double",
+            "status": "matured",
+            "decision_date": "2020-01-02",
+            "net_return": 0.02,
+            "excess_return": -0.001,
+        },
+        {
+            "candidate": "C2",
+            "cost_model": "primary",
+            "status": "matured",
+            "decision_date": "2020-01-02",
+            "net_return": 0.99,
+            "excess_return": 0.99,
+        },
+    ]
+    clusters = build_event_clusters(rows, "C1", "primary")
+    assert len(clusters) == 2
+    first = clusters[0]
+    assert first["week"] == [2020, 1]
+    assert first["year"] == 2020
+    assert first["n_events"] == 2
+    assert first["n_matured"] == 2
+    assert first["net"] == pytest.approx(0.02)
+    assert first["excess"] == pytest.approx(0.01)
+    second = clusters[1]
+    assert second["week"] == [2020, 2]
+    assert second["n_events"] == 1
+    assert second["n_matured"] == 0
+    assert second["net"] is None and second["excess"] is None
+    double = build_event_clusters(rows, "C1", "double")
+    assert len(double) == 1 and double[0]["net"] == pytest.approx(0.02)
+
+
+def test_end_to_end_statistics_report_replays_recomputed_results(recompute_case):
+    fixture, recomputed, _ = recompute_case
+    first = run_statistical_validation(
+        fixture["out_dir"],
+        recomputed,
+        bootstrap_n=200,
+        permutation_n=200,
+    )
+    second = run_statistical_validation(
+        fixture["out_dir"],
+        recomputed,
+        bootstrap_n=200,
+        permutation_n=200,
+    )
+    assert json.dumps(first, ensure_ascii=False, sort_keys=True, allow_nan=False) == json.dumps(
+        second, ensure_ascii=False, sort_keys=True, allow_nan=False
+    )
+    assert first["format"] == STATISTICS_FORMAT
+    assert first["schema_version"] == STATISTICS_SCHEMA_VERSION
+    assert first["parameters"]["return_convention"] == RETURN_CONVENTION_VERSION
+    assert first["parameters"]["same_data_exploration"] is True
+    assert first["parameters"]["independent_unseen_holdout"] is False
+    assert first["parameters"]["promotion_allowed"] is False
+    assert first["inputs"]["dataset"]["dataset_id"] == fixture["dataset"].manifest["dataset_id"]
+    phase4 = first["results"]["phase4_candidates"]
+    assert set(phase4["candidates"]) == {"C1", "C2", "C3", "C4"}
+    for candidate in ("C1", "C2", "C3", "C4"):
+        entry = phase4["candidates"][candidate]
+        assert entry["full_sample"]["consistency"]["ok"] is True
+        assert entry["full_sample"]["primary"]["permutation"]["p_two_sided"] is not None
+        assert len(entry["walk_forward_yearly"]) == 7
+        assert len(entry["rolling_3y"]) == 5
+        assert set(entry["splits"]) == {"early_2020_2022", "late_2023_2025"}
+    assert phase4["phase3_t20_cross_check"]["ok"] is True
+    assert set(phase4["holm"]["full_sample"]) == {"C1", "C2", "C3", "C4"}
+    phase5 = first["results"]["phase5_portfolios"]
+    assert set(phase5["portfolios"]) == {"c13", "ew_same_pool_20d", "ew_broad_20d", "benchmark_510300"}
+    for name in ("c13", "ew_same_pool_20d", "ew_broad_20d"):
+        entry = phase5["portfolios"][name]
+        assert entry["yearly_consistency"]["ok"] is True
+        assert entry["period_returns"]["available"] is True
+        assert entry["period_returns"]["n"] >= 1
+    assert phase5["portfolios"]["benchmark_510300"]["period_returns"]["available"] is False
+    assert phase5["paired_comparisons"]
+    assert first["summary"]["promotion_allowed"] is False
+    assert first["summary"]["independent_unseen_holdout"] is False
+
+
+def test_statistics_validation_blocks_tampered_or_unverified_inputs(recompute_case):
+    fixture, recomputed, _ = recompute_case
+
+    bad_verification = copy.deepcopy(recomputed)
+    bad_verification["verification"]["c3"]["accepted"] = False
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(fixture["out_dir"], bad_verification, bootstrap_n=50, permutation_n=50)
+
+    bad_dataset = copy.deepcopy(recomputed)
+    bad_dataset["dataset"]["manifest_sha256"] = "0" * 64
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(fixture["out_dir"], bad_dataset, bootstrap_n=50, permutation_n=50)
+
+    bad_number = copy.deepcopy(recomputed)
+    bad_number["results"]["phase4"]["candidates"]["C1"]["primary"]["mean_net"] += 0.01
+    with pytest.raises(StatisticsVerificationError):
+        run_statistical_validation(fixture["out_dir"], bad_number, bootstrap_n=50, permutation_n=50)
+
+    bad_format = copy.deepcopy(recomputed)
+    bad_format["format"] = "not-a-recompute-report"
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(fixture["out_dir"], bad_format, bootstrap_n=50, permutation_n=50)
+
+
+def test_statistics_cli_writes_immutable_report_and_experiment(recompute_case, tmp_path):
+    fixture, _, report_path = recompute_case
+    out = tmp_path / "stats" / "report.json"
+    experiments = tmp_path / "stats-experiments"
+    code = statistics_cli.main(
+        [
+            "validate",
+            "--dataset",
+            str(fixture["out_dir"]),
+            "--recompute-report",
+            str(report_path),
+            "--out",
+            str(out),
+            "--experiments-root",
+            str(experiments),
+            "--experiment-id",
+            "exp-statistics-test",
+        ]
+    )
+    assert code == 0
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["format"] == STATISTICS_FORMAT
+    store = ExperimentStore(experiments)
+    verified = store.verify_experiment("exp-statistics-test")
+    assert verified["ok"] is True
+    metadata = store.list_experiments()[0]
+    assert metadata["results_rows"] >= 1
+    assert (Path(metadata["path"]) / "results.parquet").is_file()
+    before = out.read_bytes()
+    code2 = statistics_cli.main(
+        [
+            "validate",
+            "--dataset",
+            str(fixture["out_dir"]),
+            "--recompute-report",
+            str(report_path),
+            "--out",
+            str(out),
+        ]
+    )
+    assert code2 == 1
+    assert out.read_bytes() == before
+    with pytest.raises(FileExistsError):
+        write_statistics_report(payload, out)
+
+    bad_out = tmp_path / "stats" / "rejected.json"
+    bad_report = tmp_path / "stats" / "bad.json"
+    tampered = copy.deepcopy(json.loads(report_path.read_text(encoding="utf-8")))
+    tampered["verification"]["c13"]["accepted"] = False
+    bad_report.write_text(json.dumps(tampered), encoding="utf-8")
+    code3 = statistics_cli.main(
+        [
+            "validate",
+            "--dataset",
+            str(fixture["out_dir"]),
+            "--recompute-report",
+            str(bad_report),
+            "--out",
+            str(bad_out),
+        ]
+    )
+    assert code3 == 1
+    assert not bad_out.exists()
+
+
+def test_portfolio_rolling_splits_and_paired_intervals_with_multi_year_data():
+    from qp.research.statistics.engine import _analyze_portfolio, _paired_comparisons
+
+    def portfolio(navs):
+        intervals = [navs[i] / navs[i - 1] - 1.0 for i in range(1, len(navs))]
+        yearly = {str(year): 0.02 for year in range(2020, 2027)}
+        total = 1.0
+        for value in yearly.values():
+            total *= 1.0 + value
+        return {
+            "return_status": "available",
+            "metrics": {"total_return": total - 1.0},
+            "yearly": yearly,
+            "rebalances": [
+                {"execute_date": f"{2020 + i}-01-0{2 + i % 7}", "nav_close": value} for i, value in enumerate(navs)
+            ],
+            "interval_count": len(intervals),
+        }
+
+    c13 = portfolio([100.0, 110.0, 99.0])
+    broad = portfolio([100.0, 105.0, 104.0])
+    entry, errors = _analyze_portfolio("c13", c13, nboot=50, nperm=50)
+    assert errors == []
+    assert entry["yearly_consistency"]["ok"] is True
+    assert entry["rolling_3y_calendar"]["available_windows"] == 5
+    assert entry["rolling_3y_calendar"]["positive_windows"] == [
+        "2020-2022",
+        "2021-2023",
+        "2022-2024",
+        "2023-2025",
+        "2024-2026",
+    ]
+    assert entry["splits"]["early_2020_2022"]["available"] is True
+    assert entry["splits"]["late_2023_2025"]["annualized"] == pytest.approx(0.02)
+    assert entry["period_returns"]["available"] is True
+    assert entry["period_returns"]["n"] == 2
+    assert entry["period_returns"]["mean"] == pytest.approx(0.0)
+    paired = _paired_comparisons(
+        {"c13": c13, "ew_same_pool_20d": broad, "ew_broad_20d": broad},
+        nboot=50,
+        nperm=50,
+    )
+    comparison = paired["c13_minus_ew_same_pool_20d"]
+    assert comparison["available"] is True
+    assert comparison["n"] == 2
+    assert comparison["start_date"] == "2020-01-02"
+    assert comparison["end_date"] == "2022-01-04"
+    assert comparison["mean_diff"] == pytest.approx(((0.1 - 0.05) + (-0.1 - (-1.0 / 105.0))) / 2)
