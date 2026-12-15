@@ -217,6 +217,28 @@ sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activ
   systemd 单元，`/api/health` 正常（`status=ok, db=true, version=0.3.154-qlib-revision-4f53cae8`）。
   下一次定时任务：`qp-notify` 20:58、行情 `qp-market-read` 23:25、
   `qp-market-compare` 23:45、`qp-market-health` 23:50 CST。
+- 23:25 后定时任务复查（2026-12-15 23:55–23:56 CST，查询窗口 23:25–23:56）：
+  23:25 `qp-market-read.service` 成功（journal：23:25:00–23:25:15，`Result=success`、
+  exit 0，输出 `ok=true, issues=[], duration_s=14.1, bytes=6380583`），
+  OnSuccess 触发 `market.ingest_legacy`（job 44687，succeeded，
+  23:25:16–23:25:29，`items=10, stale=false, mismatch=[]`）；23:45
+  `market.compare`（job 44723，succeeded，23:45:02 完成）5 项中
+  `snapshot.core_vs_qp=revised`（`diffs=0`，legacy 封存
+  2026-12-11T22:30:02+08 早于 Qlib 修订 2026-12-15T04:51:20+08），其余 4 项
+  `match`；23:50 `market.health`（job 44733，succeeded，23:50:02 完成）
+  9 项检查全部 `ok`，`compare.latest=ok`（`应比 5，实比 5，缺失 0，差异 0；
+  已解释源数据修订 1 项`）。同期周期任务 `notify.send`（16 次）、
+  `ops.telegram_egress`（32 次，均 `degraded=true, reachable=true`，既有状态）、
+  `ops.healthcheck`（7 次，最新 23:55:20，`enqueued=[]`）、`ops.inventory`
+  （3 次，最新 23:50:15，`firing=0`）全部 succeeded；23:25 后 `ops.job_run`
+  共 61 条记录（id 44686–44746）全部 succeeded，无失败或缺失任务。
+  `ops.alert` firing 总数为 0（285 条全部 `resolved`）；
+  `systemctl list-units --state=failed`（system 与 user）无失败单元；`/api/health`
+  返回 `{"status":"ok","db":true,"version":"0.3.155-research-r10-0a519fff","package_version":"0.1.0"}`。
+  注意：生产实际版本已由 `0.3.154-qlib-revision-4f53cae8` 变更为
+  `0.3.155-research-r10-0a519fff`（`/opt/qp/current` 指向
+  `/opt/qp/releases/0.3.155-research-r10-0a519fff`，`qp-api.service` 于
+  22:05:05 CST 启动）。本轮复查无失败任务、无新增告警。
 
 ## 6. 证据位置
 
