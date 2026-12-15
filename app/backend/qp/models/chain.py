@@ -236,6 +236,7 @@ class ChainOutcome(Base):
     gross_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
     net_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
     excess_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
+    return_convention: Mapped[str | None] = mapped_column(Text)
     mfe: Mapped[float | None] = mapped_column(Numeric(18, 8))
     mae: Mapped[float | None] = mapped_column(Numeric(18, 8))
     fees_return: Mapped[float | None] = mapped_column(Numeric(18, 8))

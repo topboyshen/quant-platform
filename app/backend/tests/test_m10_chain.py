@@ -26,6 +26,7 @@ from qp.models.market import TradingDay
 from qp.models.signals import DecisionOutcome, EodRun, TargetDecision, TrendSignal
 from qp.signals import chain, chain_import
 from qp.signals.outcomes import OutcomeSettings, evaluate_pending, reconcile_recorded
+from qp.signals.return_convention import RETURN_CONVENTION_VERSION
 
 TABLES = {
     "chain_policy",
@@ -304,7 +305,8 @@ def test_reconcile_recorded_appends_a_calendar_correction(engine, chain_on):
                     excess_return=0.0,
                     fill_status="filled",
                     fill_reason="next_session_open",
-                    details={},
+                    return_convention=RETURN_CONVENTION_VERSION,
+                    details={"return_convention": RETURN_CONVENTION_VERSION},
                 )
             )
             session.commit()
@@ -521,18 +523,137 @@ def test_reference_and_series_basis_reach_first_settlement_and_reconciliation(en
         _cleanup(engine)
 
 
+def test_reconcile_skips_legacy_return_convention_without_explicit_opt_in(engine, chain_on):
+    _cleanup(engine)
+    _calendar(engine, DAY, 40)
+    run_id = _run(engine)
+    _insert_targets(engine, run_id)
+    decision_id: int | None = None
+    try:
+        with Session(engine) as session:
+            chain.register_run(session, run=session.get(EodRun, run_id), decisions=_decisions(), run_status="success")
+            session.commit()
+        with Session(engine) as session:
+            decision = session.scalar(
+                select(TargetDecision).where(TargetDecision.decision_date == DAY, TargetDecision.code == "510300")
+            )
+            decision_id = decision.id
+            uid = session.scalar(
+                select(ChainDecision.decision_uid).where(
+                    ChainDecision.trade_date == DAY, ChainDecision.code == "510300"
+                )
+            )
+            session.add(
+                DecisionOutcome(
+                    decision_id=decision_id,
+                    horizon_sessions=3,
+                    entry_date=DAY + dt.timedelta(days=2),
+                    exit_date=DAY + dt.timedelta(days=4),
+                    entry_price=1.0,
+                    exit_price=1.0,
+                    gross_return=0.0,
+                    net_return=0.0,
+                    benchmark_return=0.0,
+                    excess_return=0.0,
+                    fill_status="filled",
+                    fill_reason="next_session_open",
+                    details={},
+                )
+            )
+            session.commit()
+        bars = [DailyBar(DAY, open=1.0, high=1.0, low=1.0, close=1.0, volume=1.0)]
+        bars.extend(
+            DailyBar(DAY + dt.timedelta(days=i), open=1.0, high=1.5, low=0.5, close=1.0 + i * 0.01, volume=1.0)
+            for i in range(1, 25)
+        )
+        fetcher = _BarSource(bars)
+        with Session(engine) as session:
+            before = session.scalar(
+                select(func.count())
+                .select_from(ChainOutcome)
+                .where(ChainOutcome.decision_uid == uid, ChainOutcome.horizon_sessions == 3)
+            )
+            skipped = reconcile_recorded(
+                session, as_of=DAY + dt.timedelta(days=25), fetcher=fetcher, decision_date=DAY, dry_run=True
+            )
+            assert (skipped["legacy_convention"], skipped["would_revise"], skipped["revised"]) == (1, 0, 0)
+            applied = reconcile_recorded(session, as_of=DAY + dt.timedelta(days=25), fetcher=fetcher, decision_date=DAY)
+            assert (applied["legacy_convention"], applied["affected"], applied["revised"]) == (1, 0, 0)
+            after = session.scalar(
+                select(func.count())
+                .select_from(ChainOutcome)
+                .where(ChainOutcome.decision_uid == uid, ChainOutcome.horizon_sessions == 3)
+            )
+            assert after == before
+            migrated = reconcile_recorded(
+                session,
+                as_of=DAY + dt.timedelta(days=25),
+                fetcher=fetcher,
+                decision_date=DAY,
+                recompute_legacy_returns=True,
+            )
+            assert migrated["revised"] == 1
+            latest = session.scalars(
+                select(ChainOutcome)
+                .where(ChainOutcome.decision_uid == uid, ChainOutcome.horizon_sessions == 3)
+                .order_by(ChainOutcome.revision)
+            ).all()[-1]
+            assert latest.return_convention == RETURN_CONVENTION_VERSION
+            assert latest.entry_date == DAY + dt.timedelta(days=1)
+    finally:
+        if decision_id is not None:
+            with Session(engine) as session:
+                session.execute(DecisionOutcome.__table__.delete().where(DecisionOutcome.decision_id == decision_id))
+                session.commit()
+        _cleanup(engine)
+
+
 @pytest.mark.parametrize(
-    ("migrated", "benchmark_open", "initial_close", "stored_return", "stored_excess"),
+    (
+        "migrated",
+        "benchmark_open",
+        "initial_close",
+        "stored_return",
+        "stored_excess",
+        "corrected_return",
+        "corrected_excess",
+    ),
     [
-        pytest.param(False, 1.0, 1.01, "0.01000000", "0.01000000", id="native"),
-        pytest.param(True, 1.0, 1.01000001, "0.01000001", "0.00999999", id="migrated_v1"),
+        pytest.param(False, 1.0, 1.01, "0.01000000", "0.01000000", "0.01500000", "0.00500000", id="native"),
+        pytest.param(True, 1.0, 1.01000001, "0.01000001", "0.00999999", "0.01500000", "0.00500000", id="migrated_v1"),
         # The writer stores each return independently, including excess before rounding.
-        pytest.param(False, 1.024, 1.130, "0.10351563", "-0.08351562", id="native-float-boundary"),
-        pytest.param(True, 1.024, 1.130, "0.10351563", "-0.08351562", id="migrated-float-boundary"),
+        pytest.param(
+            False,
+            1.024,
+            1.130,
+            "0.10345600",
+            "-0.08345600",
+            "0.01499136",
+            "0.00500864",
+            id="native-float-boundary",
+        ),
+        pytest.param(
+            True,
+            1.024,
+            1.130,
+            "0.10345600",
+            "-0.08345600",
+            "0.01499136",
+            "0.00500864",
+            id="migrated-float-boundary",
+        ),
     ],
 )
 def test_benchmark_corrections_follow_the_published_revision(
-    engine, chain_on, migrated, benchmark_open, initial_close, stored_return, stored_excess
+    engine,
+    chain_on,
+    migrated,
+    benchmark_open,
+    initial_close,
+    stored_return,
+    stored_excess,
+    corrected_return,
+    corrected_excess,
 ):
     _cleanup(engine)
     _calendar(engine, DAY, 2)
@@ -602,7 +723,7 @@ def test_benchmark_corrections_follow_the_published_revision(
                 {"uid": uid},
             ).one()
             expected_values = (
-                (Decimal("0.01500000"), Decimal("0.00500000"))
+                (Decimal(corrected_return), Decimal(corrected_excess))
                 if close == corrected_close
                 else (initial_benchmark, initial_excess)
             )
@@ -611,12 +732,22 @@ def test_benchmark_corrections_follow_the_published_revision(
         records = [r for r in session.scalars(history) if r.execution_state == "filled"]
         assert [r.revision for r in records] == list(range(original.revision, original.revision + 3))
         assert [r.net_return for r in records] == [Decimal("0.02000000")] * 3
-        assert [r.benchmark_return for r in records] == [initial_benchmark, Decimal("0.01500000"), initial_benchmark]
-        assert [r.excess_return for r in records] == [initial_excess, Decimal("0.00500000"), initial_excess]
+        assert [r.benchmark_return for r in records] == [
+            initial_benchmark,
+            Decimal(corrected_return),
+            initial_benchmark,
+        ]
+        assert [r.excess_return for r in records] == [
+            initial_excess,
+            Decimal(corrected_excess),
+            initial_excess,
+        ]
         assert session.execute(legacy).one() == initial_record
 
-        # One unit of the stored return is visible, while a sub-unit round trip is idempotent.
-        prices.benchmark_close = benchmark_open * float(1 + initial_benchmark + Decimal("0.000000012"))
+        # One storage unit (1e-8) is visible, while a sub-unit round trip is idempotent.
+        benchmark_shares = int(initial_record.details["benchmark_shares"])
+        close_delta = float(Decimal("0.000000012") * Decimal(str(settings.notional)) / Decimal(benchmark_shares))
+        prices.benchmark_close = initial_close + close_delta
         assert reconcile_recorded(session, **inputs)["revised"] == 1
         assert session.scalars(history).all()[-1].benchmark_return == initial_benchmark + Decimal("0.00000001")
         assert reconcile_recorded(session, **inputs)["revised"] == 0

@@ -45,6 +45,7 @@ def _persist(session: Session, rows: Sequence[dict[str, Any]]) -> dict[int, str]
             "excess_return": row["excess_return"],
             "fill_status": row["fill_status"],
             "fill_reason": row["fill_reason"],
+            "return_convention": row.get("return_convention") or row["details"].get("return_convention"),
             # Unchained outcomes have no created_at column. Preserve actual collection
             # time separately from the caller-provided historical evaluation date.
             "details": {**row["details"], "collected_at": dt.datetime.now(dt.UTC).isoformat()},

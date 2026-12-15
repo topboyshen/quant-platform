@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from qp.signals.return_convention import RETURN_CONVENTION_VERSION
+
 C3_EVENT_SET = "weekly_macd"
 C3_HORIZON = 20
 C3_CALENDAR_START = "2020-01-02"
@@ -48,6 +50,7 @@ C3_PARAMETERS: dict = {
         "decision_date": "first_decision_date",
     },
     "cost_models": deepcopy(COST_MODELS),
+    "return_convention": RETURN_CONVENTION_VERSION,
 }
 
 C3_COMPARE_FIELDS: tuple[str, ...] = (
@@ -96,6 +99,7 @@ C13_PARAMETERS: dict = {
     "bar_start": "2013-01-01",
     "bar_end": "2026-12-31",
     "price_basis": "adjusted_total_return_with_raw_fallback",
+    "return_convention": RETURN_CONVENTION_VERSION,
     "portfolio_modes": (
         "c13",
         "ew_same_pool_20d",

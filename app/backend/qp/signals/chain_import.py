@@ -132,6 +132,7 @@ def _outcome_row(
         "gross_return": outcome.gross_return,
         "net_return": outcome.net_return,
         "excess_return": outcome.excess_return,
+        "return_convention": getattr(outcome, "return_convention", None),
         "fill_reason": outcome.fill_reason,
         "invalid_reason": None if filled else (outcome.fill_reason or "unfilled"),
         "revision_reason": "initial",
