@@ -245,6 +245,32 @@ def validate_rows(bundle: SourceBundle) -> list[Issue]:
             )
         )
 
+    calendar_rows = rows["calendar"]
+    calendar_open_dates = {row["date"] for row in calendar_rows if row.get("is_open")}
+    calendar_all_dates = [row["date"] for row in calendar_rows if row.get("date") is not None]
+    if calendar_all_dates:
+        calendar_min, calendar_max = min(calendar_all_dates), max(calendar_all_dates)
+        bad_calendar_bars = [
+            row
+            for row in rows["bars_raw"]
+            if row.get("date") is not None
+            and calendar_min <= row["date"] <= calendar_max
+            and row["date"] not in calendar_open_dates
+        ]
+        if bad_calendar_bars:
+            issues.append(
+                Issue(
+                    "bar_on_non_open_day",
+                    "error",
+                    "bars_raw",
+                    "raw bars fall on a calendar day that is not open",
+                    {
+                        "count": len(bad_calendar_bars),
+                        "samples": [[row["code"], row["date"].isoformat()] for row in bad_calendar_bars[:5]],
+                    },
+                )
+            )
+
     open_dates = bundle.open_dates
     for row in rows["decisions"]:
         if row["decision_date"] not in open_dates:
@@ -261,10 +287,31 @@ def validate_rows(bundle: SourceBundle) -> list[Issue]:
                 )
             )
 
+    instrument_codes = {row["code"] for row in rows["instruments"]}
     for row in rows["universe"]:
         first_bar = row.get("first_bar")
         last_bar = row.get("last_bar")
         eligible_from = row.get("eligible_from")
+        if row["code"] not in instrument_codes:
+            issues.append(
+                Issue(
+                    "universe_unknown_code",
+                    "error",
+                    "universe",
+                    "universe code is not present in frozen instruments",
+                    {"code": row["code"]},
+                )
+            )
+        if row.get("as_of") is not None and row["as_of"] > bundle.research_end:
+            issues.append(
+                Issue(
+                    "universe_as_of_after_research_window",
+                    "error",
+                    "universe",
+                    "universe as_of date follows the research window end",
+                    {"code": row["code"], "as_of": row["as_of"].isoformat()},
+                )
+            )
         if first_bar and last_bar and first_bar > last_bar:
             issues.append(
                 Issue(
@@ -317,7 +364,6 @@ def validate_rows(bundle: SourceBundle) -> list[Issue]:
                 )
             )
 
-    instrument_codes = {row["code"] for row in rows["instruments"]}
     for row in rows["events"]:
         if row["code"] not in instrument_codes:
             issues.append(

@@ -340,6 +340,8 @@ def normalize_as_of(value: Any) -> dt.datetime | None:
         text = value.strip()
         if not text:
             return None
+        if len(text) == 8 and text.isdigit():
+            return date_visible_at(dt.date(int(text[:4]), int(text[4:6]), int(text[6:8])))
         if len(text) == 10:
             return date_visible_at(dt.date.fromisoformat(text))
         parsed = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))

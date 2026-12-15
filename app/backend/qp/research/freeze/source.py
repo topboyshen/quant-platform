@@ -11,6 +11,8 @@ import dataclasses
 import datetime as dt
 import hashlib
 import json
+import math
+import re
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -146,14 +148,32 @@ def _parse_date(
                 {**context, "field": field},
             )
         return None
+    text = str(value).strip()
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        _issue(
+            issues,
+            "invalid_date",
+            table,
+            f"{table}.{field} is not an ISO date (YYYY-MM-DD): {value!r}",
+            {**context, "field": field, "value": str(value)},
+        )
+        if required:
+            _issue(
+                issues,
+                "missing_required_field",
+                table,
+                f"{table}.{field} could not be parsed",
+                {**context, "field": field, "value": str(value)},
+            )
+        return None
     try:
-        return dt.date.fromisoformat(str(value).strip()[:10])
+        return dt.date.fromisoformat(text)
     except ValueError:
         _issue(
             issues,
             "invalid_date",
             table,
-            f"{table}.{field} is not an ISO date: {value!r}",
+            f"{table}.{field} is not a valid calendar date: {value!r}",
             {**context, "field": field, "value": str(value)},
         )
         if required:
@@ -187,7 +207,7 @@ def _parse_float(
             )
         return None
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         _issue(
             issues,
@@ -197,6 +217,15 @@ def _parse_float(
             {**context, "field": field, "value": str(value)},
         )
         return None
+    if not math.isfinite(number):
+        _issue(
+            issues,
+            "non_finite_number",
+            table,
+            f"{table}.{field} must be finite: {value!r}",
+            {**context, "field": field, "value": str(value)},
+        )
+    return number
 
 
 def _parse_int(
@@ -209,17 +238,39 @@ def _parse_int(
 ) -> int | None:
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
-    try:
-        return int(float(value))
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
         _issue(
             issues,
             "invalid_number",
             table,
-            f"{table}.{field} is not an integer: {value!r}",
+            f"{table}.{field} must be an integer: {value!r}",
             {**context, "field": field, "value": str(value)},
         )
         return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        _issue(
+            issues,
+            "invalid_number",
+            table,
+            f"{table}.{field} must be a finite integer: {value!r}",
+            {**context, "field": field, "value": str(value)},
+        )
+        return None
+    text = str(value).strip()
+    if re.fullmatch(r"[+-]?\d+", text):
+        return int(text)
+    _issue(
+        issues,
+        "invalid_number",
+        table,
+        f"{table}.{field} is not an integer: {value!r}",
+        {**context, "field": field, "value": str(value)},
+    )
+    return None
 
 
 def _parse_csv_bool(
@@ -800,6 +851,14 @@ def read_source(
             elif event_set == "daily_macd":
                 allowed_dates = []
 
+            if len(allowed_dates) != len(set(allowed_dates)):
+                _issue(
+                    issues,
+                    "duplicate_allowed_date",
+                    "events",
+                    "allowed_dates contains duplicate dates",
+                    {**context, "allowed_dates": [day.isoformat() for day in allowed_dates]},
+                )
             if data_date > first_decision_date or (event_set == "daily_macd" and data_date != first_decision_date):
                 _issue(
                     issues,
@@ -827,6 +886,14 @@ def read_source(
                     "events",
                     "event first decision date is after the research window end",
                     {**context, "first_decision_date": first_decision_date.isoformat()},
+                )
+            if last_decision_date is not None and last_decision_date > research_end:
+                _issue(
+                    issues,
+                    "event_after_research_window",
+                    "events",
+                    "event last decision date is after the research window end",
+                    {**context, "last_decision_date": last_decision_date.isoformat()},
                 )
             for allowed_day in allowed_dates:
                 if allowed_day < first_decision_date:

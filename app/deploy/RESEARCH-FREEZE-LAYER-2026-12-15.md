@@ -61,7 +61,7 @@
   过滤与 DuckDB 视图一致且单调、插入顺序不影响内容哈希、任意表任意单字节篡改被检测、
   随机重复事件被阻断、未来追加不改变冻结表。
 - 实现前先提交测试并确认收集阶段失败（`ModuleNotFoundError: qp.research.freeze`），
-  再实现；实现后定向 18 项测试通过。
+  再实现；实现后原有 18 项测试通过。
 
 ### 真实研究环境验证（WSL，只读源数据）
 
@@ -90,3 +90,34 @@
   均匹配。该事实只作为环境记录，不修改冻结证据。
 - `universe` 仅含单一 `as_of=2026-11-13`，历史时点资格不完整，幸存者偏差保持原披露。
 - 本次未改动生产环境；研究原始数据仍只存放在 WSL 研究环境。
+
+## 6. 独立审查反例与修复
+
+独立审查（另一会话）在 `8bdb22d` 上复跑 18 项测试通过，但提出以下反例并给出 REJECT：
+未知 `tables` 条目可指向数据集外 Parquet 并被读取；`field_definitions` 未与实际 schema 校验且可
+导致 `as_of` 过滤失效或崩溃；非对象 manifest 被误判通过；事件未来 `last_decision_date`、
+重复 `allowed_dates`、整数截断/非有限非价格数值、日行情落在非开市日、未知/未来 `universe`
+行未拒绝；`ExperimentStore.record` 失败残留半成品目录；`verify_experiment` 路径穿越；
+DuckDB 内存连接可通过 `COPY` 写入数据集目录、`read_table` 打开后不校验；基本格式日期串
+`20200102` 未按 15:00 上海时间可见。
+
+修复内容：
+
+- `verify_frozen_dataset` 拒绝未知表条目（并对未知条目也做路径越界检查）、校验
+  `format`/`schema_version`/`field_definitions` 与 `TABLE_SCHEMAS` 完全一致、非对象 manifest
+  返回报告而不崩溃、未列出文件按错误处理、校验表主键元数据。
+- `FrozenDataset` 首次读取校验文件字节数/SHA-256 后缓存 PyArrow 表；`read_table`/`connect`
+  在打开后被篡改时仍读取已验证缓存，重新 `open` 会失败。
+- DuckDB 连接使用 `enable_external_access=false` 的内存库并注册已验证 Arrow 表，代理拒绝
+  `COPY`/`ATTACH`/`VIEW`  DDL 等语句；冻结数据目录、子目录与文件均为只读权限（0555/0444）。
+- 事件与数据检查新增：`last_decision_date` 不得晚于研究窗口结束日、`allowed_dates` 不得重复、
+  bar 在日历覆盖范围内必须落在开市日、`universe` 代码必须存在且 `as_of` 不得晚于窗口结束日。
+- 源解析严格化：日期必须为完整 `YYYY-MM-DD`，整数拒绝小数截断与非有限值，所有数值字段拒绝
+  NaN/Inf，不再把 `float("inf")` 转整数时的异常泄漏给调用方。
+- `ExperimentStore.record` 先在临时目录写完全部结果/附件再原子改名，失败清理临时目录并可重试；
+  `verify_experiment`/元数据读取拒绝含路径分隔符或 `..` 的实验 ID；`fill`/`return` 结果行必须带
+  `visible_at`；`normalize_as_of` 将 8 位基本日期按 15:00 Asia/Shanghai 解释。
+
+回归测试新增 `tests/test_research_freeze_review.py` 6 项覆盖上述反例；修复后 PR 1 定向 24 项测试
+全部通过（原 18 项 + 审查反例 6 项），既有测试预期保持不变。
+

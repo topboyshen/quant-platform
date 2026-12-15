@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -15,8 +16,21 @@ import pyarrow.parquet as pq
 
 from .errors import FreezeIntegrityError, Issue
 from .manifest import content_hash, sha256_bytes
-from .schema import TABLE_ORDER, TABLE_SCHEMAS, normalize_as_of
+from .schema import (
+    FORMAT_VERSION,
+    SCHEMA_VERSION,
+    TABLE_ORDER,
+    TABLE_SCHEMAS,
+    field_definitions,
+    normalize_as_of,
+)
 from .source import sha256_file
+
+_FORBIDDEN_SQL = re.compile(
+    r"^\s*(copy|attach|detach|export|import|install|load|"
+    r"drop\s+view|alter\s+view|create\s+(?:or\s+replace\s+)?(?:temp(?:orary)?\s+)?view)\b",
+    re.IGNORECASE,
+)
 
 
 def _error(code: str, message: str, table: str = "dataset", details: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -27,6 +41,14 @@ def _error(code: str, message: str, table: str = "dataset", details: dict[str, A
         "message": message,
         "details": details or {},
     }
+
+
+def _path_escapes(root: Path, relative: str) -> bool:
+    try:
+        (root / relative).resolve().relative_to(root.resolve())
+    except (ValueError, OSError):
+        return True
+    return False
 
 
 def verify_frozen_dataset(path: Path) -> dict[str, Any]:
@@ -55,9 +77,20 @@ def verify_frozen_dataset(path: Path) -> dict[str, Any]:
         manifest_bytes = manifest_path.read_bytes()
         manifest_sha = sha256_bytes(manifest_bytes)
         try:
-            manifest = json.loads(manifest_bytes.decode("utf-8"))
+            parsed = json.loads(manifest_bytes.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             errors.append(_error("manifest_invalid", f"manifest.json is not valid JSON: {exc}"))
+        else:
+            if not isinstance(parsed, dict):
+                errors.append(
+                    _error(
+                        "manifest_invalid",
+                        "manifest.json must be a JSON object",
+                        details={"actual_type": type(parsed).__name__},
+                    )
+                )
+            else:
+                manifest = parsed
         if not sidecar_path.is_file():
             errors.append(_error("manifest_sha256_missing", "manifest.sha256 does not exist"))
         else:
@@ -86,6 +119,22 @@ def verify_frozen_dataset(path: Path) -> dict[str, Any]:
             "checks",
             "source",
         )
+        if manifest.get("format") != FORMAT_VERSION:
+            errors.append(
+                _error(
+                    "manifest_format_mismatch",
+                    f"manifest format must be {FORMAT_VERSION}",
+                    details={"recorded": manifest.get("format")},
+                )
+            )
+        if manifest.get("schema_version") != SCHEMA_VERSION:
+            errors.append(
+                _error(
+                    "manifest_schema_version_mismatch",
+                    f"manifest schema_version must be {SCHEMA_VERSION}",
+                    details={"recorded": manifest.get("schema_version")},
+                )
+            )
         missing_keys = [key for key in required_keys if key not in manifest]
         if missing_keys:
             errors.append(
@@ -109,31 +158,102 @@ def verify_frozen_dataset(path: Path) -> dict[str, Any]:
                             details={"recorded": manifest.get("content_sha256"), "actual": computed_content},
                         )
                     )
-            defined_tables = set(manifest.get("field_definitions", {}))
-            missing_defs = [name for name in TABLE_ORDER if name not in defined_tables]
-            if missing_defs:
+            expected_defs = field_definitions()
+            defined_defs = manifest.get("field_definitions")
+            if not isinstance(defined_defs, dict):
                 errors.append(
                     _error(
-                        "manifest_field_definitions_missing",
-                        f"field definitions missing for tables: {', '.join(missing_defs)}",
-                        details={"missing": missing_defs},
+                        "manifest_field_definitions_invalid",
+                        "field_definitions must be an object keyed by table name",
+                        details={"actual_type": type(defined_defs).__name__},
                     )
                 )
-            tables = manifest.get("tables") or {}
+            else:
+                missing_defs = [name for name in TABLE_ORDER if name not in defined_defs]
+                if missing_defs:
+                    errors.append(
+                        _error(
+                            "manifest_field_definitions_missing",
+                            f"field definitions missing for tables: {', '.join(missing_defs)}",
+                            details={"missing": missing_defs},
+                        )
+                    )
+                extra_defs = sorted(set(defined_defs) - set(TABLE_ORDER))
+                if extra_defs:
+                    errors.append(
+                        _error(
+                            "manifest_field_definitions_unexpected",
+                            f"unexpected field definitions for tables: {', '.join(extra_defs)}",
+                            details={"unexpected": extra_defs},
+                        )
+                    )
+                if defined_defs != expected_defs:
+                    mismatched_tables = sorted(
+                        name for name in TABLE_ORDER if defined_defs.get(name) != expected_defs.get(name)
+                    )
+                    errors.append(
+                        _error(
+                            "manifest_field_definitions_mismatch",
+                            "field_definitions do not match the frozen schema definition",
+                            details={"tables": mismatched_tables, "unexpected": extra_defs},
+                        )
+                    )
+            tables_raw = manifest.get("tables")
+            if not isinstance(tables_raw, dict):
+                errors.append(
+                    _error(
+                        "manifest_invalid",
+                        "manifest tables must be an object keyed by table name",
+                        details={"actual_type": type(tables_raw).__name__},
+                    )
+                )
+                tables: dict[str, Any] = {}
+            else:
+                tables = tables_raw
+            unknown_tables = sorted(set(tables) - set(TABLE_ORDER))
+            for name in unknown_tables:
+                entry = tables.get(name)
+                relative = entry.get("file") if isinstance(entry, dict) else None
+                details: dict[str, Any] = {"table": name}
+                if isinstance(relative, str) and _path_escapes(root, relative):
+                    errors.append(
+                        _error(
+                            "invalid_table_path",
+                            f"table path escapes dataset directory: {relative}",
+                            name,
+                            {"file": relative},
+                        )
+                    )
+                errors.append(
+                    _error(
+                        "unknown_table_entry",
+                        f"manifest contains an unexpected table entry: {name}",
+                        name,
+                        details,
+                    )
+                )
             for table_name in TABLE_ORDER:
                 entry = tables.get(table_name)
                 if not isinstance(entry, dict):
                     errors.append(_error("missing_table_entry", f"manifest has no entry for {table_name}", table_name))
                     continue
-                relative = str(entry.get("file") or "")
-                table_path = (root / relative).resolve()
-                try:
-                    table_path.relative_to(root.resolve())
-                except ValueError:
+                relative_value = entry.get("file")
+                if not isinstance(relative_value, str) or not relative_value:
+                    errors.append(
+                        _error(
+                            "manifest_invalid",
+                            f"table {table_name} has no valid file entry",
+                            table_name,
+                        )
+                    )
+                    continue
+                relative = relative_value
+                if _path_escapes(root, relative):
                     errors.append(
                         _error("invalid_table_path", f"table path escapes dataset directory: {relative}", table_name)
                     )
                     continue
+                table_path = (root / relative).resolve()
                 if not table_path.is_file():
                     errors.append(_error("missing_table_file", f"table file is missing: {relative}", table_name))
                     continue
@@ -182,28 +302,37 @@ def verify_frozen_dataset(path: Path) -> dict[str, Any]:
                                 {"recorded": entry.get("rows"), "actual": actual_rows},
                             )
                         )
+                    expected_pk = list(TABLE_SCHEMAS[table_name].primary_key)
+                    if list(entry.get("primary_key") or []) != expected_pk:
+                        errors.append(
+                            _error(
+                                "table_primary_key_mismatch",
+                                f"table primary_key metadata mismatch for {table_name}",
+                                table_name,
+                                {"recorded": entry.get("primary_key"), "expected": expected_pk},
+                            )
+                        )
                 except Exception as exc:
                     errors.append(
                         _error("table_unreadable", f"cannot read parquet table {table_name}: {exc}", table_name)
                     )
-        # Warn about unlisted files (excluding manifest artifacts).
-        allowed_files = {"manifest.json", "manifest.sha256"}
-        for entry in (manifest.get("tables") or {}).values():
-            if isinstance(entry, dict) and entry.get("file"):
-                allowed_files.add(str(entry["file"]))
-        for item in root.rglob("*"):
-            if item.is_file():
-                relative = item.relative_to(root).as_posix()
-                if relative not in allowed_files:
-                    warnings.append(
-                        {
-                            "code": "unlisted_file",
-                            "severity": "warning",
-                            "table": "dataset",
-                            "message": f"unlisted file in frozen dataset: {relative}",
-                            "details": {"file": relative},
-                        }
-                    )
+            allowed_files = {"manifest.json", "manifest.sha256"}
+            for table_name in TABLE_ORDER:
+                entry = tables.get(table_name)
+                if isinstance(entry, dict) and isinstance(entry.get("file"), str):
+                    allowed_files.add(entry["file"])
+            for item in root.rglob("*"):
+                if item.is_file() or item.is_symlink():
+                    relative = item.relative_to(root).as_posix()
+                    if relative not in allowed_files:
+                        errors.append(
+                            _error(
+                                "unlisted_file",
+                                f"unlisted file in frozen dataset: {relative}",
+                                "dataset",
+                                {"file": relative},
+                            )
+                        )
 
     return {
         "ok": not errors,
@@ -231,6 +360,10 @@ class _ConnectionProxy:
         self._connection = connection
 
     def execute(self, *args, **kwargs):
+        sql = args[0] if args else kwargs.get("sql") or kwargs.get("query")
+        if isinstance(sql, str) and _FORBIDDEN_SQL.match(sql):
+            permission_error = getattr(duckdb, "PermissionException", duckdb.Error)
+            raise permission_error("frozen dataset connection is read-only")
         return self._connection.execute(*args, **kwargs)
 
     def close(self) -> None:
@@ -254,45 +387,102 @@ class FrozenDataset:
         self.manifest = manifest
         self.manifest_sha256 = manifest_sha256
         self.tables: dict[str, TableInfo] = {}
-        for name, entry in manifest["tables"].items():
+        tables = manifest.get("tables")
+        if not isinstance(tables, dict):
+            tables = {}
+        for name in TABLE_ORDER:
+            entry = tables.get(name)
+            if not isinstance(entry, dict):
+                continue
+            relative = str(entry.get("file") or "")
+            if not relative or _path_escapes(self.path, relative):
+                raise FreezeIntegrityError(
+                    f"frozen table path is invalid for {name}: {relative}",
+                    issues=[Issue("invalid_table_path", "error", name, f"invalid table path: {relative}")],
+                )
             self.tables[name] = TableInfo(
                 name=name,
-                file=str(entry["file"]),
-                path=self.path / str(entry["file"]),
+                file=relative,
+                path=(self.path / relative).resolve(),
                 rows=int(entry["rows"]),
                 sha256=str(entry["sha256"]),
                 bytes=int(entry["bytes"]),
                 primary_key=tuple(entry.get("primary_key") or ()),
             )
+        self._table_cache: dict[str, pa.Table] = {}
 
     def verify(self) -> dict[str, Any]:
         return verify_frozen_dataset(self.path)
 
-    def read_table(self, name: str, *, as_of: Any = None) -> pa.Table:
-        if name not in self.tables:
-            raise KeyError(f"unknown frozen table: {name}")
-        table = pq.read_table(self.tables[name].path)
-        cutoff = normalize_as_of(as_of)
-        if cutoff is not None and "visible_at" in table.column_names:
-            timestamp_type = table.schema.field("visible_at").type
-            mask = pc.less_equal(table["visible_at"], pa.scalar(cutoff, type=timestamp_type))
-            table = table.filter(mask)
+    def _verified_table(self, name: str) -> pa.Table:
+        cached = self._table_cache.get(name)
+        if cached is not None:
+            return cached
+        info = self.tables[name]
+        if not info.path.is_file():
+            raise FreezeIntegrityError(
+                f"frozen table file disappeared: {name}",
+                issues=[Issue("missing_table_file", "error", name, f"missing table file: {info.file}")],
+            )
+        actual_bytes = info.path.stat().st_size
+        actual_sha = sha256_file(info.path)
+        if actual_bytes != info.bytes or actual_sha != info.sha256:
+            raise FreezeIntegrityError(
+                f"frozen table content changed after verification: {name}",
+                issues=[
+                    Issue(
+                        "table_hash_mismatch",
+                        "error",
+                        name,
+                        f"table hash or size mismatch for {name}",
+                        {"expected": info.sha256, "actual": actual_sha, "bytes": actual_bytes},
+                    )
+                ],
+            )
+        try:
+            table = pq.read_table(info.path)
+        except Exception as exc:
+            raise FreezeIntegrityError(
+                f"cannot read frozen table {name}: {exc}",
+                issues=[Issue("table_unreadable", "error", name, str(exc))],
+            ) from exc
+        self._table_cache[name] = table
         return table
 
+    @staticmethod
+    def _filter_as_of(table: pa.Table, cutoff: dt.datetime | None) -> pa.Table:
+        if cutoff is None or "visible_at" not in table.column_names:
+            return table
+        timestamp_type = table.schema.field("visible_at").type
+        mask = pc.less_equal(table["visible_at"], pa.scalar(cutoff, type=timestamp_type))
+        return table.filter(mask)
+
+    def read_table(self, name: str, *, as_of: Any = None) -> pa.Table:
+        if name not in TABLE_ORDER or name not in self.tables:
+            raise KeyError(f"unknown frozen table: {name}")
+        cutoff = normalize_as_of(as_of)
+        return self._filter_as_of(self._verified_table(name), cutoff)
+
     def connect(self, *, as_of: Any = None) -> _ConnectionProxy:
-        """Return an in-memory DuckDB connection exposing frozen tables as views."""
+        """Return an in-memory DuckDB connection exposing frozen tables as read-only views."""
 
         cutoff = normalize_as_of(as_of)
-        connection = duckdb.connect(":memory:")
+        connection = duckdb.connect(
+            ":memory:",
+            config={
+                "enable_external_access": False,
+                "autoinstall_known_extensions": False,
+                "autoload_known_extensions": False,
+            },
+        )
         try:
-            for name, info in self.tables.items():
-                path_literal = str(info.path.resolve()).replace("'", "''")
-                has_visible = "visible_at" in self.manifest["field_definitions"][name]["columns"]
-                sql = f"CREATE VIEW \"{name}\" AS SELECT * FROM read_parquet('{path_literal}')"
-                if cutoff is not None and has_visible:
-                    stamp = cutoff.astimezone(dt.UTC).strftime("%Y-%m-%d %H:%M:%S.%f+00:00")
-                    sql += f" WHERE visible_at <= CAST('{stamp}' AS TIMESTAMPTZ)"
-                connection.execute(sql)
+            for name in TABLE_ORDER:
+                if name not in self.tables:
+                    continue
+                table = self._filter_as_of(self._verified_table(name), cutoff)
+                source_name = f"__frozen_source_{name}"
+                connection.register(source_name, table)
+                connection.execute(f'CREATE VIEW "{name}" AS SELECT * FROM "{source_name}"')
         except Exception:
             connection.close()
             raise
@@ -324,5 +514,9 @@ def open_frozen_dataset(path: Path, *, verify: bool = True) -> FrozenDataset:
         manifest_bytes = (root / "manifest.json").read_bytes()
         manifest = json.loads(manifest_bytes.decode("utf-8"))
         manifest_sha = sha256_bytes(manifest_bytes)
-    assert isinstance(manifest, dict) and manifest_sha is not None
+    if not isinstance(manifest, dict) or manifest_sha is None:
+        raise FreezeIntegrityError(
+            "manifest.json must be a JSON object",
+            issues=[Issue("manifest_invalid", "error", "dataset", "manifest.json must be a JSON object")],
+        )
     return FrozenDataset(root, manifest, manifest_sha)

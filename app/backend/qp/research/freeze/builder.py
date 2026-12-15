@@ -57,8 +57,8 @@ def _make_files_readonly(root: Path) -> None:
             os.chmod(item, 0o444)
     for item in sorted(root.rglob("*"), key=lambda path: len(path.parts), reverse=True):
         if item.is_dir():
-            os.chmod(item, 0o755)
-    os.chmod(root, 0o755)
+            os.chmod(item, 0o555)
+    os.chmod(root, 0o555)
 
 
 def _cleanup(path: Path) -> None:
