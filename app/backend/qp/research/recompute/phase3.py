@@ -69,7 +69,7 @@ def build_phase3_events(handle: FrozenDataset, qa: Any) -> list[Any]:
     for row in handle.read_table("events").to_pylist():
         if row.get("event_set") != "weekly_macd":
             continue
-        code = str(row["code"])
+        code = str(row["code"]).strip()
         data_date = _as_date(row["data_date"])
         key = (code, data_date)
         if key in seen:
@@ -83,12 +83,12 @@ def build_phase3_events(handle: FrozenDataset, qa: Any) -> list[Any]:
         events.append(
             qa.Event(
                 code=code,
-                name=str(row.get("name") or ""),
-                sector=str(row.get("sector") or ""),
+                name=str(row.get("name") or "").strip(),
+                sector=str(row.get("sector") or "").strip(),
                 data_date=data_date,
                 first_decision_date=_as_date(row["first_decision_date"]),
                 allowed_dates=allowed_dates,
-                first_level=str(row.get("first_level") or ""),
+                first_level=str(row.get("first_level") or "").strip(),
                 allowed_first=bool(row.get("allowed_first")),
             )
         )

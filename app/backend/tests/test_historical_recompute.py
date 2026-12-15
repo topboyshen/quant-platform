@@ -26,11 +26,15 @@ from qp.research.recompute import (  # noqa: E402
     RecomputeVerificationError,
     canonical_phase3_simulate,
     compare_archived_results,
+    recompute_phase4,
+    recompute_phase5,
     run_historical_recomputation,
     write_recompute_result,
 )
 from qp.research.recompute import cli as recompute_cli  # noqa: E402
+from qp.research.recompute.common import values_close  # noqa: E402
 from qp.research.validation import run_c3_reconciliation, run_c13_reconciliation  # noqa: E402
+from qp.research.validation.common import ValidationInputError  # noqa: E402
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION, compute_ledger  # noqa: E402
 
 pytestmark = pytest.mark.assets
@@ -378,6 +382,8 @@ def test_cli_writes_verification_reports_and_records_experiment(tmp_path):
     metadata = store.list_experiments()[0]
     assert metadata["results_rows"] == 9
     assert (Path(metadata["path"]) / "results.parquet").is_file()
+    assert "--verification-dir" in metadata["command"]
+    assert "--experiments-root" in metadata["command"]
 
     before = out.read_bytes()
     code2 = recompute_cli.main(["run", "--dataset", str(fixture["out_dir"]), "--out", str(out)])
@@ -396,3 +402,114 @@ def test_frozen_source_snapshot_bytes_are_not_modified_by_recompute(tmp_path):
         path.relative_to(dataset_dir).as_posix(): _file_sha(path) for path in dataset_dir.rglob("*") if path.is_file()
     }
     assert after == before
+
+
+def test_archive_comparison_detects_empty_sections_bool_int_and_reports_uncompared_fields(tmp_path):
+    assert values_close(False, 0) is False
+    assert values_close(True, 1) is False
+    assert values_close(False, False) is True
+    old3 = tmp_path / "old3.json"
+    old4 = tmp_path / "old4.json"
+    old5 = tmp_path / "old5.json"
+    old3.write_text(json.dumps({"classification": [], "full_sample": {}}), encoding="utf-8")
+    old4.write_text(
+        json.dumps(
+            {
+                "candidates": {"C1": {}},
+                "holm_family": {},
+                "overlap_week_keys": {},
+                "any_worth_v2_hypothesis": False,
+                "conclusion": "same",
+            }
+        ),
+        encoding="utf-8",
+    )
+    old5.write_text(
+        json.dumps(
+            {
+                "c13": {"metrics": {"total_return": 1.0}, "yearly": {}, "rolling_3y": {}, "navs": [1.0]},
+                "ew_20d": {"metrics": {}, "yearly": {}, "rolling_3y": {}},
+                "benchmark_510300": {"metrics": {}, "yearly": {}, "rolling_3y": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    report = {
+        "results": {
+            "phase3": {"classification": {}, "full_sample": {"h20": {}}},
+            "phase4": {
+                "candidates": {"C1": {"capacity": {}}},
+                "holm_family": {},
+                "overlap_week_keys": {},
+                "any_worth_v2_hypothesis": True,
+                "conclusion": "same",
+            },
+            "phase5": {
+                "portfolios": {
+                    "c13": {
+                        "metrics": {"total_return": 1.0},
+                        "yearly": {},
+                        "rolling_3y": {},
+                        "rebalances": [],
+                    },
+                    "ew_broad_20d": {"metrics": {}, "yearly": {}, "rolling_3y": {}},
+                    "benchmark_510300": {"metrics": {}, "yearly": {}, "rolling_3y": {}},
+                    "ew_same_pool_20d": {"metrics": {}, "yearly": {}, "rolling_3y": {}},
+                }
+            },
+        }
+    }
+    comparison = compare_archived_results(
+        report,
+        phase3_path=old3,
+        phase4_path=old4,
+        phase5_path=old5,
+    )
+    phase3_paths = {(item["path"], item["change"]) for item in comparison["phase3"]["differences"]}
+    assert ("classification", "changed") in phase3_paths
+    assert any(path.startswith("full_sample") for path, _change in phase3_paths)
+    phase4_paths = {(item["path"], item["change"]) for item in comparison["phase4"]["differences"]}
+    assert ("candidates.C1.capacity", "added") in phase4_paths
+    assert ("any_worth_v2_hypothesis", "changed") in phase4_paths
+    phase5_uncompared = comparison["phase5"]["uncompared_fields_by_portfolio"]
+    assert "navs" in phase5_uncompared["c13"]["old_only"]
+    assert "rebalances" in phase5_uncompared["c13"]["new_only"]
+    assert "ew_same_pool_20d" in comparison["phase5"]["new_only_portfolios"]
+
+
+def test_phase_functions_require_accepted_reports_and_cli_catches_validation_error(tmp_path, monkeypatch):
+    rejected = {"summary": {"accepted": False, "n_unexplained": 1}, "events": []}
+    with pytest.raises(RecomputeVerificationError):
+        recompute_phase4(None, None, validation_c3_report=rejected)
+    with pytest.raises(RecomputeVerificationError):
+        recompute_phase5(None, None, validation_c13_report=rejected)
+    integrity_failed = {
+        "summary": {"accepted": True, "n_unexplained": 0, "integrity_errors": [{"code": "duplicate_key"}]},
+        "events": [],
+    }
+    with pytest.raises(RecomputeVerificationError):
+        recompute_phase5(None, None, validation_c13_report=integrity_failed)
+    # Invalid experiment ids are rejected before opening inputs or writing outputs.
+    code = recompute_cli.main(
+        [
+            "run",
+            "--dataset",
+            str(tmp_path / "missing"),
+            "--out",
+            str(tmp_path / "out.json"),
+            "--experiment-id",
+            "bad/id",
+        ]
+    )
+    assert code == 1
+    assert not (tmp_path / "out.json").exists()
+    fixture = _build_recompute_fixture(tmp_path, subdir="cli-validation-error")
+
+    def validation_failure(*args, **kwargs):
+        raise ValidationInputError("bad validation input")
+
+    monkeypatch.setattr("qp.research.recompute.cli.run_historical_recomputation", validation_failure)
+    out = tmp_path / "validation-error.json"
+    code = recompute_cli.main(["run", "--dataset", str(fixture["out_dir"]), "--out", str(out)])
+    assert code == 1
+    assert not out.exists()

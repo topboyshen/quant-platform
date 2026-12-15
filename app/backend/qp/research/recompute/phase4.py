@@ -14,7 +14,7 @@ from qp.signals.return_convention import (
     compute_ledger,
 )
 
-from .common import values_close
+from .common import require_accepted_report, values_close
 from .errors import RecomputeInputError, RecomputeVerificationError
 
 
@@ -235,8 +235,9 @@ def recompute_phase4(
     handle: FrozenDataset,
     modules: dict[str, Any],
     *,
-    validation_c3_report: dict[str, Any] | None = None,
+    validation_c3_report: dict[str, Any],
 ) -> dict[str, Any]:
+    require_accepted_report("c3", validation_c3_report)
     qa = modules["quality_analysis"]
     weekly = modules["net_income_compare"]
     script = modules["run_phase4_comparison"]
@@ -291,8 +292,7 @@ def recompute_phase4(
         if any_worth
         else "4 个候选都不达标；周线 MACD + ETF 这条路本身撑不起覆盖开支的目标。"
     )
-    if validation_c3_report is not None:
-        _verify_phase4_c3_against_validation(details, validation_c3_report)
+    _verify_phase4_c3_against_validation(details, validation_c3_report)
     return {
         "protocol": weekly.C3_DEFINITION,
         "meta": {

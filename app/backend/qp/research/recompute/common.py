@@ -14,6 +14,8 @@ from qp.research.freeze.source import sha256_file
 from qp.research.validation.common import engine_version_hashes, normalize_value
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION
 
+from .errors import RecomputeVerificationError
+
 RECOMPUTE_FORMAT = "qp-research-recomputation"
 RECOMPUTE_SCHEMA_VERSION = "1.0"
 RECOMPUTE_PROTOCOL = (
@@ -84,11 +86,25 @@ def write_recompute_result(payload: Mapping[str, Any], path: Path | str) -> Path
     return path
 
 
+def require_accepted_report(case: str, report: Any) -> dict[str, Any]:
+    summary = report.get("summary") if isinstance(report, dict) else None
+    if (
+        not isinstance(summary, dict)
+        or summary.get("accepted") is not True
+        or summary.get("n_unexplained", 0) != 0
+        or summary.get("integrity_errors")
+    ):
+        raise RecomputeVerificationError(
+            f"{case} independent Python/DuckDB reconciliation is not accepted: {summary!r}"
+        )
+    return summary
+
+
 def values_close(left: Any, right: Any, *, tolerance: float = 1e-12) -> bool:
     if left is None or right is None:
         return left is None and right is None
     if isinstance(left, bool) or isinstance(right, bool):
-        return left == right
+        return isinstance(left, bool) and isinstance(right, bool) and left == right
     if isinstance(left, (int, float)) and isinstance(right, (int, float)):
         left_f = float(left)
         right_f = float(right)

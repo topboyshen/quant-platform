@@ -8,6 +8,7 @@ from qp.research.freeze import FrozenDataset
 from qp.research.validation.parameters import C13_PARAMETERS
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION
 
+from .common import require_accepted_report
 from .errors import RecomputeVerificationError
 
 _REBALANCE_FIELDS = (
@@ -66,6 +67,7 @@ def recompute_phase5(
     *,
     validation_c13_report: dict[str, Any],
 ) -> dict[str, Any]:
+    require_accepted_report("c13", validation_c13_report)
     rotation = modules["c13_evaluation"]
     python_rows = [
         entry["python"] for entry in validation_c13_report.get("events", []) if isinstance(entry.get("python"), dict)

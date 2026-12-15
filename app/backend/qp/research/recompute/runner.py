@@ -19,8 +19,9 @@ from .common import (
     dataset_info,
     recompute_code_version,
     recompute_parameters,
+    require_accepted_report,
 )
-from .errors import RecomputeInputError, RecomputeVerificationError
+from .errors import RecomputeInputError
 from .phase3 import recompute_phase3
 from .phase4 import recompute_phase4
 from .phase5 import recompute_phase5
@@ -40,19 +41,16 @@ def _verification_json_bytes(report: dict[str, Any]) -> bytes:
 
 
 def _verify_case(case: str, report: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
-    summary = report.get("summary") if isinstance(report, dict) else None
-    if not isinstance(summary, dict) or summary.get("accepted") is not True:
-        raise RecomputeVerificationError(
-            f"{case} independent Python/DuckDB reconciliation is not accepted: {summary!r}"
-        )
+    summary = require_accepted_report(case, report)
     payload = _verification_json_bytes(report)
     digest = hashlib.sha256(payload).hexdigest()
+    explained = report.get("explained_differences", []) if summary.get("difference_count") else []
     entry: dict[str, Any] = {
         "accepted": True,
         "n_unexplained": summary.get("n_unexplained", 0),
         "n_keys": summary.get("n_keys"),
         "summary": normalize_value(summary),
-        "explained_differences": normalize_value(report.get("explained_differences", [])),
+        "explained_differences": normalize_value(explained),
         "report_sha256": digest,
     }
     return entry, payload
@@ -65,8 +63,10 @@ def _write_verification_reports(
     targets = []
     for case, (_entry, payload) in entries.items():
         path = verification_path / f"{case}-reconciliation.json"
-        if path.exists():
+        if path.exists() or path.is_symlink():
             raise FileExistsError(f"refusing to overwrite verification report: {path}")
+        if path.parent.exists() and not path.parent.is_dir():
+            raise NotADirectoryError(f"verification directory is not a directory: {path.parent}")
         targets.append((case, path, payload))
     for case, path, payload in targets:
         path.parent.mkdir(parents=True, exist_ok=True)

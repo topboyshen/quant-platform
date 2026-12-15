@@ -57,6 +57,9 @@ _PHASE5_FIELDS = (
 def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {}
     if isinstance(value, dict):
+        if not value:
+            out[prefix] = {}
+            return out
         for key in sorted(value, key=str):
             child = f"{prefix}.{key}" if prefix else str(key)
             out.update(_flatten(value[key], child))
@@ -119,18 +122,32 @@ def _load_unchanged(path: Path) -> tuple[dict[str, Any], str]:
     return data, before
 
 
-def _compare_phase3(archived: dict[str, Any], recomputed: dict[str, Any], *, tolerance: float) -> dict[str, Any]:
+def _compare_present_sections(
+    sections: tuple[str, ...],
+    archived: dict[str, Any],
+    recomputed: dict[str, Any],
+    *,
+    tolerance: float,
+) -> list[dict[str, Any]]:
     collected: list[dict[str, Any]] = []
-    for section in _PHASE3_SECTIONS:
-        if section in archived or section in recomputed:
-            collected.extend(
-                _diff_paths(
-                    archived.get(section, {}) if isinstance(archived.get(section, {}), dict) else {},
-                    recomputed.get(section, {}) if isinstance(recomputed.get(section, {}), dict) else {},
-                    prefix=section,
-                    tolerance=tolerance,
-                )
-            )
+    for section in sections:
+        old_present = section in archived
+        new_present = section in recomputed
+        if not old_present and not new_present:
+            continue
+        old_value = archived.get(section)
+        new_value = recomputed.get(section)
+        if old_present and new_present and isinstance(old_value, dict) and isinstance(new_value, dict):
+            collected.extend(_diff_paths(old_value, new_value, prefix=section, tolerance=tolerance))
+        else:
+            old_map = {section: old_value} if old_present else {}
+            new_map = {section: new_value} if new_present else {}
+            collected.extend(_diff_paths(old_map, new_map, tolerance=tolerance))
+    return collected
+
+
+def _compare_phase3(archived: dict[str, Any], recomputed: dict[str, Any], *, tolerance: float) -> dict[str, Any]:
+    collected = _compare_present_sections(_PHASE3_SECTIONS, archived, recomputed, tolerance=tolerance)
     return {
         "sections": list(_PHASE3_SECTIONS),
         "differences": collected,
@@ -139,20 +156,7 @@ def _compare_phase3(archived: dict[str, Any], recomputed: dict[str, Any], *, tol
 
 
 def _compare_phase4(archived: dict[str, Any], recomputed: dict[str, Any], *, tolerance: float) -> dict[str, Any]:
-    collected: list[dict[str, Any]] = []
-    for section in _PHASE4_SECTIONS:
-        old_value = archived.get(section, {})
-        new_value = recomputed.get(section, {})
-        if isinstance(old_value, dict) and isinstance(new_value, dict):
-            collected.extend(_diff_paths(old_value, new_value, prefix=section, tolerance=tolerance))
-        else:
-            collected.extend(
-                _diff_paths(
-                    {section: old_value},
-                    {section: new_value},
-                    tolerance=tolerance,
-                )
-            )
+    collected = _compare_present_sections(_PHASE4_SECTIONS, archived, recomputed, tolerance=tolerance)
     return {
         "sections": list(_PHASE4_SECTIONS),
         "differences": collected,
@@ -170,6 +174,7 @@ def _compare_phase5(
     collected: list[dict[str, Any]] = []
     compared: list[str] = []
     missing_old: list[str] = []
+    uncompared: dict[str, dict[str, list[str]]] = {}
     for old_name, new_name in _PHASE5_OLD_TO_NEW.items():
         if old_name not in archived:
             missing_old.append(old_name)
@@ -187,11 +192,16 @@ def _compare_phase5(
             )
         )
         compared.append(new_name)
+        uncompared[new_name] = {
+            "old_only": sorted(set(old_portfolio) - set(old_sections)),
+            "new_only": sorted(set(new_portfolio) - set(new_sections)),
+        }
     return {
         "mapping": {"old_ew_20d": "ew_broad_20d"},
         "compared_portfolios": compared,
         "missing_old_portfolios": missing_old,
         "new_only_portfolios": sorted(set(recomputed_portfolios) - set(compared)),
+        "uncompared_fields_by_portfolio": uncompared,
         "differences": collected,
         "n_differences": len(collected),
     }

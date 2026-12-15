@@ -9,7 +9,7 @@ from typing import Any
 
 from qp.research.freeze import ExperimentStore
 from qp.research.freeze.errors import FreezeError
-from qp.research.validation.common import as_dataset
+from qp.research.validation.common import ValidationError, as_dataset
 
 from .archive import compare_archived_results
 from .common import recompute_code_version, write_recompute_result
@@ -94,11 +94,27 @@ def main(argv: list[str] | None = None) -> int:
         str(args.dataset),
         "--out",
         str(args.out),
+        "--phases",
+        str(args.phases),
     ]
+    for flag, value in (
+        ("--verification-dir", args.verification_dir),
+        ("--experiments-root", args.experiments_root),
+        ("--experiment-id", args.experiment_id),
+        ("--archive-phase3", args.archive_phase3),
+        ("--archive-phase4", args.archive_phase4),
+        ("--archive-phase5", args.archive_phase5),
+    ):
+        if value is not None:
+            command.extend([flag, str(value)])
     handle = None
     try:
-        if args.out.exists():
+        if args.out.exists() or args.out.is_symlink():
             raise FileExistsError(f"refusing to overwrite existing result: {args.out}")
+        if args.experiment_id is not None:
+            experiment_id = str(args.experiment_id)
+            if not experiment_id or "/" in experiment_id or "\\" in experiment_id or experiment_id in {".", ".."}:
+                raise ValueError(f"invalid experiment_id: {experiment_id!r}")
         handle = as_dataset(args.dataset)
         report = run_historical_recomputation(
             handle,
@@ -131,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
                 results=_experiment_result_rows(report),
                 artifacts=artifacts,
             )
-    except (RecomputeError, FreezeError, FileExistsError, OSError, ValueError, KeyError) as exc:
+    except (RecomputeError, ValidationError, FreezeError, FileExistsError, OSError, ValueError, KeyError) as exc:
         if store is not None and handle is not None and args.experiment_id:
             target = store.experiments_dir / args.experiment_id
             if not target.exists():
