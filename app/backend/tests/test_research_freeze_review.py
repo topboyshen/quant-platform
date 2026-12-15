@@ -6,21 +6,21 @@ import datetime as dt
 import hashlib
 import json
 import os
-import pyarrow as pa
-import pyarrow.parquet as pq
-import pytest
 import shutil
 import sqlite3
 import stat
 import sys
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _research_freeze_support import (  # noqa: E402
     build_args,
     build_source,
-    default_daily_events,
     default_weekly_events,
 )
 
@@ -49,9 +49,7 @@ def _rewrite_manifest(root: Path, manifest: dict) -> None:
     manifest["content_sha256"] = content_hash(manifest)
     data = (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
     (root / "manifest.json").write_bytes(data)
-    (root / "manifest.sha256").write_text(
-        f"{hashlib.sha256(data).hexdigest()}  manifest.json\n", encoding="utf-8"
-    )
+    (root / "manifest.sha256").write_text(f"{hashlib.sha256(data).hexdigest()}  manifest.json\n", encoding="utf-8")
 
 
 def test_unknown_table_entry_and_field_definitions_are_rejected(tmp_path):
@@ -112,9 +110,7 @@ def test_unknown_table_entry_and_field_definitions_are_rejected(tmp_path):
     _writable(non_object)
     raw = b"[]\n"
     (non_object / "manifest.json").write_bytes(raw)
-    (non_object / "manifest.sha256").write_text(
-        f"{hashlib.sha256(raw).hexdigest()}  manifest.json\n", encoding="utf-8"
-    )
+    (non_object / "manifest.sha256").write_text(f"{hashlib.sha256(raw).hexdigest()}  manifest.json\n", encoding="utf-8")
     report = verify_frozen_dataset(non_object)
     assert report["ok"] is False
     assert "manifest_invalid" in {item["code"] for item in report["errors"]}
@@ -190,13 +186,8 @@ def test_bar_on_non_open_day_and_universe_unknown_or_future_rejected(tmp_path):
     connection = sqlite3.connect(source["snapshot"])
     try:
         # Saturday inside the calendar coverage is not an open day.
-        connection.execute(
-            "insert into bar values ('AAA','2020-01-04',1,1,1,1,1000,1000,'synthetic')"
-        )
-        connection.execute(
-            "insert into adjust_factor values "
-            "('AAA','2020-01-04',1,1,1,1,1,1,'synthetic')"
-        )
+        connection.execute("insert into bar values ('AAA','2020-01-04',1,1,1,1,1000,1000,'synthetic')")
+        connection.execute("insert into adjust_factor values ('AAA','2020-01-04',1,1,1,1,1,1,'synthetic')")
         connection.execute("update instrument set bars=bars+1 where code='AAA'")
         connection.commit()
     finally:
@@ -208,12 +199,8 @@ def test_bar_on_non_open_day_and_universe_unknown_or_future_rejected(tmp_path):
     source = build_source(tmp_path, subdir="bad-universe")
     connection = sqlite3.connect(source["snapshot"])
     try:
-        connection.execute(
-            "insert into universe values ('2020-03-31','ZZZ',1,'2020-01-02','2020-03-31','2020-01-02')"
-        )
-        connection.execute(
-            "update universe set as_of='2020-04-15' where code='BBB'"
-        )
+        connection.execute("insert into universe values ('2020-03-31','ZZZ',1,'2020-01-02','2020-03-31','2020-01-02')")
+        connection.execute("update universe set as_of='2020-04-15' where code='BBB'")
         connection.commit()
     finally:
         connection.close()
@@ -238,9 +225,7 @@ def test_duckdb_read_path_blocks_file_operations_and_survives_post_open_tamper(t
         with pytest.raises(duckdb.Error):
             connection.execute("create or replace view bars_raw as select 1 as x")
         with pytest.raises(duckdb.Error):
-            connection.execute(
-                f"copy (select 1 as x) to '{out / 'injected.parquet'}' (format parquet)"
-            )
+            connection.execute(f"copy (select 1 as x) to '{out / 'injected.parquet'}' (format parquet)")
         assert connection.execute("select count(*) from bars_raw").fetchone()[0] == original.num_rows
     assert not (out / "injected.parquet").exists()
 
