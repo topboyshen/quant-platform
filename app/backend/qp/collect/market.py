@@ -694,7 +694,73 @@ def _reference_date(root: Path, cal: list[str], sym: str, *, incremental: bool =
     return None
 
 
-def qlib_summary(root: Path, cal: list[str], insts: list[list[str]], date: str, tag: str | None = None) -> dict:
+def source_revisions(incremental: object) -> dict[str, dict[str, str | None]]:
+    """Return recorded historical revisions keyed by the affected summary date.
+
+    A manual repair rewrites old feature bytes after the sealed legacy snapshot was
+    produced, so that snapshot is no longer reproducible from the current tree.
+    Only date-specific, timezone-aware repair records from the incremental manifest
+    count; malformed metadata is ignored and never weakens the comparison.
+    """
+    if not isinstance(incremental, dict):
+        return {}
+    repair = incremental.get("manualRepair")
+    if not isinstance(repair, dict):
+        return {}
+    out: dict[str, dict[str, str | None]] = {}
+
+    def add(day: object, completed: object, commit: object, reason: object) -> None:
+        if not _valid_day(day) or not isinstance(completed, str):
+            return
+        try:
+            when = dt.datetime.fromisoformat(completed)
+        except ValueError:
+            return
+        if when.tzinfo is None:
+            return
+        previous = out.get(day)
+        if previous is not None:
+            try:
+                if dt.datetime.fromisoformat(str(previous["completed_at"])) >= when:
+                    return
+            except ValueError:
+                pass
+        out[day] = {
+            "completed_at": when.isoformat(),
+            "source_commit": commit if isinstance(commit, str) else None,
+            "reason": reason if isinstance(reason, str) else None,
+        }
+
+    completed = repair.get("completedAt") or repair.get("followupAt")
+    commit = repair.get("sourceCommit")
+    reason = repair.get("reason")
+    add(repair.get("date"), completed, commit, reason)
+    later = repair.get("laterDateRepairs")
+    if isinstance(later, list):
+        for item in later:
+            if isinstance(item, dict):
+                add(
+                    item.get("date"),
+                    item.get("at") or completed,
+                    item.get("sourceCommit") or commit,
+                    item.get("reason") or reason,
+                )
+    carried = repair.get("carriedFactorSlots")
+    if isinstance(carried, list):
+        for item in carried:
+            if isinstance(item, dict):
+                add(item.get("date"), completed, commit, reason)
+    return out
+
+
+def qlib_summary(
+    root: Path,
+    cal: list[str],
+    insts: list[list[str]],
+    date: str,
+    tag: str | None = None,
+    source_revision: dict | None = None,
+) -> dict:
     if date not in cal:
         return {"ok": False, "date": date, "error": "date_not_in_calendar"}
     di = cal.index(date)
@@ -758,6 +824,8 @@ def qlib_summary(root: Path, cal: list[str], insts: list[list[str]], date: str, 
     # recomputed historical summary is only fully comparable with a same-tag record.
     if tag:
         out["generation"] = {"tag": tag}
+    if source_revision:
+        out["source_revision"] = source_revision
     return out
 
 
@@ -922,9 +990,12 @@ def collect(paths: dict, summary_dates: list[str] | None = None) -> dict:
         if "incremental" in q:
             target = q["incremental"]["targetDate"]
             dates = set(sorted(dates - {target})[-2:]) | {target}
+        revisions = source_revisions(q.get("incremental"))
         for d in sorted(dates)[-3:]:
             try:
-                sums.append(qlib_summary(paths["qlib"], cal, insts, d, tag=q.get("tag")))
+                sums.append(
+                    qlib_summary(paths["qlib"], cal, insts, d, tag=q.get("tag"), source_revision=revisions.get(d))
+                )
             except Exception as e:  # noqa: BLE001
                 sums.append({"ok": False, "date": d, "error": type(e).__name__})
     if stamp != _catalog_stamp(paths["qlib"]):

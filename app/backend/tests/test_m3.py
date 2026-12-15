@@ -152,6 +152,52 @@ def test_reader_and_summary(legacy):
     assert "payload" not in json.dumps(snap["snapshot_db"]["rows"][0]["keys"])
 
 
+def test_source_revisions_reads_recorded_repair_dates():
+    from qp.collect.market import source_revisions
+
+    doc = {
+        "manualRepair": {
+            "date": "2026-12-11",
+            "completedAt": "2026-12-15T04:51:20.769509+08:00",
+            "followupAt": "2026-12-15T04:53:17.446922+08:00",
+            "sourceCommit": "o65cl8m810l7p8g05e7vb9gal2mqvcku",
+            "reason": "release_append preserved pre-correction 2026-12-11 adjclose/factor",
+            "laterDateRepairs": [
+                {
+                    "date": "2026-12-14",
+                    "at": "2026-12-15T05:01:00.037027+08:00",
+                    "sourceCommit": "3s4o8g27flq2v5gprf69jncvt27vqic6",
+                }
+            ],
+            "carriedFactorSlots": [{"date": "2026-12-14", "symbol": "SH688130"}],
+        }
+    }
+    revs = source_revisions(doc)
+    assert set(revs) == {"2026-12-11", "2026-12-14"}
+    assert revs["2026-12-11"]["completed_at"] == "2026-12-15T04:51:20.769509+08:00"
+    assert revs["2026-12-11"]["source_commit"] == "o65cl8m810l7p8g05e7vb9gal2mqvcku"
+    assert revs["2026-12-14"]["completed_at"] == "2026-12-15T05:01:00.037027+08:00"
+    assert source_revisions({}) == {}
+    assert source_revisions({"manualRepair": {"date": "2026-12-11", "completedAt": "2026-12-15T04:51:20"}}) == {}
+    assert source_revisions({"manualRepair": {"date": "bad", "completedAt": "2026-12-15T04:51:20+08:00"}}) == {}
+
+
+def test_qlib_summary_attaches_recorded_source_revision(legacy):
+    from qp.collect.market import qlib_summary
+
+    root = legacy["qlib"]
+    insts = [line.split() for line in (root / "instruments/all.txt").read_text().splitlines()]
+    revision = {
+        "completed_at": "2026-12-15T04:51:20.769509+08:00",
+        "source_commit": "o65cl8m810l7p8g05e7vb9gal2mqvcku",
+        "reason": "repair",
+    }
+    repaired = qlib_summary(root, CAL, insts, "2026-11-10", tag="2026-11-10", source_revision=revision)
+    assert repaired["source_revision"] == revision
+    plain = qlib_summary(root, CAL, insts, "2026-11-10", tag="2026-11-10")
+    assert "source_revision" not in plain
+
+
 def test_board():
     from qp.jobs.market import board_of
 
