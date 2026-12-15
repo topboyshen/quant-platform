@@ -56,6 +56,13 @@
   lint、dependency audit、frontend build、frontend smoke）。
 - 本地验证（nnG8 worktree，修复提交 `df2b691`）：`tests/test_m5_compare.py` 44 passed；
   `ruff check` / `ruff format --check` 通过。
+- 发布后全量回归（2026-12-16 00:04 CST）：在 WSL 测试工作树测试合并后的
+  `4a4216d5dc622ebefa8482fe449deeed26dadc46`（`origin/main`，含 0.3.155 发布
+  记录；代码与 `0.3.155` 一致），`1337 passed, 0 failed, 7 warnings`，1m53s，
+  覆盖全量后端与仓库资产测试。入口以 `--ref 4a4216d5dc622ebefa8482fe449deeed26dadc46`
+  运行（Windows 检出 `origin` 被网关改写为 relay 地址，`--windows-worktree`
+  准入只接受 `github.com/topboyshen/quant-platform`，故在 WSL 测试仓 fetch
+  同一提交后运行）。
 
 ## 4. 激活与健康检查
 
