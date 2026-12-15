@@ -51,6 +51,22 @@ def _cov_summary(expected: int, compared: int, missing: int, diffs: int) -> str:
     return f"应比 {expected}，实比 {compared}，缺失 {missing}，差异 {diffs}"
 
 
+def _parse_ts(value: object) -> dt.datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
+def _as_aware(value: dt.datetime | None) -> dt.datetime | None:
+    if value is None:
+        return None
+    return value.replace(tzinfo=dt.UTC) if value.tzinfo is None else value
+
+
 def compare(s: Session) -> list[tuple[str, str, str, dict]]:
     out: list[tuple[str, str, str, dict]] = []
     qp_days = open_days(s, "qp")
@@ -188,29 +204,50 @@ def compare(s: Session) -> list[tuple[str, str, str, dict]]:
                 fields[k] = {"legacy": sa, "qp": sb}
         diffs_n = len(fields)
         st = _item_verdict(1, 0, diffs_n)
+        revision = b.get("source_revision")
+        revision_at = _parse_ts(revision.get("completed_at")) if isinstance(revision, dict) else None
+        sealed_at = _as_aware(legs[day].generated_at)
+        revised = bool(fields and revision_at is not None and sealed_at is not None and revision_at > sealed_at)
+        if revised:
+            st = "revised"
         if fields:
-            tail = f"；differs in {','.join(fields)}"
+            if revised:
+                assert revision_at is not None and sealed_at is not None and isinstance(revision, dict)
+                tail = (
+                    f"；legacy 封存 {sealed_at.isoformat()} 早于 Qlib 历史修订 {revision_at.isoformat()}"
+                    f"（{','.join(fields)} 由源数据修订解释，不计为不一致）"
+                )
+            else:
+                tail = f"；differs in {','.join(fields)}"
         elif cross_generation:
             tail = "；breadth/top lists equal, coverage.valid equal"
         else:
             tail = "；breadth/coverage/top lists equal"
         if cross_generation:
             tail += f"（Qlib 代次 legacy {legacy_gen} ≠ qp {qp_gen}，coverage 仅比对 valid）"
+        detail = _cov(
+            1,
+            1,
+            0,
+            0 if revised else diffs_n,
+            date=day.isoformat(),
+            diff_fields=fields,
+            generation={"legacy": legacy_gen, "qp": qp_gen},
+            coverage_scope="valid" if cross_generation else "full",
+        )
+        if revised:
+            assert revision_at is not None and sealed_at is not None and isinstance(revision, dict)
+            detail["source_revision"] = {
+                "completed_at": revision_at.isoformat(),
+                "legacy_generated_at": sealed_at.isoformat(),
+                "source_commit": revision.get("source_commit"),
+            }
         out.append(
             (
                 "snapshot.core_vs_qp",
                 st,
-                f"{day}: {_cov_summary(1, 1, 0, diffs_n)}" + tail,
-                _cov(
-                    1,
-                    1,
-                    0,
-                    diffs_n,
-                    date=day.isoformat(),
-                    diff_fields=fields,
-                    generation={"legacy": legacy_gen, "qp": qp_gen},
-                    coverage_scope="valid" if cross_generation else "full",
-                ),
+                f"{day}: {_cov_summary(1, 1, 0, 0 if revised else diffs_n)}" + tail,
+                detail,
             )
         )
     named = dict(s.execute(select(Instrument.symbol, Instrument.name).where(Instrument.name.is_not(None))).all())
@@ -257,7 +294,7 @@ def compare_job(ctx: JobContext) -> dict:
             for item, st, summary, detail in res
             if st == "mismatch"
         ]
-        only_resolve = {f"market:compare:{item}" for item, st, _, _ in res if st == "match"}
+        only_resolve = {f"market:compare:{item}" for item, st, _, _ in res if st in ("match", "revised")}
         keep_open = {f"market:compare:{item}" for item, st, _, _ in res if st in ("skipped", "insufficient")}
         al = apply_alerts(
             s,
@@ -272,6 +309,7 @@ def compare_job(ctx: JobContext) -> dict:
     return {
         "items": len(res),
         "mismatch": [r[0] for r in res if r[1] == "mismatch"],
+        "revised": [r[0] for r in res if r[1] == "revised"],
         "insufficient": [r[0] for r in res if r[1] == "insufficient"],
         "skipped": [r[0] for r in res if r[1] == "skipped"],
         "alerts": al,
@@ -305,6 +343,7 @@ def compare_latest(s: Session, now: dt.datetime) -> tuple[str, str, dict]:
         "insufficient": [],
         "skipped": [],
         "mismatch": [],
+        "revised": [],
         "extra": {},
         "job_run_id": None,
         "job_status": None,
@@ -350,9 +389,10 @@ def compare_latest(s: Session, now: dt.datetime) -> tuple[str, str, dict]:
     by_item = {r.item: r for r in rows if r.item in required}
     absent = [i for i in required if i not in by_item]
     mismatch = [i for i in required if i in by_item and by_item[i].status == "mismatch"]
+    revised = [i for i in required if i in by_item and by_item[i].status == "revised"]
     insufficient = [i for i in required if i in by_item and by_item[i].status == "insufficient"]
     skipped = [i for i in required if i in by_item and by_item[i].status == "skipped"]
-    compared = sum(1 for i in required if i in by_item and by_item[i].status in ("match", "mismatch"))
+    compared = sum(1 for i in required if i in by_item and by_item[i].status in ("match", "mismatch", "revised"))
     missing = expected - compared
     diffs = len(mismatch)
     age_h = (now_utc - run_at).total_seconds() / 3600
@@ -366,10 +406,13 @@ def compare_latest(s: Session, now: dt.datetime) -> tuple[str, str, dict]:
         "insufficient": insufficient,
         "skipped": skipped,
         "mismatch": mismatch,
+        "revised": revised,
         "extra": {r.item: r.status for r in rows if r.item not in required},
         "age_hours": round(age_h, 2),
     }
     summary = _cov_summary(expected, compared, missing, diffs)
+    if revised:
+        summary += f"；已解释源数据修订 {len(revised)} 项"
     if age_h > COMPARE_MAX_AGE_H:
         return (
             "unknown",

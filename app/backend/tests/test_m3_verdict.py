@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -472,6 +473,112 @@ def test_snapshot_compare_requires_full_coverage_within_one_generation(engine):
         st, summary, detail = res["snapshot.core_vs_qp"]
         assert st == "mismatch", (st, summary, detail)
         assert set(detail["diff_fields"]) == {"coverage"} and detail["coverage_scope"] == "full"
+
+
+def _seed_revised_snapshot(s: Session, *, legacy_at: dt.datetime, revision: dict | None) -> None:
+    day = dt.date(2026, 11, 10)
+    legacy_data = _core_summary("2026-11-25", valid=4, eligible=4, invalid=0)
+    qp_data = _core_summary("2026-11-25", valid=4, eligible=4, invalid=0)
+    qp_data["breadth"] = {"up": 3, "down": 1, "flat": 0, "total": 4}
+    qp_data["topGainers"] = [{"sym": "sh600519", "chg": 2.0}]
+    if revision is not None:
+        qp_data["source_revision"] = revision
+    s.add(MarketSummary(origin="legacy", trade_date=day, data=legacy_data, generated_at=legacy_at))
+    s.add(
+        MarketSummary(
+            origin="qp",
+            trade_date=day,
+            data=qp_data,
+            generated_at=dt.datetime(2026, 11, 11, 17, 0, tzinfo=CST),
+        )
+    )
+    s.commit()
+
+
+def test_snapshot_compare_marks_difference_explained_by_later_source_revision(engine):
+    """A recorded repair after the legacy seal explains breadth/top-list differences."""
+    from qp.jobs.market import compare
+
+    revision = {"completed_at": "2026-11-11T16:00:00+08:00", "source_commit": "o65cl8m810l7p8g05e7vb9gal2mqvcku"}
+    with Session(engine) as s:
+        _wipe(s)
+        _seed_revised_snapshot(s, legacy_at=dt.datetime(2026, 11, 11, 9, 0, tzinfo=CST), revision=revision)
+        res = {item: (st, summary, detail) for item, st, summary, detail in compare(s)}
+        st, summary, detail = res["snapshot.core_vs_qp"]
+        assert st == "revised", (st, summary, detail)
+        assert detail["compared"] == 1 and detail["missing"] == 0 and detail["diffs"] == 0
+        assert set(detail["diff_fields"]) == {"breadth", "topGainers"}
+        assert detail["source_revision"]["completed_at"] == "2026-11-11T16:00:00+08:00"
+        sealed = dt.datetime.fromisoformat(detail["source_revision"]["legacy_generated_at"])
+        assert sealed == dt.datetime(2026, 11, 11, 9, 0, tzinfo=CST)
+        assert "Qlib 历史修订" in summary
+
+
+def test_snapshot_compare_keeps_mismatch_when_revision_predates_legacy_seal(engine):
+    """A legacy row generated after the revision must reproduce the revised tree."""
+    from qp.jobs.market import compare
+
+    revision = {"completed_at": "2026-11-11T16:00:00+08:00", "source_commit": "o65cl8m810l7p8g05e7vb9gal2mqvcku"}
+    with Session(engine) as s:
+        _wipe(s)
+        _seed_revised_snapshot(s, legacy_at=dt.datetime(2026, 11, 11, 16, 30, tzinfo=CST), revision=revision)
+        res = {item: (st, summary, detail) for item, st, summary, detail in compare(s)}
+        st, summary, detail = res["snapshot.core_vs_qp"]
+        assert st == "mismatch", (st, summary, detail)
+        assert detail["diffs"] == 2 and set(detail["diff_fields"]) == {"breadth", "topGainers"}
+        assert "source_revision" not in detail
+
+
+@pytest.mark.parametrize(
+    "revision",
+    [
+        None,
+        {"source_commit": "x"},
+        {"completed_at": "2026-11-11T16:00:00"},
+        {"completed_at": "not-a-time"},
+    ],
+)
+def test_snapshot_compare_requires_valid_aware_revision_timestamp(engine, revision):
+    from qp.jobs.market import compare
+
+    with Session(engine) as s:
+        _wipe(s)
+        _seed_revised_snapshot(s, legacy_at=dt.datetime(2026, 11, 11, 9, 0, tzinfo=CST), revision=revision)
+        res = {item: (st, summary, detail) for item, st, summary, detail in compare(s)}
+        st, summary, detail = res["snapshot.core_vs_qp"]
+        assert st == "mismatch", (st, summary, detail)
+        assert detail["diffs"] == 2 and "source_revision" not in detail
+
+
+def test_compare_latest_counts_explained_revision_as_compared(engine):
+    from qp.jobs.market import health
+
+    with Session(engine) as s:
+        _wipe(s)
+        _compare_run(s, {**{item: "match" for item in ALL_COMPARE_ITEMS}, "snapshot.core_vs_qp": "revised"})
+        st, summary, detail = _by_check(health(s, now=NOW))["compare.latest"]
+        assert st == "ok", (st, summary, detail)
+        assert detail["compared"] == 5 and detail["missing"] == 0 and detail["diffs"] == 0
+        assert detail["revised"] == ["snapshot.core_vs_qp"] and detail["mismatch"] == []
+        assert "已解释源数据修订 1 项" in summary
+
+
+def test_compare_job_resolves_snapshot_alert_when_difference_is_explained_by_revision(engine):
+    from qp.jobs import run_job
+
+    revision = {"completed_at": "2026-11-11T16:00:00+08:00", "source_commit": "o65cl8m810l7p8g05e7vb9gal2mqvcku"}
+    with Session(engine) as s:
+        _wipe(s)
+        _alert(s, "market:compare:snapshot.core_vs_qp", summary="old mismatch")
+        _seed_revised_snapshot(s, legacy_at=dt.datetime(2026, 11, 11, 9, 0, tzinfo=CST), revision=revision)
+    r = run_job(engine, "market.compare", trigger="test")
+    assert r.status == "succeeded", (r.error, r.result)
+    assert r.result["revised"] == ["snapshot.core_vs_qp"] and r.result["mismatch"] == []
+    with Session(engine) as s:
+        res = {c.item: c.status for c in s.execute(select(CompareResult)).scalars()}
+        assert res["snapshot.core_vs_qp"] == "revised"
+        a = s.execute(select(Alert).where(Alert.key == "market:compare:snapshot.core_vs_qp")).scalar_one()
+        assert a.state == "resolved" and a.resolved_at is not None
 
 
 def test_apply_alerts_resolves_only_explicit_recovery_keys(engine):
