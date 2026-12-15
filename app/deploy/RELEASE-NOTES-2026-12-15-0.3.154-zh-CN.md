@@ -153,6 +153,39 @@ sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activ
   `/api/health` 返回 `status=ok, db=true`，版本
   `0.3.154-qlib-revision-4f53cae8`。`ops.telegram_egress` 当日均为
   `degraded=true, reachable=true`（既有状态，未触发告警）。本轮复查无异常。
+- 17:00 后定时任务复查（2026-12-15 20:28–20:30 CST，查询窗口 17:00–20:30）：
+  17:00 `qp-market-read.service` 成功（journal：17:00:01–17:00:23，`ok=true, issues=[],
+  duration_s=21.4`），OnSuccess 触发 `market.ingest_legacy`（job 43991，succeeded，
+  17:00:24–17:00:36，`items=10, stale=false, mismatch=[]`）；17:10 `market.instruments`
+  （job 44006，succeeded，17:10:02–17:10:39，`names=6178, source=tencent`）；
+  17:15 `market.compare`（job 44017，succeeded，17:15:02 完成）5 项中
+  `snapshot.core_vs_qp=revised`（其余 4 项 `match`，`diffs=0`）；17:20 `market.health`
+  （job 44026，succeeded，17:20:02 完成）9 项检查全部 `ok`，`compare.latest=ok`
+  （`应比 5，实比 5，缺失 0，差异 0；已解释源数据修订 1 项`）。同期
+  `research.etf_score_import`（17:25，job 44037）、`research.import_backtests`
+  （17:30，job 44047）、`research.etf_shadow_report`（17:40，job 44066）、
+  `research.import_ai`（17:40，job 44067）、`research.import_profit`（17:45，job 44077）、
+  `research.import_projects`（17:50，job 44086）、`signals.acceptance`（17:50，job 44089）
+  均 succeeded。截至 20:30 查询，17:00 后 `ops.job_run` 共 395 条记录（id 43987–44381），
+  394 条 succeeded、1 条 failed：`notify.send` job 44215 于 19:00:02–19:00:15 失败
+  （`ok=false, sent=0, failed=3`，Telegram 出口 `SSLEOFError`/`TimeoutError`，
+  `telegram_egress_backup channel=none outcome=local_only`）；该失败及 19:00 出口网络异常
+  留下 3 条 `critical` firing 告警（id 283–285：`notify:outbox:516`
+  `unit:user:hermes-telegram-watchdog.service`、`notify:outbox:517` `egress:gstatic_204`、
+  `notify:outbox:518` `egress:dolthub`，均 `network_error`、attempt 5、
+  `backup_delivery=local_only`），截至 20:28 仍为 firing（`ops.alert` firing 总数 3、
+  resolved 282）；对应上游告警 id 279–282 已于 19:09–19:20 resolved。另
+  `research.compare` 18:10（job 44124）作业 succeeded 但报告结论 `FAIL`（PASS 10 /
+  WARN 0 / BLOCKED 0 / FAIL 1；R10 通知策略：
+  `alert:market:compare:snapshot.core_vs_qp:20261214T2300 (live/sent, source=market.compare)`），
+  `market.sources` 19:05（job 44225）作业 succeeded 但 8 个数据源中 `dolt` 失败
+  （`ok_count=7, failed=["dolt"]`）。`systemctl list-units --state=failed`（system 与 user）
+  无失败单元；`/api/health` 返回
+  `{"status":"ok","db":true,"version":"0.3.154-qlib-revision-4f53cae8","package_version":"0.1.0"}`。
+  生产版本仍为 `0.3.154-qlib-revision-4f53cae8`；`qp-market-read.timer`、
+  `qp-market-compare.timer`、`qp-market-health.timer` 已触发并排好下一轮
+  （23:25/23:45/23:50）。本轮复查发现上述 19:00 通知失败与 3 条 firing 告警、
+  18:10 研究对比 R10 FAIL、19:05 dolt 数据源失败，需后续跟进。
 ## 6. 证据位置
 
 - 生产：`/opt/qp/current/{RELEASE_NAME,RELEASE_SHA,RELEASE_BASE,CONTENT.sha256.json}`
