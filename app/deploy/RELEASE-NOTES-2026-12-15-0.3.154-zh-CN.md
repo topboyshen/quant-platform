@@ -126,6 +126,19 @@ sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activ
   差异 0；已解释源数据修订 1 项`），其余健康检查全部 `ok`；生产版本仍为
   `0.3.154-qlib-revision-4f53cae8`，`/api/health` 正常。新一轮定时采集/对比将在
   17:00/17:15/17:20 CST 自动运行。
+- 17:00 定时任务复查（2026-12-15 17:26 CST）：17:00 `qp-market-read.service`
+  `Result=success`（exit 0，17:00:23 完成），OnSuccess 触发 `market.ingest_legacy`
+  （job 43991，succeeded，17:00:24–17:00:36，`items=10, stale=false, mismatch=[]`）；
+  17:15 `market.compare`（job 44017，succeeded，17:15:02 完成）5 项中
+  `snapshot.core_vs_qp=revised`、其余 4 项 `match`；17:20 `market.health`
+  （job 44026，succeeded，17:20:02 完成）`compare.latest=ok`（`应比 5，实比 5，
+  缺失 0，差异 0；已解释源数据修订 1 项`），其余 8 项全部 `ok`。同期
+  `market.instruments`（17:10，job 44007，succeeded）、
+  `research.etf_score_import`（17:25，job 44037，succeeded）、`ops.healthcheck`、
+  `ops.inventory`、`ops.telegram_egress`、`notify.send` 全部 succeeded，无失败或
+  非 succeeded 任务。`ops.alert` firing 总数为 0（278 条均为 `resolved`）；
+  `systemctl list-units --state=failed` 无失败单元；`/api/health` 正常，版本
+  `0.3.154-qlib-revision-4f53cae8`。无异常。
 
 ## 6. 证据位置
 
