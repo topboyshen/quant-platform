@@ -206,6 +206,18 @@ sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activ
   23:45、`qp-market-health` 23:50 CST。
   `status=ok, db=true`，版本 `0.3.154-qlib-revision-4f53cae8`。
 
+- 告警处理结果（2026-12-15 20:44:30 CST）：对 19:00 通知投递失败遗留的 3 条
+  `critical` firing 告警 id 283–285（`notify:outbox:516/517/518`）执行方案 A：
+  认定其对应的 18:50 warning 通知已过期（上游告警 id 279–282 已于 19:09–19:20
+  resolved），不补发 Telegram，在单事务内将 `ops.alert` 中 id 283–285 由 `firing`
+  置为 `resolved`（`resolved_at=2026-12-15 20:44:30+08`）；`notify.outbox`
+  516–518 保持原 `failed` / `failed:network_error` 记录未改写，作为审计证据。
+  复查：20:44:48 与 21:07:53 CST `ops.alert` firing 总数为 0（285 条全部
+  resolved）；`ops.inventory` 20:50（job 44417）与 21:00（job 44435）均为
+  `succeeded` 且 `alerts.firing=0, new=0, resolved=0, kept_open=0`（20:40
+  job 44398 在处理前为 `kept_open=3`）；`/api/health` 返回
+  `{"status":"ok","db":true,"version":"0.3.154-qlib-revision-4f53cae8","package_version":"0.1.0"}`，
+  `systemctl list-units --state=failed` 无失败单元；未修改生产配置、未重发通知。
 ## 6. 证据位置
 
 - 生产：`/opt/qp/current/{RELEASE_NAME,RELEASE_SHA,RELEASE_BASE,CONTENT.sha256.json}`
