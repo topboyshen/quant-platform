@@ -186,6 +186,16 @@ sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activ
   `qp-market-compare.timer`、`qp-market-health.timer` 已触发并排好下一轮
   （23:25/23:45/23:50）。本轮复查发现上述 19:00 通知失败与 3 条 firing 告警、
   18:10 研究对比 R10 FAIL、19:05 dolt 数据源失败，需后续跟进。
+- 通知投递异常跟进复查（2026-12-15 20:35 CST）：3 条 `notify:outbox:*`
+  critical 告警仍为 firing（`ops.alert` firing 总数 3，对应底层 egress/unit
+  告警已 resolved）；失败 outbox 516/517/518 为终态不会自动重试，故告警不会
+  自动恢复。20:30 采集显示代理路径 `telegram_api`、`gstatic_204`、`dolthub`
+  均 `ok=true`，随后 `notify.send`（20:30/20:32/20:34）均 succeeded，outbox
+  519/520/521 已 sent；17:00 后 `market.*` 任务均 succeeded，`market.compare`
+  的 `snapshot.core_vs_qp=revised` / `market.health` 的 `compare.latest=ok`
+  不变；`systemctl list-units --state=failed` 无失败单元，`/api/health` 返回
+  `status=ok, db=true`，版本 `0.3.154-qlib-revision-4f53cae8`。
+
 ## 6. 证据位置
 
 - 生产：`/opt/qp/current/{RELEASE_NAME,RELEASE_SHA,RELEASE_BASE,CONTENT.sha256.json}`
