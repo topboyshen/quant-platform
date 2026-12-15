@@ -44,13 +44,19 @@ were already written are appended to the record chain by ``reconcile_recorded``;
 from __future__ import annotations
 
 import datetime as dt
-import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from qp.market.kline import DailyBar, bar_invalid_reason
+from qp.signals.return_convention import (
+    DEFAULT_LOT_SIZE,
+    RETURN_CONVENTION_VERSION,
+    compute_benchmark_return,
+    compute_excess,
+    compute_ledger,
+)
 
 HORIZONS: tuple[int, ...] = (1, 3, 5, 10, 20)
 DEFAULT_BENCHMARK = "510300"
@@ -71,6 +77,7 @@ class OutcomeSettings:
     limit_up_unfilled_ratio: float = 0.095
     limit_down_unfilled_ratio: float = 0.095
     one_tick_range_ratio: float = 0.002
+    lot_size: int = DEFAULT_LOT_SIZE
 
 
 # Stored ``target_decision.reference_close`` is Numeric(18, 4). On the fill path
@@ -229,9 +236,9 @@ def _pending_exit(
     entry_open = float(entry_bar.open)
     exit_close = float(exit_bar.close)
     entry_fill = entry_open * (1 + settings.slippage_rate)
+    # Pending/unfilled rows do not carry a gross benchmark return under the canonical
+    # convention; benchmark_return is a same-cost net comparison only for matured rows.
     benchmark_return = None
-    if benchmark_entry is not None and benchmark_exit is not None:
-        benchmark_return = float(benchmark_exit.close) / float(benchmark_entry.open) - 1
     return {
         "decision_id": decision["decision_id"],
         "horizon_sessions": horizon,
@@ -289,10 +296,16 @@ def _filled(
 ) -> dict[str, Any]:
     entry_open = float(entry_bar.open)
     exit_close = float(exit_bar.close)
-    entry_fill = entry_open * (1 + settings.slippage_rate)
-    exit_fill = exit_close * (1 - settings.slippage_rate)
-    shares = math.floor(settings.notional / entry_fill / 100) * 100
-    if shares <= 0:
+    params = {
+        "notional": settings.notional,
+        "lot_size": settings.lot_size,
+        "commission_rate": settings.commission_rate,
+        "min_commission": settings.min_commission,
+        "slippage_rate": settings.slippage_rate,
+        "stamp_duty_rate": settings.stamp_duty_rate,
+    }
+    ledger = compute_ledger(entry_open, exit_close, **params)
+    if ledger is None:
         return _unfilled(
             decision,
             horizon=horizon,
@@ -301,22 +314,18 @@ def _filled(
             reason="notional_below_one_board_lot",
             settings=settings,
         )
-    buy_amount = entry_fill * shares
-    sell_amount = exit_fill * shares
-    buy_fee = max(buy_amount * settings.commission_rate, settings.min_commission)
-    sell_fee = (
-        max(sell_amount * settings.commission_rate, settings.min_commission) + sell_amount * settings.stamp_duty_rate
-    )
-    cash_in = buy_amount + buy_fee
-    cash_out = sell_amount - sell_fee
-    gross_return = exit_close / entry_open - 1
-    net_return = cash_out / cash_in - 1
-    benchmark_return = float(benchmark_exit.close) / float(benchmark_entry.open) - 1
+    entry_fill = ledger.entry_fill
+    exit_fill = ledger.exit_fill
+    shares = ledger.shares
+    benchmark_result = compute_benchmark_return(float(benchmark_entry.open), float(benchmark_exit.close), **params)
+    benchmark_ledger = benchmark_result.ledger
+    benchmark_return = benchmark_result.net_return
+    gross_return = ledger.gross_return
+    net_return = ledger.net_return
+    excess_return = compute_excess(net_return, benchmark_return)
     window = [bar for bar in code_bars if entry_bar.date <= bar.date <= exit_bar.date]
     mfe = max(float(bar.high) for bar in window) / entry_fill - 1
     mae = min(float(bar.low) for bar in window) / entry_fill - 1
-    fee_return = (buy_fee + sell_fee) / cash_in
-    slippage_return = max(0.0, gross_return - net_return - fee_return)
     return {
         "decision_id": decision["decision_id"],
         "horizon_sessions": horizon,
@@ -328,9 +337,10 @@ def _filled(
         "gross_return": gross_return,
         "net_return": net_return,
         "benchmark_return": benchmark_return,
-        "excess_return": net_return - benchmark_return,
+        "excess_return": excess_return,
         "fill_status": "filled",
         "fill_reason": "next_session_open",
+        "return_convention": RETURN_CONVENTION_VERSION,
         "details": {
             "evaluation_as_of": as_of.isoformat(),
             "benchmark_code": settings.benchmark_code,
@@ -339,12 +349,27 @@ def _filled(
             "exit_close": exit_close,
             "exit_fill": exit_fill,
             "shares": shares,
+            "buy_amount": ledger.buy_amount,
+            "buy_fee": ledger.buy_fee,
+            "sell_amount": ledger.sell_amount,
+            "sell_fee": ledger.sell_fee,
+            "cash_after_buy": ledger.cash_after_buy,
+            "final_equity": ledger.final_equity,
+            "gross_return_on_notional": ledger.gross_return_on_notional,
+            "invested_fraction": ledger.invested_fraction,
+            "fees_return": ledger.fees_return,
+            "slippage_return": ledger.slippage_return,
+            "return_convention": RETURN_CONVENTION_VERSION,
+            "benchmark_gross_return": benchmark_result.gross_return,
+            "benchmark_entry_open": float(benchmark_entry.open),
+            "benchmark_entry_fill": benchmark_ledger.entry_fill if benchmark_ledger is not None else None,
+            "benchmark_exit_close": float(benchmark_exit.close),
+            "benchmark_exit_fill": benchmark_ledger.exit_fill if benchmark_ledger is not None else None,
+            "benchmark_shares": benchmark_ledger.shares if benchmark_ledger is not None else None,
             "prior_close": prior_close,
             "gap_return": entry_open / prior_close - 1,
             "mfe": mfe,
             "mae": mae,
-            "fees_return": fee_return,
-            "slippage_return": slippage_return,
             "price_basis": "raw" if decision.get("price_basis") == "raw" else "uncertain",
             "price_basis_source": decision.get("price_basis") or "not_provided",
             "fill_reason": "next_session_open",
@@ -793,6 +818,8 @@ def evaluate_decision(
     for row in results:
         details = row["details"]
         details["window_basis"] = basis
+        details["return_convention"] = RETURN_CONVENTION_VERSION
+        row.setdefault("return_convention", RETURN_CONVENTION_VERSION)
         if decision_basis is not None:
             details["decision_price_basis"] = decision_basis
         if series_basis is not None:

@@ -91,9 +91,11 @@ def test_filled_horizons_use_next_session_open_and_horizon_close():
     assert one["entry_date"] == SESSIONS[0] and one["exit_date"] == SESSIONS[0]
     assert one["entry_price"] == 10.0 and one["exit_price"] == 10.2
     assert one["gross_return"] == pytest.approx(0.02)
-    assert one["net_return"] == pytest.approx(0.01836930480076382, rel=0, abs=1e-12)
-    assert one["benchmark_return"] == pytest.approx(0.005)
+    assert one["net_return"] == pytest.approx(0.01820016297, rel=0, abs=1e-12)
+    assert one["benchmark_return"] == pytest.approx(0.003056400675, rel=0, abs=1e-12)
     assert one["excess_return"] == pytest.approx(one["net_return"] - one["benchmark_return"])
+    assert one["details"]["benchmark_gross_return"] == pytest.approx(0.005)
+    assert one["net_return"] != pytest.approx(one["excess_return"] + 0.005)
     detail = one["details"]
     assert detail["entry_fill"] == pytest.approx(10.005)
     assert detail["exit_fill"] == pytest.approx(10.1949)
@@ -409,7 +411,7 @@ def test_evaluate_pending_persists_and_is_idempotent(engine):
             ]
             assert rows[1].exit_date != SESSIONS[3]
             assert all(row.details["window_basis"] == "calendar" for row in rows)
-            assert float(rows[0].net_return) == pytest.approx(0.0183693048, abs=1e-8)
+            assert float(rows[0].net_return) == pytest.approx(0.01820016, abs=1e-8)
             assert rows[0].details["shares"] == 9900
             assert rows[0].fill_reason == "next_session_open"
     finally:

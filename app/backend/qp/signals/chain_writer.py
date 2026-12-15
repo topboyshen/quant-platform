@@ -463,6 +463,7 @@ def append_outcome_revision(
             gross_return=row.get("gross_return"),
             net_return=row.get("net_return"),
             excess_return=row.get("excess_return"),
+            return_convention=row.get("return_convention") or (row.get("details") or {}).get("return_convention"),
             fill_reason=row.get("fill_reason"),
             invalid_reason=None if filled else (row.get("fill_reason") or "unfilled"),
             revision_reason="initial"

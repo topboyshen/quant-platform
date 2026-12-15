@@ -154,6 +154,7 @@ class DecisionOutcome(Base):
     net_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
     benchmark_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
     excess_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
+    return_convention: Mapped[str | None] = mapped_column(Text)
     fill_status: Mapped[str] = mapped_column(String(16), nullable=False, default="unfilled")  # filled|unfilled
     fill_reason: Mapped[str | None] = mapped_column(String(64))
     details: Mapped[dict[str, Any]] = _json_col()
@@ -218,6 +219,7 @@ class ShadowOutcome(Base):
     net_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
     benchmark_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
     excess_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
+    return_convention: Mapped[str | None] = mapped_column(Text)
     fill_status: Mapped[str] = mapped_column(String(16), nullable=False, default="unfilled")
     fill_reason: Mapped[str | None] = mapped_column(String(64))
     details: Mapped[dict[str, Any]] = _json_col()
@@ -271,6 +273,7 @@ class RuleShadowOutcome(Base):
     net_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
     benchmark_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
     excess_return: Mapped[float | None] = mapped_column(Numeric(18, 8))
+    return_convention: Mapped[str | None] = mapped_column(Text)
     fill_status: Mapped[str] = mapped_column(String(16), nullable=False, default="unfilled")
     fill_reason: Mapped[str | None] = mapped_column(String(64))
     details: Mapped[dict[str, Any]] = _json_col()
