@@ -260,3 +260,4 @@ sudo /opt/qp/releases/0.3.154-qlib-revision-4f53cae8/deploy/bin/qp-release-activ
 - 操作回执：`/home/ubuntu/qp-release-0.3.154-20261215/release-receipt.txt`
 - 合并提交：`608c5c961571316157e953e96604e32b7ec1b395`（PR #173）
 - 修复提交：`8875e4a659bb928df26abc1976c3cdbdb7da9e0b`
+- 23:25 后定时任务复查补充记录（升级原因）合并提交：`7ea2cd4e9fbc85180a64b0207b885994d84d0478`（PR #195）
