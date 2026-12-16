@@ -350,8 +350,9 @@ def cmd_chain_attribution(a) -> int:
 
     start = dt.date.fromisoformat(a.start) if a.start else None
     end = dt.date.fromisoformat(a.end) if a.end else None
+    as_of = dt.date.fromisoformat(a.as_of) if a.as_of else None
     with session_scope() as s:
-        out = attribution.report(s, horizon=a.horizon, start=start, end=end, group_by=a.group_by)
+        out = attribution.report(s, horizon=a.horizon, start=start, end=end, group_by=a.group_by, as_of=as_of)
     text = attribution.markdown(out) if a.markdown else json.dumps(out, ensure_ascii=False, indent=2, default=str)
     if a.out:
         Path(a.out).write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
@@ -621,6 +622,7 @@ def main(argv: list[str] | None = None) -> int:
     ca.add_argument("--horizon", type=int, default=20)
     ca.add_argument("--start", default=None)
     ca.add_argument("--end", default=None)
+    ca.add_argument("--as-of", default=None, help="historical evidence cutoff (Shanghai day end)")
     ca.add_argument("--group-by", default="eligibility,sector,signal_type")
     ca.add_argument("--markdown", action="store_true")
     ca.add_argument("--out", default=None)

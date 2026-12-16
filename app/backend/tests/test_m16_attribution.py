@@ -330,9 +330,14 @@ def test_report_warns_when_32_entry_day_interval_crosses_zero():
             assert interval["ci_low"] == pytest.approx(-9.4375e-06)
             assert interval["ci_high"] == pytest.approx(0.0039469375)
             assert interval["crosses_zero"] is True
+        assert "crosses_zero" not in block
+        assert block["net_crosses_zero"] is True
+        assert block["excess_crosses_zero"] is True
     assert [warning["code"] for warning in report["warnings"]] == [
         "executable_ci_crosses_zero",
+        "executable_net_ci_crosses_zero",
         "eligible_ci_crosses_zero",
+        "eligible_net_ci_crosses_zero",
     ]
 
 

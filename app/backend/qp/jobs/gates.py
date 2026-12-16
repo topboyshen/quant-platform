@@ -16,7 +16,7 @@ from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session
 
 from qp.config import get_settings
-from qp.models.market import TradingDay
+from qp.market.trading_calendar import day_status as calendar_day_status
 from qp.models.ops import JobRun
 from qp.signals.chain_base import scheduled_run
 
@@ -283,9 +283,15 @@ def require_eod_success(
             or run.decision_outcome not in ("no_signal", "emitted", "blocked")
         ):
             return {**gate, "ok": False, "reason": "upstream_eod_invalid"}
-        if not session.scalar(
-            select(TradingDay.is_open).where(TradingDay.origin == "qp", TradingDay.date == expected_date)
-        ):
+        calendar = calendar_day_status(session, expected_date, origin="qp")
+        if calendar.state == "unknown":
+            return {
+                **gate,
+                "ok": False,
+                "reason": "upstream_calendar_unknown",
+                "calendar_reason": calendar.reason,
+            }
+        if calendar.state != "open":
             return {**gate, "ok": False, "reason": "upstream_not_open_day"}
         if require_chain:
             chain = result.get("record_chain")

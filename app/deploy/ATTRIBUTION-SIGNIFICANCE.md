@@ -39,18 +39,34 @@ SE = sqrt(variance(mean))
     "n": 6,
     "clusters": 3,
     "insufficient": true,
-    "crosses_zero": true,
-    "net": {"avg": 0.013, "ci_low": -0.015, "ci_high": 0.042, ...},
-    "excess": {"avg": 0.013, "ci_low": -0.015, "ci_high": 0.042, ...}
+    "net_crosses_zero": true,
+    "excess_crosses_zero": true,
+    "net": {"avg": 0.013, "ci_low": -0.015, "ci_high": 0.042, "crosses_zero": true},
+    "excess": {"avg": 0.013, "ci_low": -0.015, "ci_high": 0.042, "crosses_zero": true}
   }
 }
 ```
 
+顶层不再给出合并的 `crosses_zero`；净收益与超额分别用 `net_crosses_zero` /
+`excess_crosses_zero` 以及各自区间的 `crosses_zero` 表示，二者不会相互代替或做 OR。
+
 ## 4. 警示规则
 
 - `n < 30` 或 `clusters < 5`：`*_significance_insufficient`，只能作描述性参考。
-- 可执行/合格样本的 95% CI 跨 0：`*_ci_crosses_zero`，不能判定为正。
+- 超额的 95% CI 跨 0：`*_ci_crosses_zero`，不能判定超额为正。
+- 净收益的 95% CI 跨 0：`*_net_ci_crosses_zero`，不能判定净收益为正。
+  两类警示独立判断，可同时出现；不会因为净收益跨 0 就误报超额跨 0，反之亦然。
 - 原有的 `eligible_sample_below_threshold` 和 `outcome_stale` 仍保留。
+
+## 4.1 历史证据截止时间一致
+
+- `attribution.report(..., as_of=日期)`、CLI `qp chain attribution --as-of YYYY-MM-DD`、
+  API `GET /api/signals/chain/attribution?as_of=YYYY-MM-DD` 与周报任务使用同一截止参数。
+- 截止时刻为 `as_of` 次日 00:00 Asia/Shanghai（exclusive）；只使用该时刻前已记录且
+  `evaluation_as_of` / `entry_date` / `exit_date` 不晚于 `as_of` 的结果修订。
+- 报告的 `end` 统一截断为 `min(end, as_of)`；只给 `as_of` 不给 `end` 时 `end=as_of`。
+- `as_of` 回放不读取没有插入时间戳的 `trend_signal` 回退，只使用可见 attempt 的
+  `raw_signals`，与周报历史复算保持一致。
 
 周报文本会在“可执行/合格”块后直接显示：
 
@@ -61,8 +77,10 @@ SE = sqrt(variance(mean))
 或：
 
 ```text
-合格显著性：n=36，G=8 个入场日，平均超额 +0.91%，95% CI [-0.4%, +2.2%]；区间跨 0，不能判定为正
+合格显著性：n=36，G=8 个入场日，平均净收益 +0.50%，95% CI [-0.8%, +1.8%]；区间跨 0，不能判定为正；平均超额 +0.91%，95% CI [-0.4%, +2.2%]；区间跨 0，不能判定为正
 ```
+
+净收益与超额分别判断/显示；某一个区间不可计算时会单独标出，不会用另一个指标替代。
 
 ## 5. 边界
 

@@ -93,19 +93,14 @@ def _open_days(session: Session, start: dt.date, end: dt.date) -> list[dt.date]:
 
 
 def _planned_days(session: Session, start: dt.date, sessions: int) -> list[dt.date]:
-    """Return the planned open sessions, including future calendar days."""
+    """Return only explicitly proven open sessions, including future calendar days.
+
+    If the stored calendar does not reach ``sessions`` explicit open days, return
+    the proven prefix; callers must not invent weekday sessions.
+    """
     sessions = max(1, sessions)
     end = start + dt.timedelta(days=max(60, sessions * 3))
     days = _open_days(session, start, end)
-    if len(days) >= sessions:
-        return days[:sessions]
-    # Calendar gaps or a calendar that does not reach the fifth session: keep the
-    # window explicit with weekday fallback rather than silently shortening it.
-    cursor = (days[-1] if days else start - dt.timedelta(days=1)) + dt.timedelta(days=1)
-    while len(days) < sessions:
-        if cursor.weekday() < 5 and cursor not in days:
-            days.append(cursor)
-        cursor += dt.timedelta(days=1)
     return sorted(days)[:sessions]
 
 
@@ -283,15 +278,18 @@ def report(
         return _not_started(sessions, local_now, as_of)
 
     days = _planned_days(session, first_native, sessions)
+    missing_planned = max(0, sessions - len(days))
     rows = [_day_row(session, day, now=local_now, as_of=as_of, today=today) for day in days]
 
     passed = sum(1 for row in rows if row["status"] == "PASS")
     failed = sum(1 for row in rows if row["status"] == "FAIL")
     evaluated = passed + failed
-    pending = len(rows) - evaluated
-    final = len(rows) == sessions and evaluated == len(rows)
+    pending = len(rows) - evaluated + missing_planned
+    final = missing_planned == 0 and len(rows) == sessions and evaluated == len(rows)
     if evaluated < len(rows):
         verdict = "IN_PROGRESS"
+    elif missing_planned:
+        verdict = "FAIL" if failed else "IN_PROGRESS"
     elif failed:
         verdict = "FAIL"
     else:
@@ -310,6 +308,8 @@ def report(
         "days_failed": failed,
         "days_pending": pending,
         "sessions": sessions,
+        "missing_planned_sessions": missing_planned,
+        "calendar_incomplete": missing_planned > 0,
         "final": final,
         "at_risk": failed > 0 and not final,
         "as_of": as_of.isoformat(),

@@ -48,6 +48,18 @@ def test_eod_job_skips_closed_day_and_runs_open_day(monkeypatch, ctx):
     assert out["ok"] is True and out["previous_session"] == "2026-11-21"
 
 
+def test_calendar_unknown_fails_closed_for_eod_and_retry(monkeypatch, ctx):
+    calls = []
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (None, "calendar_unknown"))
+    monkeypatch.setattr(signals, "record_skipped_run", lambda *_a, **_k: calls.append("skip"))
+    monkeypatch.setattr(signals, "run_eod", lambda *_a, **_k: calls.append("run"))
+    out = signals.eod_job(ctx)
+    assert out["ok"] is False and out["reason"] == "calendar_unknown"
+    retry = signals.eod_retry_job(ctx)
+    assert retry["ok"] is False and retry["retried"] is False and retry["reason"] == "calendar_unknown"
+    assert calls == []
+
+
 def test_eod_retry_job_paths(monkeypatch, ctx):
     monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (False, "calendar"))
     assert signals.eod_retry_job(ctx)["retried"] is False
@@ -118,11 +130,15 @@ def test_chain_jobs_handle_disabled_blocked_no_batch_and_success(monkeypatch, ct
 
 def test_rule_shadow_skips_closed_and_blocked(monkeypatch, ctx):
     fake = FakeSession()
-    fake.scalar_value = 0
     monkeypatch.setattr(signals, "Session", lambda _engine: fake)
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (False, "qp_calendar"))
     assert signals.rule_shadow_job(ctx)["skipped"] == "non_trading_day"
 
-    fake.scalar_value = 1
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (None, "calendar_unknown"))
+    unknown = signals.rule_shadow_job(ctx)
+    assert unknown["ok"] is False and unknown["error"] == "calendar_day_unknown"
+
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (True, "qp_calendar"))
     monkeypatch.setattr(signals, "_gate", lambda *_a, **_k: {"ok": False})
     assert signals.rule_shadow_job(ctx)["blocked"] == "upstream_gate"
 
@@ -132,6 +148,7 @@ def test_shadow_rule_and_rotation_jobs(monkeypatch, ctx):
 
     monkeypatch.setattr(rule_shadow, "generate", lambda *_a, **_k: {"inserted": 2})
     monkeypatch.setattr(signals, "_gate", lambda *_a, **_k: {"ok": True})
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (True, "qp_calendar"))
     out = signals.rule_shadow_job(ctx)
     assert out["ok"] is True and out["inserted"] == 2
 
@@ -145,12 +162,12 @@ def test_shadow_rule_and_rotation_jobs(monkeypatch, ctx):
 
     monkeypatch.setattr(rotation_shadow, "step", lambda *_a, **_k: {"ok": False})
     fake = FakeSession()
-    fake.scalar_value = None
     monkeypatch.setattr(signals, "Session", lambda _engine: fake)
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (None, "calendar_unknown"))
     assert signals.rotation_shadow_job(ctx)["error"] == "calendar_day_unknown"
-    fake.scalar_value = 0
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (False, "qp_calendar"))
     assert signals.rotation_shadow_job(ctx)["skipped"] == "non_trading_day"
-    fake.scalar_value = 1
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (True, "qp_calendar"))
     assert signals.rotation_shadow_job(ctx)["ok"] is False
 
 

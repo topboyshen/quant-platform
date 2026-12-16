@@ -18,6 +18,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from qp.config import get_settings
+from qp.market.trading_calendar import next_open_days as trading_calendar_next_open_days
 from qp.models.chain import (
     ChainAttempt,
     ChainBatch,
@@ -27,7 +28,6 @@ from qp.models.chain import (
     ChainUniverse,
     ChainUniverseMember,
 )
-from qp.models.market import TradingDay
 from qp.models.ops import JobRun
 from qp.models.signals import EodRun
 
@@ -329,14 +329,7 @@ def session_window_ref(horizon: int, first: dt.date, last: dt.date) -> str:
 
 
 def _upcoming_open_days(session: Session, after: dt.date, count: int = max(HORIZONS)) -> list[dt.date]:
-    return list(
-        session.scalars(
-            select(TradingDay.date)
-            .where(TradingDay.origin == "qp", TradingDay.is_open.is_(True), TradingDay.date > after)
-            .order_by(TradingDay.date)
-            .limit(count)
-        ).all()
-    )
+    return trading_calendar_next_open_days(session, after, count, origin="qp")
 
 
 def _attempt_run_statuses(session: Session, decision_uid: str) -> list[str]:
