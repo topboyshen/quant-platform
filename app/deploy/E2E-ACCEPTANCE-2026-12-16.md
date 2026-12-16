@@ -84,19 +84,27 @@ API 过滤/字段/标签/排序错误或前端绑定/格式/缺失行问题。
 
 ## 4. 验证结果
 
-- 后端契约：`pytest tests/test_e2e_acceptance_contract.py` → 1 passed（真实
-  Postgres 测试库、迁移后全链路）。
+- 后端契约：`pytest tests/test_e2e_acceptance_contract.py` → 2 passed（真实
+  Postgres 测试库、迁移后全链路 + 测试库隔离白名单校验）。
 - 前端：`npm run lint`、`npm run test`（14 文件 **125 passed**）、
   `npm run test:e2e`（Node test 5 passed：空白规范化、嵌套子集与类型严格比较、
   API 数量/顺序/重复/字段差异、UI 单元格/缺失行/额外行差异、表头差异）、
   `npm run build`（vue-tsc + vite）全部通过。
 - 本地 WSL 全链路（隔离临时 `qp_e2e_local` 数据库 + 真实 uvicorn + vite preview +
   Playwright Chromium）：原有 `npm run smoke` **SMOKE PASS**，新 `npm run acceptance`
-  **ACCEPTANCE PASS（16 events verified across DB/API/UI）**，逐页输出
-  `outcomes: API + UI verified 7 events`、`rule_shadow: API + UI verified 2 events`、
+  **ACCEPTANCE PASS（18 events verified across DB/API/UI）**，逐页输出
+  `outcomes: API + UI verified 8 events`、`rule_shadow: API + UI verified 2 events`、
   `runs: API + UI verified 2 events`、`runs.880002/880001: API + drawer verified
-  2/3 decisions`。
-- 最终全量 WSL 后端/资产回归、前端 CI、GitHub Actions 结果与独立审查见交付回执。
+  3/3 decisions`。
+- 全量 WSL 后端/资产回归：提交 `93ba08f` 为 **1489 passed, 7 warnings**；审查修复
+  提交 `0de7053` 为 **1490 passed, 7 warnings**，退出码 0。
+- 独立审查（提交 `93ba08f`）判 REJECT 后修复：使用合法风险等级 `ok`、真实
+  `volume_breakout_ma60_2x` 与规则 `detail`；新增真实 `no_trigger` 决策/结果事件使
+  总核对事件达到 18；数据库夹具守卫改为精确名称白名单 + 本机 host 校验并在
+  seed/cleanup/CLI 内统一强制；oracle/契约补齐时间戳（按瞬间比较）、`signal_type`、
+  `reference_close`、explanation、rule summary，后端比较类型严格并断言精确 total/行
+  顺序、夹具 JSON 往返、token/session 清理；Playwright 增加夹具格式校验、base 尾斜杠
+  归一化、时间戳按瞬间比较和空事件处理。最终增量复验与 CI 见交付回执。
 
 ## 5. 边界与限制
 

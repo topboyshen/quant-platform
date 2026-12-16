@@ -100,6 +100,15 @@ async function verifyTable({ pageName, pageFixture, testId, rowIdPrefix, summary
   }
   const response = await page.goto(urlFor(pageFixture.path), { waitUntil: 'networkidle' })
   check(response?.status() === 200, `${pageName}: document ${response?.status()}`)
+  if (pageFixture.events.length === 0) {
+    await page.locator('.n-empty').first().waitFor({ state: 'visible', timeout: 20000 })
+    if (pageFixture.empty_text) {
+      const bodyText = normalizeText(await page.locator('body').innerText())
+      check(bodyText.includes(normalizeText(pageFixture.empty_text)), `${pageName}: empty-state text missing`)
+    }
+    console.log(`${pageName}: API + UI verified 0 events (empty state)`)
+    return
+  }
   const root = page.locator(`[data-testid="${testId}"]`)
   await root.waitFor({ state: 'visible', timeout: 20000 })
   if (pageFixture.events.length > 0) {
@@ -171,17 +180,21 @@ try {
     const drawer = page.locator(`[data-testid="run-drawer"][data-run-id="${runEvent.key}"]`)
     await drawer.waitFor({ state: 'visible', timeout: 20000 })
     const decisionTable = drawer.locator('[data-testid="run-decisions-table"]')
-    await decisionTable.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 20000 })
-    await page.waitForFunction(
-      ({ key, expected }) => {
-        const drawerNode = document.querySelector(`[data-testid="run-drawer"][data-run-id="${key}"]`)
-        return drawerNode?.querySelectorAll('[data-testid="run-decisions-table"] tbody tr').length === expected
-      },
-      { key: runEvent.key, expected: runEvent.decisions.length },
-      { timeout: 20000 },
-    ).catch(() => failures.push(`runs.${runEvent.key}: drawer decisions did not reach ${runEvent.decisions.length}`))
-    const headers = await decisionTable.locator('thead th').allInnerTexts()
-    failures.push(...compareHeaders(headers, pages.runs.detail_headers, `runs.${runEvent.key}.headers`))
+    if (runEvent.decisions.length > 0) {
+      await decisionTable.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 20000 })
+      await page.waitForFunction(
+        ({ key, expected }) => {
+          const drawerNode = document.querySelector(`[data-testid="run-drawer"][data-run-id="${key}"]`)
+          return drawerNode?.querySelectorAll('[data-testid="run-decisions-table"] tbody tr').length === expected
+        },
+        { key: runEvent.key, expected: runEvent.decisions.length },
+        { timeout: 20000 },
+      ).catch(() => failures.push(`runs.${runEvent.key}: drawer decisions did not reach ${runEvent.decisions.length}`))
+      const headers = await decisionTable.locator('thead th').allInnerTexts()
+      failures.push(...compareHeaders(headers, pages.runs.detail_headers, `runs.${runEvent.key}.headers`))
+    } else {
+      await drawer.waitFor({ state: 'visible', timeout: 20000 })
+    }
     const decisionRows = await extractRows(decisionTable, 'decision-row-')
     failures.push(...compareUiRows(decisionRows, runEvent.decisions, `runs.${runEvent.key}.decisions.ui`))
     console.log(`runs.${runEvent.key}: API + drawer verified ${runEvent.decisions.length} decisions`)
