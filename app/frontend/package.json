@@ -8,6 +8,8 @@
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "smoke": "node e2e/smoke.mjs",
+    "acceptance": "node e2e/acceptance.mjs",
+    "test:e2e": "node --test e2e/acceptance_lib.test.mjs",
     "test": "vitest run",
     "lint": "eslint src"
   },

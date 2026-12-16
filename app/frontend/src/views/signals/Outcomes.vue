@@ -4,7 +4,9 @@
                   :page-slot="5" @update:page="loadPage" />
     <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !rows.length" emptyText="暂无结果记录">
       <n-text depth="3">共 {{ total }} 条。获准交易不是确认成交；撮合校验未完成，确认成交收益不参与汇总。</n-text>
-      <n-data-table :columns="columns" :data="rows" :loading="loading" size="small" :scroll-x="1360" />
+      <div data-testid="outcomes-table">
+        <n-data-table :columns="columns" :data="rows" :loading="loading" :row-props="rowProps" size="small" :scroll-x="1360" />
+      </div>
     </AsyncState>
   </n-space>
 </template>
@@ -68,6 +70,9 @@ const columns = [
   { title: '成交', key: 'fill_status', width: 90 },
   { title: '已成交持有期的入场依据', key: 'entry_basis', minWidth: 340, render: entryBasisCell },
 ]
+function rowProps(row: Outcome) {
+  return { id: `outcome-row-${row.id}` }
+}
 async function loadPage(nextPage: number): Promise<void> {
   const request = ++latestRequest
   page.value = nextPage
