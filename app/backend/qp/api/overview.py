@@ -18,7 +18,9 @@ from sqlalchemy.orm import Session
 from qp.api.main import Principal, get_db, require_auth
 from qp.jobs.alert_rules import SHADOW_JOB, shadow_failure
 from qp.jobs.reviews import REVIEW_JOB
-from qp.models.market import HealthResult, QlibStatus, TradingDay
+from qp.market.trading_calendar import day_status as trading_calendar_day_status
+from qp.market.trading_calendar import list_open_days as trading_calendar_open_days
+from qp.models.market import HealthResult, QlibStatus
 from qp.models.notify import Outbox
 from qp.models.ops import Alert, JobRun
 from qp.models.reports import Report
@@ -58,17 +60,16 @@ def _now() -> dt.datetime:
 
 def _open_days(session: Session, end: dt.date, limit: int = 10) -> list[dt.date]:
     return list(
-        session.scalars(
-            select(TradingDay.date)
-            .where(
-                TradingDay.origin == "qp",
-                TradingDay.is_open.is_(True),
-                TradingDay.date <= end,
+        reversed(
+            trading_calendar_open_days(
+                session,
+                origin="qp",
+                end=end,
+                limit=limit,
+                descending=True,
             )
-            .order_by(TradingDay.date.desc())
-            .limit(limit)
         )
-    )[::-1]
+    )
 
 
 def _business_context(session: Session, now: dt.datetime) -> tuple[dt.date, str, str]:
@@ -80,12 +81,12 @@ def _business_context(session: Session, now: dt.datetime) -> tuple[dt.date, str,
     non-trading day.
     """
     today = now.date()
-    calendar_row = session.scalar(select(TradingDay).where(TradingDay.origin == "qp", TradingDay.date == today))
+    status = trading_calendar_day_status(session, today, origin="qp")
     days = _open_days(session, today, limit=1)
-    business_date = today if calendar_row is not None and calendar_row.is_open else (days[-1] if days else today)
-    if calendar_row is None:
+    business_date = today if status.state == "open" else (days[-1] if days else today)
+    if status.state == "unknown":
         session_name = "calendar_unknown"
-    elif not calendar_row.is_open:
+    elif status.state == "closed":
         session_name = "non_trading"
     elif now.time() < dt.time(9, 30):
         session_name = "pre_open"

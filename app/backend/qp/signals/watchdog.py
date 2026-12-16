@@ -817,6 +817,17 @@ def run_watchdog(
 ) -> dict[str, Any]:
     local = _normalise_now(now)
     is_open, calendar_source = trading_day_status(session, local.date())
+    if is_open is None:
+        return {
+            "ok": False,
+            "reason": "calendar_unknown",
+            "deferred": False,
+            "message": "交易日历无法确认是否开市，未执行审计",
+            "calendar_source": calendar_source,
+            "notification_plan": "none",
+            "attempts": summarize_attempts([]),
+            "run": None,
+        }
     if not is_open:
         return {
             "ok": True,

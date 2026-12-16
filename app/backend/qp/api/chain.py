@@ -361,6 +361,7 @@ def chain_attribution(
     horizon: int = 20,
     start: dt.date | None = None,
     end: dt.date | None = None,
+    as_of: dt.date | None = None,
     group_by: str = "eligibility,sector,signal_type",
     p: Principal = Depends(require_auth),
     db: Session = Depends(get_db),
@@ -369,6 +370,6 @@ def chain_attribution(
     from qp.signals import attribution
 
     try:
-        return attribution.report(db, horizon=horizon, start=start, end=end, group_by=group_by)
+        return attribution.report(db, horizon=horizon, start=start, end=end, group_by=group_by, as_of=as_of)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

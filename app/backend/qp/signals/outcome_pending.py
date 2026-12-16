@@ -11,6 +11,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from qp.market.kline import DailyBar, KlineFetcher, KlineResult
+from qp.market.trading_calendar import calendar_bounds as trading_calendar_bounds
+from qp.market.trading_calendar import list_open_days as trading_calendar_open_days
+from qp.market.trading_calendar import weekday_gaps as trading_calendar_weekday_gaps
 from qp.models.market import TradingDay
 from qp.models.signals import DecisionOutcome, TargetDecision
 from qp.signals import chain
@@ -154,20 +157,14 @@ def load_trading_sessions(session: Session, *, decision_dates: Iterable[dt.date]
     # Return empty so evaluate_pending and reconcile_recorded skip instead of
     # falling back to benchmark dates. evaluate_decision shifts only when the
     # caller passes sessions=None.
-    first = session.scalar(select(func.min(TradingDay.date)).where(TradingDay.origin == "qp"))
+    first, _last = trading_calendar_bounds(session, origin="qp")
     if first is None or first > start:
         return []
-    return list(
-        session.scalars(
-            select(TradingDay.date)
-            .where(
-                TradingDay.origin == "qp",
-                TradingDay.is_open.is_(True),
-                TradingDay.date > start,
-                TradingDay.date <= as_of,
-            )
-            .order_by(TradingDay.date)
-        ).all()
+    return trading_calendar_open_days(
+        session,
+        origin="qp",
+        start=start + dt.timedelta(days=1),
+        end=as_of,
     )
 
 
@@ -179,22 +176,7 @@ def weekday_calendar_holes(session: Session, *, start: dt.date, as_of: dt.date) 
     without a row is not a hole: the Dolt calendar stores those as closed rows,
     and a missing weekend must not be required here.
     """
-    known = set(
-        session.scalars(
-            select(TradingDay.date).where(
-                TradingDay.origin == "qp",
-                TradingDay.date > start,
-                TradingDay.date <= as_of,
-            )
-        ).all()
-    )
-    holes: list[dt.date] = []
-    cursor = start + dt.timedelta(days=1)
-    while cursor <= as_of:
-        if cursor.weekday() < 5 and cursor not in known:
-            holes.append(cursor)
-        cursor += dt.timedelta(days=1)
-    return holes
+    return trading_calendar_weekday_gaps(session, start=start, as_of=as_of, origin="qp")
 
 
 def calendar_coverage(
@@ -212,23 +194,17 @@ def calendar_coverage(
     if not dates:
         return "ready", [], []
     start = min(dates)
-    first = session.scalar(select(func.min(TradingDay.date)).where(TradingDay.origin == "qp"))
+    first, _last = trading_calendar_bounds(session, origin="qp")
     if first is None or first > start:
         return "missing", [], []
     holes = weekday_calendar_holes(session, start=start, as_of=as_of)
     if holes:
         return "incomplete", [], holes
-    sessions = list(
-        session.scalars(
-            select(TradingDay.date)
-            .where(
-                TradingDay.origin == "qp",
-                TradingDay.is_open.is_(True),
-                TradingDay.date > start,
-                TradingDay.date <= as_of,
-            )
-            .order_by(TradingDay.date)
-        ).all()
+    sessions = trading_calendar_open_days(
+        session,
+        origin="qp",
+        start=start + dt.timedelta(days=1),
+        end=as_of,
     )
     if not sessions:
         return "not_mature", [], []

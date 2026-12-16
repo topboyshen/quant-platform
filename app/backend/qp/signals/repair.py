@@ -240,6 +240,8 @@ def run_repair(
     if decision_date != current.date():
         return _no_op("not_same_day", decision_date=decision_date, dry_run=dry_run)
     is_open, _ = trading_day_status(session, decision_date)
+    if is_open is None:
+        return _no_op("calendar_unknown", decision_date=decision_date, dry_run=dry_run)
     if not is_open:
         return _no_op("non_trading_day", decision_date=decision_date, dry_run=dry_run)
     if current.time() < EARLIEST_REPAIR:
@@ -262,6 +264,13 @@ def run_repair(
             "date_changed_after_fetch", decision_date=decision_date, dry_run=dry_run, observed_at=post_fetch.isoformat()
         )
     is_open, _ = trading_day_status(session, post_fetch.date())
+    if is_open is None:
+        return _error(
+            "calendar_unknown_after_fetch",
+            decision_date=decision_date,
+            dry_run=dry_run,
+            observed_at=post_fetch.isoformat(),
+        )
     if not is_open:
         return _error(
             "non_trading_day_after_fetch",

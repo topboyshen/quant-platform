@@ -10,12 +10,13 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from qp.market import sources as src
+from qp.market.trading_calendar import calendar_span as trading_calendar_span
+from qp.market.trading_calendar import day_status as trading_calendar_day_status
+from qp.market.trading_calendar import list_open_days as trading_calendar_open_days
 from qp.models.base import utcnow
-from qp.models.market import TradingDay
 
 __all__ = ["src", "utcnow"]
 
@@ -59,19 +60,11 @@ def now_cst() -> dt.datetime:
 
 
 def open_days(s: Session, origin: str = "qp") -> list[dt.date]:
-    return list(
-        s.execute(
-            select(TradingDay.date).where(TradingDay.origin == origin, TradingDay.is_open).order_by(TradingDay.date)
-        ).scalars()
-    )
+    return trading_calendar_open_days(s, origin=origin)
 
 
 def calendar_span(s: Session, origin: str) -> tuple[list[dt.date], dt.date | None]:
-    rows = s.execute(select(TradingDay.date, TradingDay.is_open).where(TradingDay.origin == origin)).all()
-    if not rows:
-        return [], None
-    opens = sorted(d for d, o in rows if o)
-    return opens, max(d for d, _ in rows)
+    return trading_calendar_span(s, origin=origin)
 
 
 def _gap_only_weekends(max_date: dt.date, today: dt.date) -> bool:
@@ -105,11 +98,15 @@ def calendar_for_expectation(s: Session, today: dt.date | None = None) -> tuple[
     meta: dict[str, Any] = {"today": today.isoformat()}
     for origin in ("qp", "legacy"):
         days, max_date = calendar_span(s, origin)
-        usable = calendar_covers(days, max_date, today)
+        status = trading_calendar_day_status(s, today, origin=origin)
+        usable = bool(days) and status.is_known
         meta[origin] = {
             "open_days": len(days),
             "max_date": max_date.isoformat() if max_date else None,
             "covers_today": usable,
+            "today_state": status.state,
+            "today_source": status.source,
+            "today_reason": status.reason,
         }
         if usable:
             meta["origin"] = origin
