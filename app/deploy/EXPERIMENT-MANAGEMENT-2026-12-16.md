@@ -199,7 +199,7 @@ CLI 与 API 均支持 `--dataset`（同一冻结数据集的另一路径）与
   严格 JSON 有限数值往返（以结构化 `parse_constant` 验证，不依赖文本子串）、
   标识符拒绝路径/控制字符；8 个不同 Hypothesis seed 均通过。
 - 既有 `test_research_freeze.py`/`test_research_freeze_review.py` 全部保留
-  并通过；上述定向测试 **44 passed**；`ruff check app/backend` 与
+  并通过；上述定向测试 **49 passed**；`ruff check app/backend` 与
   `ruff format --check app/backend` 通过。
 - 独立对抗审查（首轮）在提交
   `0a467360f113dfffd8bc12bb13994705e30352dd` 上确认并复现了输出目录符号
@@ -216,49 +216,59 @@ CLI 与 API 均支持 `--dataset`（同一冻结数据集的另一路径）与
   解码并全量类型检查（拒绝非法 UTF-8、不可哈希 kind/status 等）；`load_plan`
   校验完整计划登记事件（结构、元数据、时间戳）后 `run_plan` 才允许执行；
   拒绝硬链接输出（`st_nlink != 1`）、父目录符号链接、缺失/隐藏孤立目录；
-  registry 追加前预检目标并在失败时不留下未登记快照；计划/账本/审计时间戳
-  必须是带时区的 ISO-8601；拒绝 `DEL` 控制字符。
+  registry 追加前预检目标并在符号链接/类型错误时不留下未登记快照；计划/账本/
+  审计时间戳必须是带时区的 ISO-8601；拒绝 `DEL` 控制字符。
+- 第三轮增量复验（提交
+  `617496f8e5d52e1e2c57da40bcac4bc5a789134e`）结论 **ACCEPT**：确认第二轮
+  三项确认缺陷全部关闭且未发现新的重要回归；49 项定向测试及边界探针通过。
+  保留的非阻塞说明：若命令在运行中把 registry.jsonl 改为只读，追加失败仍会
+  留下可由 `verify_inventory()` 发现的未登记快照；只读验证入口对经符号链接
+  父目录访问的既有 root 不拒绝（写入/执行入口已拒绝）；`DEL` 在最终计划
+  校验阶段以 `ExperimentPlanError` 拒绝。
 - 全量 WSL 后端/资产回归入口在首轮实现提交
   `0a467360f113dfffd8bc12bb13994705e30352dd` 上为 **1454 passed, 7 warnings**；
   在首轮修复提交 `0971beb80eb9c6a58460224545dda715b027a4c9` 上为
-  **1464 passed, 7 warnings**；第二轮修复后最终提交结果见交付回执。
-- 首轮修复提交真实 WSL 研究环境验证（提交
-  `0971beb80eb9c6a58460224545dda715b027a4c9`，
-  目录 `/home/quant/quant-runs/experiment-management-20261216-v2`，不写回
+  **1464 passed, 7 warnings**；在第二轮修复提交
+  `617496f8e5d52e1e2c57da40bcac4bc5a789134e` 上为 **1467 passed, 7 warnings**，
+  退出码 0。
+- 最终真实 WSL 研究环境验证（提交
+  `617496f8e5d52e1e2c57da40bcac4bc5a789134e`，
+  目录 `/home/quant/quant-runs/experiment-management-20261216-v3`，不写回
   仓库/冻结数据）：
   - 计划 `plan-real-stats-v2-repro-20261216`（`plan_sha256`
-    `45da3d5b700d78f61f0653be6b5ae858e3d565a64282fc9273ea522a69969d77`）运行
+    `798cede2ca1da2a446951d3a7b4367d38be9bda87162e8a2287cd794a6ade4b2`）运行
     `exp-real-stats-v2-run-20261216` 成功，输出 `stats-report-repro.json`
     SHA-256 `24f94a04c75623fe741b1f4b621bd9022995d485c861c1bae5629bb1423f475a`
     （93,934 字节），与既有已验证 `stats-report-v2.json` 逐字节一致；记录摘要
-    `e055375b8eafede5640c44e00ca57efd94c191f44841c7199e781bbe95cd3c13`。
+    `fa809d16d71e0176c1ba5e1bda7e41c401ea434e9c5ca404cdc322de8978d4f2`。
   - 复现 `exp-real-stats-v2-repro-20261216`：`matched=true`、
     `code_version_match=true`、输出哈希同为
     `24f94a04c75623fe741b1f4b621bd9022995d485c861c1bae5629bb1423f475a`，
-    记录摘要 `4379520ad6577070b29a7952551a101cc10a64ab632621b660d458797229968c`；
+    记录摘要 `96ca84a490cb3cd66c9a1165caefabd6a0fa4973f8db369ca41c2151e57559ac`；
     `reproduction.json` 回执 SHA-256
-    `5adf6ef2a476b2daec2f6819e0f8cbe805c9fbe909ee187ea0f1f14463505ba8`。
+    `14179265dd9886833c3285b7d35070f3b6002216fdd6480448934a4ff1c01755`。
   - 真实失败归档 `exp-real-failure-archive-20261216`：命令退出码 3，保留部分输出
     `partial.txt`（SHA-256
     `f6e4db2ea4a5020deccc453336546349aa58a7f9e13f2f90d46a992a57a95dc3`）、
     stdout/stderr 日志与 `failure.json`（SHA-256
-    `fbb4fe6935f9a32768538496272880ead942cd3c33652fff583e6f8329cc08ef`，
+    `f450bc33ceae38a1abf4659fcb9ab9751adee98e0e6e688de0c5d5e483878f98`，
     `failure_stage=command_failed`、`exit_code=3`、
     `missing_outputs=["missing.txt"]`）。
   - 三个快照 `code_version` 均为
-    `{"vcs":"git","revision":"0971beb80eb9c6a58460224545dda715b027a4c9","dirty":false}`；
+    `{"vcs":"git","revision":"617496f8e5d52e1e2c57da40bcac4bc5a789134e","dirty":false}`；
     `verify_inventory()` 返回 `ok=true`（2 个不可变计划、3 个快照，其中 1 个失败）；
     `plan-real-failure-archive-20261216` 计划 SHA-256
-    `736b4cf5ffd448a65de84c791038feb86c2c2b8ef844b313ec31a17828e7c7c6`，
+    `1fad1b80124672635e9d275d1463c76210f82463e0b43337299b240a58503eb4`，
     `registry.jsonl` 文件 SHA-256
-    `e8cae8d5a5eb9cde65b9985b793f1fd0fc3045258fff0cc8d87faf27e39b3aa1`。
+    `3eafb545d2f1ef57fee0688eac00fa8fae8be4321514ad646b3c2757797c409c`。
 - 旧式研究快照兼容性复验：以加固后的统一校验器只读检查 WSL 中既有
   `research-validation-20261215/experiments`（7 个快照、2 个失败）、
   `research-recompute-20261216/experiments`（3 个快照）、
-  `research-statistics-20261216/experiments`（2 个快照）以及首轮真实管理目录
-  `experiment-management-20261216`（2 计划、3 快照），`verify_inventory()` 均返回
-  `ok=true`、无错误。
-- CI 结果与最终增量复验结果见交付回执。
+  `research-statistics-20261216/experiments`（2 个快照）以及两轮真实管理目录
+  `experiment-management-20261216`、`experiment-management-20261216-v2`、
+  `experiment-management-20261216-v3`（各 2 计划、3 快照），
+  `verify_inventory()` 均返回 `ok=true`、无错误。
+- CI 结果与最终审查复验结果见交付回执。
 
 ## 4. 边界与说明
 
