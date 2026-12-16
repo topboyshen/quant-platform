@@ -74,7 +74,7 @@ def evaluate_window(
         )
     inferred_start = False
     if start_day is None:
-        candidates = sorted(natural_records)
+        candidates = sorted(set(natural_records) | set(claims))
         if not candidates:
             status = "failed" if errors else "pending"
             return _result(status, errors=errors, window_start=None, as_of=as_of_day)
@@ -204,6 +204,28 @@ def evaluate_window(
             continue
         if start_day <= day <= horizon_end:
             manual_in_window += 1
+            if not record["verification"]["ok"]:
+                errors.append(
+                    _error(
+                        "invalid_observation",
+                        f"manual observation failed verification: {record['record_id']}",
+                        date=day.isoformat(),
+                        experiment_id=record["record_id"],
+                    )
+                )
+
+    # Claims without any terminal record anywhere inside the evaluated range fail
+    # closed, including claims on closed days or before the inferred window start.
+    record_days = set(natural_records)
+    for day in sorted(claims):
+        if start_day <= day <= horizon_end and day not in record_days:
+            errors.append(
+                _error(
+                    "natural_claim_without_record",
+                    f"natural claim has no recorded observation: {day.isoformat()}",
+                    date=day.isoformat(),
+                )
+            )
 
     # Natural records recorded on non-open dates inside the evaluated range.
     open_set = set(open_days)

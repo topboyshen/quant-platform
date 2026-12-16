@@ -25,6 +25,7 @@ from .common import (
     is_digest,
     parse_aware_timestamp,
     parse_date_text,
+    report_summary_problems,
     sha256_bytes,
     sha256_file,
     strict_json_dumps,
@@ -138,9 +139,15 @@ class ObservationStore:
                 errors.append(_error("natural_claim_invalid", f"unexpected natural claim entry: {path.name}"))
                 continue
             try:
-                day = dt.date.fromisoformat(path.stem)
-            except ValueError:
+                day = parse_date_text(path.stem, field="claim date")
+            except DualEngineInputError:
                 errors.append(_error("natural_claim_invalid", f"invalid natural claim file name: {path.name}"))
+                continue
+            if path.name != f"{day.isoformat()}.json":
+                errors.append(_error("natural_claim_invalid", f"non-canonical natural claim file name: {path.name}"))
+                continue
+            if day in claims:
+                errors.append(_error("natural_claim_duplicate", f"duplicate natural claim for {day.isoformat()}"))
                 continue
             try:
                 payload = strict_json_loads(path.read_bytes())
@@ -353,23 +360,22 @@ class ObservationStore:
             if not isinstance(summary, Mapping):
                 errors.append(_error("report_invalid", f"{key} report summary missing"))
                 continue
-            if any(field not in summary for field in REPORT_SUMMARY_FIELDS):
-                errors.append(_error("report_invalid", f"{key} report summary lacks required fields"))
+            summary_problems = report_summary_problems(summary)
+            for problem in summary_problems:
+                errors.append(_error("report_invalid", f"{key} {problem}"))
+            if summary_problems:
                 continue
-            if not isinstance(summary.get("accepted"), bool):
-                errors.append(_error("report_invalid", f"{key} report summary.accepted must be boolean"))
-            if not _is_int(summary.get("n_unexplained")) or summary["n_unexplained"] < 0:
-                errors.append(_error("report_invalid", f"{key} report n_unexplained must be a non-negative int"))
-            if not isinstance(summary.get("integrity_errors"), list):
-                errors.append(_error("report_invalid", f"{key} report integrity_errors must be a list"))
             if not isinstance(report.get("differences"), list):
                 errors.append(_error("report_invalid", f"{key} report differences must be a list"))
-            if summary.get("accepted") is True and (
-                summary.get("n_unexplained") != 0 or summary.get("integrity_errors") != []
-            ):
-                errors.append(_error("report_invalid", f"{key} accepted report contains unexplained/integrity errors"))
             expected_summary = {field: summary[field] for field in REPORT_SUMMARY_FIELDS}
-            if summary_meta != expected_summary:
+            metadata_problems = report_summary_problems(summary_meta)
+            for problem in metadata_problems:
+                errors.append(_error("report_invalid", f"{key} metadata {problem}"))
+            try:
+                same_summary = canonical_json_bytes(summary_meta) == canonical_json_bytes(expected_summary)
+            except Exception:
+                same_summary = False
+            if not same_summary:
                 errors.append(_error("report_invalid", f"{key} report summary metadata does not match report file"))
             if info.get("accepted") != summary.get("accepted"):
                 errors.append(_error("report_invalid", f"{key} report accepted metadata mismatch"))
@@ -402,6 +408,10 @@ class ObservationStore:
         records: list[dict[str, Any]] = []
         if self.root.is_symlink():
             return [], [_error("root_symlink", f"observation root must not be a symlink: {self.root}")]
+        if not self.root.exists():
+            return [], [_error("observation_root_missing", f"observation root does not exist: {self.root}")]
+        if not self.root.is_dir():
+            return [], [_error("observation_root_invalid", f"observation root is not a directory: {self.root}")]
         try:
             audit_entries = self.store._audit_entries()
         except Exception as exc:
@@ -438,7 +448,7 @@ class ObservationStore:
             )
         if self.root.is_dir():
             for path in sorted(self.root.iterdir()):
-                if path.name in {"experiments", "audit.jsonl", "natural_claims"} or path.name.startswith("."):
+                if path.name in {"experiments", "audit.jsonl", "natural_claims"}:
                     continue
                 load_errors.append(
                     _error("observation_root_unexpected", f"unexpected entry in observation root: {path.name}")
@@ -448,6 +458,9 @@ class ObservationStore:
         elif self.store.experiments_dir.is_dir():
             for path in sorted(self.store.experiments_dir.iterdir()):
                 if path.name.startswith("."):
+                    load_errors.append(
+                        _error("observation_orphan", f"hidden entry in experiments directory: {path.name}")
+                    )
                     continue
                 if path.name not in audit_ids:
                     load_errors.append(

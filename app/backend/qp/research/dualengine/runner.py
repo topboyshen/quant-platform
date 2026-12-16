@@ -25,6 +25,7 @@ from .common import (
     engine_fingerprint,
     now_cst,
     parse_date_text,
+    report_summary_problems,
     require_aware_datetime,
     sha256_bytes,
     strict_json_dumps,
@@ -78,7 +79,10 @@ def run_observation(
     except (FreezeError, OSError, ValueError, TypeError) as exc:
         raise DualEngineInputError(f"invalid frozen dataset: {exc}") from exc
     manifest = handle.manifest
-    window = manifest.get("parameters", {}).get("research_window")
+    manifest_parameters = manifest.get("parameters")
+    if not isinstance(manifest_parameters, Mapping):
+        raise DualEngineInputError("frozen dataset lacks parameters mapping")
+    window = manifest_parameters.get("research_window")
     if not isinstance(window, Mapping):
         raise DualEngineInputError("frozen dataset lacks parameters.research_window")
     try:
@@ -139,8 +143,11 @@ def run_observation(
                 summary = report.get("summary")
                 if not isinstance(summary, Mapping):
                     raise ValueError("reconciliation report lacks summary")
-                if any(field not in summary for field in REPORT_SUMMARY_FIELDS):
-                    raise ValueError("reconciliation report summary is incomplete")
+                summary_problems = report_summary_problems(summary)
+                if summary_problems:
+                    raise ValueError("; ".join(summary_problems))
+                if not isinstance(report.get("differences"), list):
+                    raise ValueError("reconciliation report differences must be a list")
                 if not _report_matches_dataset(report, dataset_info):
                     raise ValueError("reconciliation report dataset does not match frozen input")
                 filename = f"{key}_report.json"

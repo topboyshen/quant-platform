@@ -154,19 +154,59 @@ python -m qp.research.dualengine verify --root <observation-root>
 
 ## 6. 测试与验证
 
-- 新增 `tests/test_dual_engine_observation.py`（8 项）：真实合成 C3+C13 两引擎自然
+- 新增 `tests/test_dual_engine_observation.py`（14 项）：真实合成 C3+C13 两引擎自然
   通过路径与不可变报告权限；收盘前/跨日/未知日历/错误观察日/非法 trigger/重复 natural；
   真实引擎异常失败归档；报告篡改检测；10 个自然日完整窗口与 3 日 pending；缺失/manual
   替代/失败日；重复 natural/引擎漂移/数据集窗口漂移/收盘前时间戳/日历空洞；claim
-  无记录及结构校验。
-- 新增 `tests/test_dual_engine_job.py`（4 项）：数据库日历自然任务记录与窗口进度；
+  无记录、缺失 natural claim、畸形/不可哈希字段与非法 UTF-8 审计等结构校验；独立
+  审查反例——推断起点前孤立 claim 不能伪报 complete、manual 快照篡改使窗口失败、
+  报告 accepted 标志与 n_unexplained/integrity_errors 矛盾或 summary 类型错误时 runner
+  拒绝 accepted、regular-file root 与未规范化日期/claim 文件名被拒绝。
+- 新增 `tests/test_dual_engine_job.py`（5 项）：数据库日历自然任务记录与窗口进度；
   休市跳过/未知失败/未配置失败关闭；manual 不计入 + CLI reconcile/verify/window/
-  natural 历史日期拒绝；timer 模板、任务注册与 env 示例。
+  natural 历史日期拒绝；窗口失败时 job `ok=false`；timer 模板、任务注册与 env 示例。
 - 新增 `tests/test_dual_engine_properties.py`（2 项 Hypothesis）：任意 10 日
   natural/manual/missing 组合下 complete 当且仅当全部 natural 且 observed/missing/
   manual 计数精确；ExplicitCalendar 三态契约属性。
-- 既有验证引擎/冻结/统计/实验测试保持通过；最终定向/全量 WSL/CI 与真实 WSL 手动
-  运行证据见交付回执与下方补充。
+- 上述新增测试 **21 passed**；`ruff check app/backend` 与
+  `ruff format --check app/backend` 通过。
+- 独立审查（提交 `00e7ccb`）判 REJECT 后修复并复验的确认问题：
+  1. 推断窗口起点只看 natural 记录而不含孤立 claim，可在丢失自然的 claim 前 10 日
+     之后伪报 complete；现在起点取 `natural_records ∪ claims`，窗口范围内的孤立/
+     非开市日 claim 一律使窗口失败。
+  2. runner 仅信任报告 `summary.accepted`；现在强制完整 summary 字段存在且类型正确、
+     `n_unexplained==0`、`integrity_errors==[]`、differences 为列表后才可 accepted。
+  3. 窗口忽略 manual 快照篡改；现在范围内任何 manual 记录校验失败都会使窗口失败。
+  4. job 即使窗口 `failed` 仍返回成功；现在 `ok = observation_accepted and
+     window.status != "failed"`，且所有触发都要求 `observed_on=today`。
+  5. `verify_observations` 对普通文件 root 返回干净；现在要求 root 为真实存在目录，
+     缺失/非目录/符号链接均结构化失败。
+  6. 非规范日期（如 `20200316`）、非规范/重复 claim 文件名被接受；现在 `parse_date_text`
+     强制 canonical `YYYY-MM-DD`，claim 文件名必须与日期规范一致并拒绝重复。
+  7. summary 其他整数字段/计数字典类型与 `False == 0` 比较漏洞；现在完整类型校验并用
+     规范 JSON 字节比较快照 summary 与报告文件 summary。
+  另修复审查指出的 non-blocking 项：`experiments/` 与 root 隐藏条目不再静默忽略，
+  manifest.parameters 非映射转结构化输入错误，job 对历史数据集 manual 也要求当日绑定。
+- 全量 WSL 后端/资产回归入口在提交
+  `00e7ccbc065bd86c271a59b7d0c7cdf8fbe77432` 上：**1483 passed, 7 warnings**，
+  退出码 0。
+- 真实 WSL 研究环境手动复核（同一已验证冻结包
+  `research-freeze-20261215/wsl-phase2-5-20261215`，提交 `00e7ccb`，输出目录
+  `/home/quant/quant-runs/dual-engine-natural-20261216`，未写回冻结数据或仓库）：
+  - 归档 `dual-20261113-manual-ce04d742`，`status=accepted`，`trigger=manual`，
+    `record_sha256=4cf0153de808efd7a6266f730d4a4cd64ce7319ddabbd6d5249831c9584d47af`；
+    `verify_observations(root)` 返回 `ok=true,count=1`。
+  - 真实 C3 报告（`c3_report.json`）SHA-256
+    `4a6538b0c7ea2dad3438d723441c7b6914cf48f82b722cd417d6a2ab2b638fbe`，2,265,229 B，
+    1,082 keys、0 未解释差异；真实 C13 报告（`c13_report.json`）SHA-256
+    `e1f58169a9981c73e0441913a00539d633b20bc50d28dd08f012da9114bb3e0e`，5,006,116 B，
+    257 keys、476 项已登记精度差异、0 未解释差异；与既有已验证 double-engine 报告哈希一致。
+  - 引擎指纹 `be900b2537eb10abd85fb4d744794480856f57d02a85376610208974c4e9a910`
+    （含 validation 模块、return_convention 与旧研究引擎脚本哈希）。
+  - 该 root 仅人工记录，`evaluate_window` 诚实返回 `status=failed,complete=false,
+    observed_days=0,required_days=10,manual_records_ignored=1,missing_days=["2026-11-13"]`；
+    未据此宣称任何自然完成日。
+- 独立审查与 GitHub Actions CI 结果见交付回执与 PR #203 检查。
 
 ## 7. 未完成项与真实证据诚实声明
 

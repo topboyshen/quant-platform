@@ -34,6 +34,43 @@ REPORT_SUMMARY_FIELDS = (
     "integrity_errors",
     "accepted",
 )
+SUMMARY_INT_FIELDS = ("n_keys", "n_matched_keys", "n_diff_keys", "difference_count", "n_explained", "n_unexplained")
+
+
+def _is_non_negative_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def report_summary_problems(summary: Any) -> list[str]:
+    if not isinstance(summary, Mapping):
+        return ["report summary must be an object"]
+    problems: list[str] = []
+    for field in REPORT_SUMMARY_FIELDS:
+        if field not in summary:
+            problems.append(f"report summary lacks {field}")
+    if problems:
+        return problems
+    for field in SUMMARY_INT_FIELDS:
+        if not _is_non_negative_int(summary.get(field)):
+            problems.append(f"report summary.{field} must be a non-negative int")
+    for field in ("field_diff_counts", "diff_type_counts"):
+        counts = summary.get(field)
+        if not isinstance(counts, Mapping) or any(
+            not isinstance(key, str) or not _is_non_negative_int(value) for key, value in counts.items()
+        ):
+            problems.append(f"report summary.{field} must map strings to non-negative ints")
+    integrity = summary.get("integrity_errors")
+    if not isinstance(integrity, list):
+        problems.append("report summary.integrity_errors must be a list")
+    accepted = summary.get("accepted")
+    if not isinstance(accepted, bool):
+        problems.append("report summary.accepted must be boolean")
+    if accepted is True:
+        if summary.get("n_unexplained") != 0:
+            problems.append("accepted report summary must have n_unexplained == 0")
+        if not isinstance(integrity, list) or integrity:
+            problems.append("accepted report summary must have empty integrity_errors")
+    return problems
 
 
 def _reject_constant(token: str) -> Any:
@@ -124,9 +161,12 @@ def parse_date_text(value: Any, *, field: str = "date") -> dt.date:
     if not isinstance(value, str) or not value:
         raise DualEngineInputError(f"{field} must be a YYYY-MM-DD date string")
     try:
-        return dt.date.fromisoformat(value)
+        parsed = dt.date.fromisoformat(value)
     except ValueError as exc:
         raise DualEngineInputError(f"invalid {field}: {value!r}") from exc
+    if parsed.isoformat() != value:
+        raise DualEngineInputError(f"{field} must use canonical YYYY-MM-DD format: {value!r}")
+    return parsed
 
 
 def now_cst() -> dt.datetime:

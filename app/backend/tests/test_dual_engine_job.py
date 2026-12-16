@@ -199,3 +199,29 @@ def test_dual_engine_timer_job_registration_and_env_example():
     env = (deploy / "qp.env.example").read_text(encoding="utf-8")
     for key in ("QP_DUAL_ENGINE_ROOT", "QP_DUAL_ENGINE_DATASET", "QP_DUAL_ENGINE_WINDOW_START"):
         assert f"{key}=" in env
+
+
+def test_dual_engine_job_fails_when_window_failed(tmp_path, engine, monkeypatch):
+    from qp.jobs.research import dual_engine_job
+
+    fixture = build_c13_dataset(tmp_path, subdir="job-window-fail")
+    root = tmp_path / "dual-engine"
+    previous = dt.date(2020, 3, 30)
+    monkeypatch.setenv("QP_DUAL_ENGINE_DATASET", str(fixture["out_dir"]))
+    monkeypatch.setenv("QP_DUAL_ENGINE_ROOT", str(root))
+    monkeypatch.setenv("QP_DUAL_ENGINE_WINDOW_START", previous.isoformat())
+    monkeypatch.setattr(
+        "qp.jobs.research.now_cst",
+        lambda: dt.datetime.combine(DAY, dt.time(18, 30), tzinfo=CST),
+    )
+    _seed(engine, previous, True)
+    _seed(engine, DAY, True)
+    try:
+        result = dual_engine_job(JobContext(engine, 1, "research.dual_engine", trigger="timer"))
+        assert result["ok"] is False
+        assert result["observation"]["status"] == "accepted"
+        assert result["window"]["status"] == "failed"
+        assert previous.isoformat() in result["window"]["missing_days"]
+        assert "window failed" in result["error"]
+    finally:
+        _cleanup(engine)

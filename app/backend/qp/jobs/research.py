@@ -417,6 +417,7 @@ def dual_engine_job(ctx: JobContext) -> dict:
                 Path(dataset_path),
                 root=root,
                 trigger=trigger,
+                observed_on=today,
                 calendar=SessionCalendar(session, origin="qp"),
                 now=now,
             )
@@ -452,8 +453,9 @@ def dual_engine_job(ctx: JobContext) -> dict:
             for key, info in (params.get("reports") or {}).items()
         },
     }
+    window_ok = window.get("status") != "failed"
     result = {
-        "ok": accepted,
+        "ok": accepted and window_ok,
         "date": today.isoformat(),
         "observed_on": params.get("observed_on"),
         "trigger": trigger,
@@ -473,4 +475,6 @@ def dual_engine_job(ctx: JobContext) -> dict:
     }
     if not accepted:
         result["error"] = recorded.get("error") or "dual-engine reconciliation rejected"
+    elif not window_ok:
+        result["error"] = "continuous observation window failed"
     return result

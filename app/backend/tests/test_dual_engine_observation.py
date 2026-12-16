@@ -519,3 +519,107 @@ def test_malformed_or_unhashable_observation_fields_fail_closed_without_crashing
     failed = evaluate_window(bad_audit_root, calendar=_calendar([day]), start=day, as_of=day)
     assert failed["status"] == "failed"
     assert any(item["code"] == "audit_invalid" for item in failed["errors"])
+
+
+def test_orphan_claim_before_inferred_start_prevents_false_complete(tmp_path):
+    days = _ten_days()
+    root = tmp_path / "orphan-start"
+    for day in days:
+        write_observation(root, day)
+    orphan = dt.date(2020, 3, 13)
+    ObservationStore(root).claim_natural_day(
+        orphan,
+        claimed_at=dt.datetime.combine(orphan, dt.time(16, 0), tzinfo=CST),
+    )
+    rows = {orphan: True, **{day: True for day in days}}
+    window = evaluate_window(root, calendar=ExplicitCalendar(rows, origin="test"), as_of=days[-1])
+    assert window["status"] == "failed"
+    assert window["complete"] is False
+    assert window["window_start"] == orphan.isoformat()
+    assert window["inferred_start"] is True
+    assert any(item["code"] == "natural_claim_without_record" for item in window["errors"])
+    failed = next(row for row in window["failed_days"] if row["date"] == orphan.isoformat())
+    assert "natural_claim_without_record" in failed["errors"]
+
+
+def test_tampered_manual_record_inside_window_fails_evaluation(tmp_path):
+    days = _ten_days()
+    root = tmp_path / "tampered-manual"
+    for day in days:
+        write_observation(root, day)
+    manual = write_observation(root, days[4], trigger="manual")
+    report_path = Path(manual["path"]) / "artifacts" / "c13_report.json"
+    os.chmod(report_path.parent, 0o755)
+    os.chmod(report_path, 0o644)
+    report_path.write_text(report_path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    assert verify_observations(root)["ok"] is False
+    window = evaluate_window(root, calendar=_calendar(days), start=days[0], as_of=days[-1])
+    assert window["status"] == "failed"
+    assert window["complete"] is False
+    assert any(item["code"] == "invalid_observation" for item in window["errors"])
+    assert window["observed_days"] == 10
+
+
+def test_runner_rejects_report_with_accepted_flag_but_unexplained_or_bad_types(tmp_path, monkeypatch):
+    fixture = build_c13_dataset(tmp_path, subdir="bad-summary")
+    dataset = open_frozen_dataset(fixture["out_dir"])
+    observed_on = dt.date.fromisoformat(dataset.manifest["parameters"]["research_window"]["end"])
+    real_c3 = __import__("qp.research.dualengine.runner", fromlist=["run_c3_reconciliation"]).run_c3_reconciliation
+    base_report = real_c3(dataset)
+
+    def inconsistent(_dataset):
+        report = json.loads(json.dumps(base_report))
+        report["summary"]["accepted"] = True
+        report["summary"]["n_unexplained"] = 1
+        return report
+
+    monkeypatch.setattr("qp.research.dualengine.runner.run_c3_reconciliation", inconsistent)
+    root = tmp_path / "bad-summary-root"
+    recorded = run_observation(
+        dataset,
+        root=root,
+        trigger="manual",
+        calendar=calendar_from_dataset(dataset),
+        now=dt.datetime.combine(observed_on, dt.time(16, 0), tzinfo=CST),
+    )
+    assert recorded["status"] == "failed"
+    assert recorded["parameters"]["status"] == "failed"
+    assert recorded["parameters"]["reports"]["c3"] is None
+    assert any("n_unexplained" in item for item in recorded["parameters"]["errors"])
+    assert verify_observations(root)["ok"] is True
+
+
+def test_regular_file_root_and_noncanonical_dates_or_claim_names_fail(tmp_path):
+    root_file = tmp_path / "not-a-directory"
+    root_file.write_text("x", encoding="utf-8")
+    verified = verify_observations(root_file)
+    assert verified["ok"] is False
+    assert any(item["code"] == "observation_root_invalid" for item in verified["errors"])
+    day = dt.date(2020, 3, 16)
+    window = evaluate_window(root_file, calendar=_calendar([day]), start=day, as_of=day)
+    assert window["status"] == "failed"
+    assert any(item["code"] == "observation_root_invalid" for item in window["errors"])
+
+    root = tmp_path / "noncanonical"
+    root.mkdir()
+    noncanonical = root / "natural_claims"
+    noncanonical.mkdir()
+    (noncanonical / "20200316.json").write_text(
+        json.dumps(
+            {
+                "format": "qp-research-dual-engine-natural-claim",
+                "schema_version": "1.0",
+                "observed_on": "2020-03-16",
+                "claimed_at": "2020-03-16T16:00:00+08:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert verify_observations(root)["ok"] is False
+    claims, errors = ObservationStore(root).natural_claims()
+    assert claims == {}
+    assert any(item["code"] == "natural_claim_invalid" for item in errors)
+    from qp.research.dualengine.common import parse_date_text
+
+    with pytest.raises(DualEngineInputError):
+        parse_date_text("20200316")
