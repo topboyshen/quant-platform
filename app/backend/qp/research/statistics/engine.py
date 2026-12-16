@@ -38,9 +38,17 @@ from .common import (
 from .errors import StatisticsInputError, StatisticsVerificationError
 
 CANDIDATES = ("C1", "C2", "C3", "C4")
+CANDIDATE_MIN_CLUSTERS = {"C1": 30, "C2": MIN_SPLIT_CLUSTERS, "C3": MIN_SPLIT_CLUSTERS, "C4": MIN_SPLIT_CLUSTERS}
 PORTFOLIOS = ("c13", "ew_same_pool_20d", "ew_broad_20d", "benchmark_510300")
 CONSISTENCY_TOLERANCE = 1e-12
 TOTAL_RETURN_TOLERANCE = 1e-9
+
+
+def _finite_numbers(values: Sequence[float]) -> list[float]:
+    numbers = [float(value) for value in values]
+    if any(not math.isfinite(value) for value in numbers):
+        raise ValueError("non-finite numeric input is not allowed")
+    return numbers
 
 
 def _close(left: Any, right: Any, *, tolerance: float = CONSISTENCY_TOLERANCE) -> bool:
@@ -79,7 +87,7 @@ def bootstrap_stat(
     n: int = BOOTSTRAP_N,
     seed: int = BOOTSTRAP_SEED,
 ) -> dict[str, Any]:
-    numbers = [float(value) for value in values]
+    numbers = _finite_numbers(values)
     fn = _stat_fn(stat)
     if not numbers:
         return {"n": 0, "value": None, "ci_low": None, "ci_high": None, "p_two_sided": None}
@@ -114,7 +122,7 @@ def block_bootstrap_stat(
     n: int = BOOTSTRAP_N,
     seed: int = BOOTSTRAP_SEED,
 ) -> dict[str, Any]:
-    numbers = [float(value) for value in values]
+    numbers = _finite_numbers(values)
     fn = _stat_fn(stat)
     block_length = int(block_length)
     if block_length <= 0:
@@ -170,7 +178,7 @@ def permutation_test(
     n: int = PERMUTATION_N,
     seed: int = PERMUTATION_SEED,
 ) -> dict[str, Any]:
-    numbers = [float(value) for value in values]
+    numbers = _finite_numbers(values)
     if not numbers:
         return {
             "n": 0,
@@ -271,8 +279,10 @@ def build_event_clusters(
     for key in sorted(grouped):
         items = grouped[key]
         matured = [row for row, _day in items if row.get("status") == "matured" and row.get("net_return") is not None]
-        net_values = [float(row["net_return"]) for row in matured]
-        excess_values = [float(row["excess_return"]) for row in matured if row.get("excess_return") is not None]
+        net_values = _finite_numbers([row["net_return"] for row in matured])
+        excess_values = _finite_numbers(
+            [row["excess_return"] for row in matured if row.get("excess_return") is not None]
+        )
         clusters.append(
             {
                 "week": [int(key[0]), int(key[1])],
@@ -470,6 +480,9 @@ def _analyze_candidate(
     n_events = len(primary_rows)
     n_matured = sum(1 for row in primary_rows if row.get("status") == "matured")
     full_primary = {"n_events": n_events, "n_matured": n_matured, **primary}
+    full_primary["sample_ok"] = bool(
+        len(usable_primary) >= min_clusters and len({cluster["year"] for cluster in usable_primary}) >= 3
+    )
     full_double = {"n_clusters": len(usable_double), **double}
 
     published_primary = published.get("primary", {}) if isinstance(published, Mapping) else {}
@@ -516,7 +529,7 @@ def _analyze_candidate(
             years,
             nboot=nboot,
             nperm=nperm,
-            min_clusters=min_clusters,
+            min_clusters=MIN_SPLIT_CLUSTERS,
         )
         for name, years in SPLITS.items()
     }
@@ -558,8 +571,11 @@ def _phase3_cross_check(
     candidates_result: Mapping[str, Mapping[str, Any]],
     phase3: Mapping[str, Any],
 ) -> dict[str, Any]:
-    full_ref = phase3.get("full_sample", {}).get("h20")
-    critical_ref = phase3.get("timing_slices", {}).get("critical", {}).get("h20")
+    full_sample = phase3.get("full_sample")
+    timing_slices = phase3.get("timing_slices")
+    full_ref = full_sample.get("h20") if isinstance(full_sample, Mapping) else None
+    critical = timing_slices.get("critical") if isinstance(timing_slices, Mapping) else None
+    critical_ref = critical.get("h20") if isinstance(critical, Mapping) else None
     if not isinstance(full_ref, Mapping) or not isinstance(critical_ref, Mapping):
         raise StatisticsInputError("recomputation report lacks phase-3 T+20 reference metrics")
     checks = []
@@ -567,7 +583,6 @@ def _phase3_cross_check(
     for candidate, reference in (("C1", full_ref), ("C2", critical_ref)):
         primary = candidates_result[candidate]["full_sample"]["primary"]
         for field in (
-            "n_clusters",
             "n_matured",
             "mean_net",
             "median_net",
@@ -600,7 +615,10 @@ def _yearly_values(portfolio: Mapping[str, Any]) -> dict[str, float]:
     result: dict[str, float] = {}
     for year, value in yearly.items():
         if value is not None:
-            result[str(year)] = float(value)
+            numeric = float(value)
+            if not math.isfinite(numeric):
+                raise StatisticsInputError(f"non-finite yearly return for {year}: {value!r}")
+            result[str(year)] = numeric
     return dict(sorted(result.items()))
 
 
@@ -613,11 +631,21 @@ def _compounded(yearly_values: Mapping[str, float], years: Sequence[int]) -> flo
     return product - 1.0
 
 
+def _annualize(cumulative: float | None, year_count: int) -> float | None:
+    if cumulative is None or year_count <= 0:
+        return None
+    base = 1.0 + cumulative
+    if base <= 0:
+        return None
+    return base ** (1.0 / year_count) - 1.0
+
+
 def _portfolio_interval_returns(portfolio: Mapping[str, Any]) -> list[dict[str, Any]]:
     rebalances = portfolio.get("rebalances")
     if not isinstance(rebalances, list):
         return []
     points: list[tuple[str, float]] = []
+    seen_dates: set[str] = set()
     for row in rebalances:
         if not isinstance(row, Mapping):
             continue
@@ -625,14 +653,19 @@ def _portfolio_interval_returns(portfolio: Mapping[str, Any]) -> list[dict[str, 
         nav = row.get("nav_close")
         if execute is None or nav is None:
             continue
-        points.append((str(execute), float(nav)))
+        execute_text = str(execute)
+        if execute_text in seen_dates:
+            raise StatisticsVerificationError(f"duplicate rebalance execute_date: {execute_text}")
+        seen_dates.add(execute_text)
+        nav_value = float(nav)
+        if not math.isfinite(nav_value) or nav_value <= 0:
+            raise StatisticsVerificationError(f"non-positive or non-finite nav_close at {execute_text}: {nav!r}")
+        points.append((execute_text, nav_value))
     points.sort(key=lambda item: item[0])
     intervals = []
     for index in range(1, len(points)):
         previous_date, previous_nav = points[index - 1]
         current_date, current_nav = points[index]
-        if previous_nav <= 0:
-            continue
         intervals.append(
             {
                 "start_date": previous_date,
@@ -657,12 +690,16 @@ def _analyze_portfolio(
         if compounded_total is not None and published_total is not None
         else None
     )
-    if compounded_total is None and published_total is None:
-        yearly_ok = True
-    else:
+    return_status = portfolio.get("return_status")
+    if return_status == "available":
         yearly_ok = bool(
-            diff is not None and diff <= TOTAL_RETURN_TOLERANCE * max(1.0, abs(float(published_total or 0.0)))
+            compounded_total is not None
+            and published_total is not None
+            and diff is not None
+            and diff <= TOTAL_RETURN_TOLERANCE * max(1.0, abs(float(published_total)))
         )
+    else:
+        yearly_ok = bool(compounded_total is None and published_total is None)
     yearly_consistency = {
         "ok": yearly_ok,
         "published_total_return": published_total,
@@ -681,7 +718,7 @@ def _analyze_portfolio(
                 "end_year": end,
                 "available": cumulative is not None,
                 "cumulative_return": cumulative,
-                "annualized": (1.0 + cumulative) ** (1.0 / len(window_years)) - 1.0 if cumulative is not None else None,
+                "annualized": _annualize(cumulative, len(window_years)),
                 "includes_partial_2026": end >= PARTIAL_YEAR,
             }
         )
@@ -703,7 +740,7 @@ def _analyze_portfolio(
             "available": cumulative is not None,
             "missing_years": missing,
             "cumulative_return": cumulative,
-            "annualized": (1.0 + cumulative) ** (1.0 / len(split_years)) - 1.0 if cumulative is not None else None,
+            "annualized": _annualize(cumulative, len(split_years)),
         }
 
     intervals = _portfolio_interval_returns(portfolio)
@@ -827,11 +864,24 @@ def validate_recomputation_report(report: Mapping[str, Any]) -> None:
         entry = verification.get(case)
         if not isinstance(entry, Mapping) or entry.get("accepted") is not True:
             raise StatisticsInputError(f"recomputation report verification is not accepted for {case}")
-        if int(entry.get("n_unexplained", 1)) != 0:
-            raise StatisticsInputError(f"recomputation report has unexplained verification differences for {case}")
+        unexplained = entry.get("n_unexplained")
+        if isinstance(unexplained, bool) or not isinstance(unexplained, int) or unexplained != 0:
+            raise StatisticsInputError(
+                f"recomputation report has invalid unexplained verification count for {case}: {unexplained!r}"
+            )
         summary = entry.get("summary")
         if not isinstance(summary, Mapping) or summary.get("accepted") is not True:
             raise StatisticsInputError(f"recomputation report verification summary is not accepted for {case}")
+        summary_unexplained = summary.get("n_unexplained")
+        if (
+            isinstance(summary_unexplained, bool)
+            or not isinstance(summary_unexplained, int)
+            or summary_unexplained != 0
+        ):
+            raise StatisticsInputError(f"recomputation report summary unexplained count is invalid for {case}")
+        integrity_errors = summary.get("integrity_errors")
+        if not isinstance(integrity_errors, list) or integrity_errors:
+            raise StatisticsInputError(f"recomputation report verification has integrity errors for {case}")
     results = report.get("results")
     if not isinstance(results, Mapping):
         raise StatisticsInputError("recomputation report lacks results")
@@ -842,17 +892,47 @@ def validate_recomputation_report(report: Mapping[str, Any]) -> None:
     candidates = phase4.get("candidates")
     if not isinstance(candidates, Mapping) or not all(name in candidates for name in CANDIDATES):
         raise StatisticsInputError("phase4 candidates C1-C4 are required for statistical validation")
+    for name in CANDIDATES:
+        candidate_entry = candidates.get(name)
+        if not isinstance(candidate_entry, Mapping):
+            raise StatisticsInputError(f"phase4 candidate {name} must be a JSON object")
+        for section in ("primary", "auxiliary", "double_cost"):
+            if not isinstance(candidate_entry.get(section), Mapping):
+                raise StatisticsInputError(f"phase4 candidate {name}.{section} must be a JSON object")
     events = phase4.get("events")
-    if not isinstance(events, list) or not events:
-        raise StatisticsInputError("phase4 event rows are required for statistical validation")
+    if not isinstance(events, list) or not events or not all(isinstance(row, Mapping) for row in events):
+        raise StatisticsInputError("phase4 event rows must be a non-empty list of JSON objects")
+    meta = phase4.get("meta")
+    if meta is not None:
+        if not isinstance(meta, Mapping):
+            raise StatisticsInputError("phase4 meta must be a JSON object")
+        min_clusters = meta.get("min_clusters")
+        if min_clusters is not None:
+            if not isinstance(min_clusters, Mapping):
+                raise StatisticsInputError("phase4 meta.min_clusters must be a JSON object")
+            for name, expected in CANDIDATE_MIN_CLUSTERS.items():
+                if name in min_clusters:
+                    value = min_clusters[name]
+                    if isinstance(value, bool) or not isinstance(value, int) or value != expected:
+                        raise StatisticsInputError(
+                            f"phase4 meta.min_clusters for {name} differs from protocol: {value!r} != {expected}"
+                        )
     phase5 = results["phase5"]
     portfolios = phase5.get("portfolios")
     if not isinstance(portfolios, Mapping) or not all(name in portfolios for name in PORTFOLIOS):
         raise StatisticsInputError("phase5 portfolios are required for statistical validation")
+    for name in PORTFOLIOS:
+        if not isinstance(portfolios.get(name), Mapping):
+            raise StatisticsInputError(f"phase5 portfolio {name} must be a JSON object")
     phase3 = results["phase3"]
-    if not isinstance(phase3.get("full_sample", {}).get("h20"), Mapping):
+    full_sample = phase3.get("full_sample")
+    timing_slices = phase3.get("timing_slices")
+    full_h20 = full_sample.get("h20") if isinstance(full_sample, Mapping) else None
+    critical = timing_slices.get("critical") if isinstance(timing_slices, Mapping) else None
+    critical_h20 = critical.get("h20") if isinstance(critical, Mapping) else None
+    if not isinstance(full_h20, Mapping):
         raise StatisticsInputError("phase3 full_sample.h20 is required for T+20 cross-check")
-    if not isinstance(phase3.get("timing_slices", {}).get("critical", {}).get("h20"), Mapping):
+    if not isinstance(critical_h20, Mapping):
         raise StatisticsInputError("phase3 critical T+20 slice is required for cross-check")
 
 
@@ -867,13 +947,10 @@ def analyze_recomputation_report(
     validate_recomputation_report(report)
     results = report["results"]
     phase4 = results["phase4"]
-    meta = phase4.get("meta", {}) if isinstance(phase4.get("meta"), Mapping) else {}
-    min_clusters_map = meta.get("min_clusters") if isinstance(meta.get("min_clusters"), Mapping) else {}
     candidates_result: dict[str, Any] = {}
     consistency_errors: list[dict[str, Any]] = []
     for candidate in CANDIDATES:
-        default_min = 30 if candidate == "C1" else MIN_SPLIT_CLUSTERS
-        min_clusters = int(min_clusters_map.get(candidate, default_min))
+        min_clusters = CANDIDATE_MIN_CLUSTERS[candidate]
         entry, errors = _analyze_candidate(
             phase4["events"],
             candidate,

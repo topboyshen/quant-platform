@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -97,30 +99,61 @@ def main(argv: list[str] | None = None) -> int:
             raise FileExistsError(f"refusing to overwrite existing statistics report: {args.out}")
         if args.experiment_id is not None:
             experiment_id = str(args.experiment_id)
-            if not experiment_id or "/" in experiment_id or "\\" in experiment_id or experiment_id in {".", ".."}:
+            if (
+                not experiment_id
+                or "/" in experiment_id
+                or "\\" in experiment_id
+                or experiment_id in {".", ".."}
+                or any(ord(char) < 32 for char in experiment_id)
+            ):
                 raise ValueError(f"invalid experiment_id: {experiment_id!r}")
-        report_data = json.loads(args.recompute_report.read_text(encoding="utf-8"))
+            if store is not None and (store.experiments_dir / experiment_id).exists():
+                raise FileExistsError(f"refusing to overwrite existing experiment snapshot: {experiment_id}")
         handle = args.dataset
+        report_data = json.loads(args.recompute_report.read_text(encoding="utf-8"))
         report = run_statistical_validation(
             args.dataset,
             report_data,
             recompute_report_path=args.recompute_report,
         )
-        write_statistics_report(report, args.out)
-        if store is not None:
-            artifacts = {"statistics-report.json": args.out}
-            store.record(
-                experiment_id=args.experiment_id,
-                name="independent-statistical-validation",
-                dataset=args.dataset,
-                status="succeeded",
-                command=command,
-                parameters=report["parameters"],
-                code_version=report["code_version"],
-                results=_experiment_result_rows(report),
-                artifacts=artifacts,
-            )
-    except (StatisticsError, ValidationError, FreezeError, FileExistsError, OSError, ValueError, KeyError) as exc:
+        if store is None:
+            write_statistics_report(report, args.out)
+        else:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            temporary = args.out.parent / f".{args.out.name}.tmp-{uuid.uuid4().hex}"
+            try:
+                write_statistics_report(report, temporary)
+                store.record(
+                    experiment_id=args.experiment_id,
+                    name="independent-statistical-validation",
+                    dataset=args.dataset,
+                    status="succeeded",
+                    command=command,
+                    parameters=report["parameters"],
+                    code_version=report["code_version"],
+                    results=_experiment_result_rows(report),
+                    artifacts={"statistics-report.json": temporary},
+                )
+                if args.out.exists() or args.out.is_symlink():
+                    raise FileExistsError(f"refusing to overwrite existing statistics report: {args.out}")
+                os.replace(temporary, args.out)
+            except Exception:
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
+                raise
+    except (
+        StatisticsError,
+        ValidationError,
+        FreezeError,
+        FileExistsError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ) as exc:
         if store is not None and handle is not None and args.experiment_id:
             target = store.experiments_dir / args.experiment_id
             if not target.exists():

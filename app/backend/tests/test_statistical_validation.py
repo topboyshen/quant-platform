@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -32,6 +33,14 @@ from qp.research.statistics import (  # noqa: E402
     write_statistics_report,
 )
 from qp.research.statistics import cli as statistics_cli  # noqa: E402
+from qp.research.statistics.common import report_json_bytes  # noqa: E402
+from qp.research.statistics.engine import (  # noqa: E402
+    CANDIDATE_MIN_CLUSTERS,
+    _analyze_candidate,
+    _analyze_portfolio,
+    _portfolio_interval_returns,
+    _split_summary,
+)
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION  # noqa: E402
 
 
@@ -329,3 +338,205 @@ def test_portfolio_rolling_splits_and_paired_intervals_with_multi_year_data():
     assert comparison["start_date"] == "2020-01-02"
     assert comparison["end_date"] == "2022-01-04"
     assert comparison["mean_diff"] == pytest.approx(((0.1 - 0.05) + (-0.1 - (-1.0 / 105.0))) / 2)
+
+
+def test_verification_gates_reject_typed_counts_integrity_and_malformed_shapes(recompute_case):
+    fixture, recomputed, _ = recompute_case
+    bad_cases = []
+    for bad_value in (False, 0.9, "0", None):
+        bad = copy.deepcopy(recomputed)
+        bad["verification"]["c3"]["n_unexplained"] = bad_value
+        bad_cases.append(bad)
+    for bad_value in (False, "0", None):
+        bad = copy.deepcopy(recomputed)
+        bad["verification"]["c13"]["summary"]["n_unexplained"] = bad_value
+        bad_cases.append(bad)
+    bad = copy.deepcopy(recomputed)
+    bad["verification"]["c3"]["summary"]["integrity_errors"] = ["boom"]
+    bad_cases.append(bad)
+    bad = copy.deepcopy(recomputed)
+    bad["results"]["phase4"]["candidates"]["C1"] = None
+    bad_cases.append(bad)
+    bad = copy.deepcopy(recomputed)
+    bad["results"]["phase4"]["candidates"]["C1"]["primary"] = None
+    bad_cases.append(bad)
+    bad = copy.deepcopy(recomputed)
+    bad["results"]["phase3"]["full_sample"] = None
+    bad_cases.append(bad)
+    bad = copy.deepcopy(recomputed)
+    bad["results"]["phase4"]["meta"]["min_clusters"]["C1"] = 0
+    bad_cases.append(bad)
+    for bad in bad_cases:
+        with pytest.raises(StatisticsInputError):
+            run_statistical_validation(fixture["out_dir"], bad, bootstrap_n=20, permutation_n=20)
+    with pytest.raises(ValueError):
+        bootstrap_stat([0.1, float("nan")], "mean", n=10)
+    with pytest.raises(ValueError):
+        block_bootstrap_stat([float("inf")], "mean", n=10)
+    with pytest.raises(ValueError):
+        permutation_test([0.1, float("nan")], n=10)
+
+
+def test_split_threshold_is_fixed_12_and_full_sample_requires_three_years():
+    assert CANDIDATE_MIN_CLUSTERS == {"C1": 30, "C2": 12, "C3": 12, "C4": 12}
+    usable = []
+    for year in (2020, 2021, 2022):
+        for index in range(4):
+            usable.append({"year": year, "net": 0.01 + index * 0.001, "excess": 0.005, "n_events": 1, "n_matured": 1})
+    split = _split_summary(usable, [], (2020, 2021, 2022), nboot=20, nperm=20, min_clusters=12)
+    assert split["n_clusters"] == 12 and split["sample_ok"] is True
+
+    def events_for(years):
+        rows = []
+        for year in years:
+            for week in range(10):
+                day = dt.date(year, 1, 6) + dt.timedelta(weeks=week)
+                rows.append(
+                    {
+                        "candidate": "C1",
+                        "cost_model": "primary",
+                        "status": "matured",
+                        "decision_date": day.isoformat(),
+                        "net_return": 0.01,
+                        "excess_return": 0.005,
+                    }
+                )
+        return rows
+
+    published = {"primary": {}, "auxiliary": {}, "double_cost": {}}
+    one_year, _ = _analyze_candidate(events_for((2020,)), "C1", published, min_clusters=30, nboot=20, nperm=20)
+    assert one_year["full_sample"]["n_clusters"] == 10
+    assert one_year["full_sample"]["primary"]["sample_ok"] is False
+    three_years, _ = _analyze_candidate(
+        events_for((2020, 2021, 2022)), "C1", published, min_clusters=30, nboot=20, nperm=20
+    )
+    assert three_years["full_sample"]["n_clusters"] == 30
+    assert three_years["full_sample"]["primary"]["sample_ok"] is True
+    two_years, _ = _analyze_candidate(events_for((2020, 2021)), "C1", published, min_clusters=30, nboot=20, nperm=20)
+    assert two_years["full_sample"]["n_clusters"] == 20
+    assert two_years["full_sample"]["primary"]["sample_ok"] is False
+
+
+def test_strict_json_rejects_nonfinite_before_creating_file_and_edge_portfolios(tmp_path):
+    with pytest.raises(ValueError):
+        report_json_bytes({"x": float("nan")})
+    with pytest.raises(ValueError):
+        report_json_bytes({"x": [float("inf")]})
+    out = tmp_path / "nonfinite.json"
+    with pytest.raises(ValueError):
+        write_statistics_report({"x": float("nan")}, out)
+    assert not out.exists()
+
+    negative = {
+        "return_status": "available",
+        "metrics": {"total_return": -3.0},
+        "yearly": {"2020": -3.0, "2021": 0.0, "2022": 0.0},
+        "rebalances": [],
+    }
+    entry, errors = _analyze_portfolio("c13", negative, nboot=20, nperm=20)
+    assert errors == []
+    assert entry["rolling_3y_calendar"]["windows"][0]["available"] is True
+    assert entry["rolling_3y_calendar"]["windows"][0]["annualized"] is None
+    assert entry["splits"]["early_2020_2022"]["annualized"] is None
+    json.dumps(entry, allow_nan=False)
+
+    with pytest.raises(StatisticsVerificationError):
+        _portfolio_interval_returns(
+            {
+                "rebalances": [
+                    {"execute_date": "2020-01-02", "nav_close": 100.0},
+                    {"execute_date": "2020-01-02", "nav_close": 101.0},
+                ]
+            }
+        )
+    for bad_nav in (0.0, -1.0, float("nan")):
+        with pytest.raises(StatisticsVerificationError):
+            _portfolio_interval_returns({"rebalances": [{"execute_date": "2020-01-02", "nav_close": bad_nav}]})
+
+
+def test_statistics_cli_failure_paths_leave_no_output_and_audit_failures(recompute_case, tmp_path):
+    fixture, _, report_path = recompute_case
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_text("{not-json", encoding="utf-8")
+    malformed_out = tmp_path / "malformed-out.json"
+    malformed_experiments = tmp_path / "malformed-experiments"
+    code = statistics_cli.main(
+        [
+            "validate",
+            "--dataset",
+            str(fixture["out_dir"]),
+            "--recompute-report",
+            str(bad_json),
+            "--out",
+            str(malformed_out),
+            "--experiments-root",
+            str(malformed_experiments),
+            "--experiment-id",
+            "exp-malformed-json",
+        ]
+    )
+    assert code == 1
+    assert not malformed_out.exists()
+    malformed_store = ExperimentStore(malformed_experiments)
+    assert [item["experiment_id"] for item in malformed_store.list_failures()] == ["exp-malformed-json"]
+    assert malformed_store.verify_experiment("exp-malformed-json")["ok"] is True
+
+    first_out = tmp_path / "first.json"
+    experiments = tmp_path / "dup-experiments"
+    assert (
+        statistics_cli.main(
+            [
+                "validate",
+                "--dataset",
+                str(fixture["out_dir"]),
+                "--recompute-report",
+                str(report_path),
+                "--out",
+                str(first_out),
+                "--experiments-root",
+                str(experiments),
+                "--experiment-id",
+                "dup-exp",
+            ]
+        )
+        == 0
+    )
+    second_out = tmp_path / "second.json"
+    code = statistics_cli.main(
+        [
+            "validate",
+            "--dataset",
+            str(fixture["out_dir"]),
+            "--recompute-report",
+            str(report_path),
+            "--out",
+            str(second_out),
+            "--experiments-root",
+            str(experiments),
+            "--experiment-id",
+            "dup-exp",
+        ]
+    )
+    assert code == 1
+    assert not second_out.exists()
+    store = ExperimentStore(experiments)
+    assert [item["experiment_id"] for item in store.list_experiments()] == ["dup-exp"]
+
+    nul_out = tmp_path / "nul.json"
+    code = statistics_cli.main(
+        [
+            "validate",
+            "--dataset",
+            str(fixture["out_dir"]),
+            "--recompute-report",
+            str(report_path),
+            "--out",
+            str(nul_out),
+            "--experiments-root",
+            str(experiments),
+            "--experiment-id",
+            "bad\x00id",
+        ]
+    )
+    assert code == 1
+    assert not nul_out.exists()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -72,7 +73,22 @@ def statistics_parameters(*, bootstrap_n: int, permutation_n: int) -> dict[str, 
     }
 
 
+def _reject_non_finite(value: Any, path: str = "$") -> None:
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"non-finite numeric value at {path}: {value!r}")
+        return
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            _reject_non_finite(item, f"{path}.{key}")
+        return
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _reject_non_finite(item, f"{path}[{index}]")
+
+
 def report_json_bytes(payload: Mapping[str, Any]) -> bytes:
+    _reject_non_finite(payload)
     text = json.dumps(
         normalize_value(payload),
         ensure_ascii=False,
@@ -84,12 +100,23 @@ def report_json_bytes(payload: Mapping[str, Any]) -> bytes:
 
 
 def write_statistics_report(payload: Mapping[str, Any], path: Path | str) -> Path:
+    serialized = report_json_bytes(payload)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists() or path.is_symlink():
         raise FileExistsError(f"refusing to overwrite existing statistics report: {path}")
-    with path.open("x", encoding="utf-8") as handle:
-        handle.write(report_json_bytes(payload).decode("utf-8"))
+    created = False
+    try:
+        with path.open("x", encoding="utf-8") as handle:
+            created = True
+            handle.write(serialized.decode("utf-8"))
+    except Exception:
+        if created:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        raise
     return path
 
 
