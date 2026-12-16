@@ -41,8 +41,23 @@ def _validate_experiment_id(experiment_id: str) -> None:
         or "/" in experiment_id
         or "\\" in experiment_id
         or experiment_id in {".", ".."}
+        or any(ord(char) < 32 or ord(char) == 127 for char in experiment_id)
     ):
         raise FreezeError(f"invalid experiment_id: {experiment_id!r}")
+
+
+def _safe_snapshot_path(experiment_dir: Path, relative: Any) -> Path | None:
+    if not isinstance(relative, str) or not relative or "\\" in relative or "\x00" in relative:
+        return None
+    candidate = Path(relative)
+    if candidate.is_absolute() or any(part in {"", ".", ".."} for part in relative.split("/")):
+        return None
+    target = experiment_dir / candidate
+    try:
+        target.resolve().relative_to(experiment_dir.resolve())
+    except (OSError, ValueError):
+        return None
+    return target
 
 
 def _cleanup_tree(path: Path) -> None:
@@ -251,19 +266,41 @@ class ExperimentStore:
         experiment_dir = self.experiments_dir / experiment_id
         experiment_json = experiment_dir / "experiment.json"
         metadata: dict[str, Any] | None = None
+        expected_files: set[str] = set()
         if not experiment_json.is_file():
             errors.append(_error("experiment_missing", f"experiment snapshot not found: {experiment_id}"))
         else:
+            expected_files.add("experiment.json")
             raw = experiment_json.read_bytes()
             actual_sha = sha256_bytes(raw)
             try:
-                metadata = json.loads(raw.decode("utf-8"))
+                parsed = json.loads(raw.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    raise ValueError("metadata root is not an object")
+                metadata = parsed
             except Exception as exc:
                 errors.append(_error("experiment_invalid", f"experiment.json is invalid: {exc}"))
-            audit_matches = [entry for entry in self._audit_entries() if entry.get("experiment_id") == experiment_id]
+            try:
+                audit_entries = self._audit_entries()
+            except Exception as exc:
+                errors.append(_error("audit_invalid", f"audit.jsonl is unreadable: {exc}"))
+                audit_entries = []
+            audit_matches = [
+                entry
+                for entry in audit_entries
+                if isinstance(entry, dict) and entry.get("experiment_id") == experiment_id
+            ]
             if not audit_matches:
                 errors.append(_error("experiment_not_in_audit", "experiment is missing from audit.jsonl"))
-            elif audit_matches[-1].get("record_sha256") != actual_sha:
+            elif len(audit_matches) > 1:
+                errors.append(
+                    _error(
+                        "experiment_duplicate_audit",
+                        "experiment has multiple audit.jsonl records",
+                        {"count": len(audit_matches)},
+                    )
+                )
+            if audit_matches and audit_matches[-1].get("record_sha256") != actual_sha:
                 errors.append(
                     _error(
                         "experiment_manifest_hash_mismatch",
@@ -271,11 +308,50 @@ class ExperimentStore:
                         {"recorded": audit_matches[-1].get("record_sha256"), "actual": actual_sha},
                     )
                 )
+            if metadata is not None and audit_matches:
+                audit_entry = audit_matches[-1]
+                if metadata.get("format") != EXPERIMENT_FORMAT:
+                    errors.append(_error("experiment_invalid", "unexpected experiment format"))
+                if metadata.get("schema_version") != EXPERIMENT_SCHEMA_VERSION:
+                    errors.append(_error("experiment_invalid", "unexpected experiment schema_version"))
+                if metadata.get("experiment_id") != experiment_id:
+                    errors.append(_error("experiment_invalid", "experiment_id does not match snapshot directory"))
+                if metadata.get("status") not in {"succeeded", "failed"}:
+                    errors.append(_error("experiment_invalid", "experiment status is invalid"))
+                if metadata.get("status") == "failed" and not metadata.get("error"):
+                    errors.append(_error("experiment_invalid", "failed experiment lacks error message"))
+                for key in ("status", "dataset_id", "dataset_manifest_sha256", "error"):
+                    if audit_entry.get(key) != metadata.get(key):
+                        errors.append(
+                            _error(
+                                "experiment_audit_metadata_mismatch",
+                                f"audit metadata does not match experiment.json field: {key}",
+                                {"audit": audit_entry.get(key), "metadata": metadata.get(key)},
+                            )
+                        )
         if metadata is not None:
-            for key, info in (metadata.get("artifacts") or {}).items():
-                relative = str(info.get("file") or f"artifacts/{key}")
-                target = experiment_dir / relative
-                if not target.is_file():
+            artifacts = metadata.get("artifacts") or {}
+            if not isinstance(artifacts, Mapping):
+                errors.append(_error("experiment_invalid", "artifacts metadata must be an object"))
+                artifacts = {}
+            for key, info in artifacts.items():
+                if not isinstance(info, Mapping):
+                    errors.append(_error("experiment_invalid", f"artifact metadata is invalid: {key}"))
+                    continue
+                relative = info.get("file")
+                if relative is None and isinstance(key, str):
+                    relative = f"artifacts/{key}"
+                target = _safe_snapshot_path(experiment_dir, relative)
+                if target is None:
+                    errors.append(
+                        _error(
+                            "experiment_artifact_path_invalid",
+                            f"artifact path escapes snapshot directory: {relative!r}",
+                        )
+                    )
+                    continue
+                expected_files.add(str(target.relative_to(experiment_dir)))
+                if target.is_symlink() or not target.is_file():
                     errors.append(_error("experiment_file_missing", f"artifact missing: {relative}"))
                     continue
                 actual = sha256_file(target)
@@ -289,17 +365,57 @@ class ExperimentStore:
                     )
             results_info = metadata.get("results")
             if results_info:
-                target = experiment_dir / str(results_info.get("file") or "results.parquet")
-                if not target.is_file():
-                    errors.append(_error("experiment_file_missing", "results.parquet is missing"))
+                if not isinstance(results_info, Mapping):
+                    errors.append(_error("experiment_invalid", "results metadata must be an object"))
                 else:
-                    actual = sha256_file(target)
-                    if actual != results_info.get("sha256") or target.stat().st_size != results_info.get("bytes"):
+                    relative = results_info.get("file") or "results.parquet"
+                    target = _safe_snapshot_path(experiment_dir, relative)
+                    if target is None:
                         errors.append(
                             _error(
-                                "experiment_file_hash_mismatch",
-                                "results.parquet hash or size mismatch",
-                                {"recorded": results_info.get("sha256"), "actual": actual},
+                                "experiment_artifact_path_invalid",
+                                f"results path escapes snapshot directory: {relative!r}",
+                            )
+                        )
+                    else:
+                        expected_files.add(str(target.relative_to(experiment_dir)))
+                        if target.is_symlink() or not target.is_file():
+                            errors.append(_error("experiment_file_missing", "results.parquet is missing"))
+                        else:
+                            actual = sha256_file(target)
+                            if actual != results_info.get("sha256") or target.stat().st_size != results_info.get(
+                                "bytes"
+                            ):
+                                errors.append(
+                                    _error(
+                                        "experiment_file_hash_mismatch",
+                                        "results.parquet hash or size mismatch",
+                                        {"recorded": results_info.get("sha256"), "actual": actual},
+                                    )
+                                )
+            expected_dirs: set[str] = set()
+            for relative in expected_files:
+                parent = Path(relative).parent
+                while str(parent) not in {"", "."}:
+                    expected_dirs.add(str(parent))
+                    parent = parent.parent
+            if experiment_dir.is_dir():
+                for path in sorted(experiment_dir.rglob("*")):
+                    relative = str(path.relative_to(experiment_dir))
+                    if path.is_dir() and not path.is_symlink():
+                        if relative not in expected_dirs:
+                            errors.append(
+                                _error(
+                                    "experiment_unexpected_file",
+                                    f"unexpected directory in experiment snapshot: {relative}",
+                                )
+                            )
+                        continue
+                    if relative not in expected_files:
+                        errors.append(
+                            _error(
+                                "experiment_unexpected_file",
+                                f"unexpected file in experiment snapshot: {relative}",
                             )
                         )
         return {
