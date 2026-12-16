@@ -1,0 +1,11 @@
+[Unit]
+Description=quant-platform Python-vs-DuckDB dual-engine natural reconciliation (daily 18:30)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:30:00 Asia/Shanghai
+AccuracySec=30s
+Persistent=false
+Unit=qp-job@research.dual_engine.service
+
+[Install]
+WantedBy=timers.target
