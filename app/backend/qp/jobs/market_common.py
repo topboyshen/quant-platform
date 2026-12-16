@@ -99,7 +99,7 @@ def calendar_for_expectation(s: Session, today: dt.date | None = None) -> tuple[
     for origin in ("qp", "legacy"):
         days, max_date = calendar_span(s, origin)
         status = trading_calendar_day_status(s, today, origin=origin)
-        usable = bool(days) and status.is_known
+        usable = bool(days) and calendar_covers(days, max_date, today) and status.is_known
         meta[origin] = {
             "open_days": len(days),
             "max_date": max_date.isoformat() if max_date else None,

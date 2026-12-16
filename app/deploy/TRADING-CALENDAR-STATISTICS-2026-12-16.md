@@ -20,7 +20,9 @@
 | 该 origin 没有任何日历行 | `unknown` | `calendar_unknown` (`calendar_missing`) | 无日历证据 |
 
 统一前存在工作日回退（`weekday_fallback`）、缺失行视作休市（`qp_calendar_no_row`）、
-缺失视为未知（`overview`/`calendar_coverage`）三种处理，现全部收敛到上表：
+缺失视为未知（`overview`/`calendar_coverage`）三种处理，现核心日状态、覆盖判定与
+执行门禁全部收敛到上表；只读展示/原始日历对比及显式开盘日列表查询仍可直接读取
+`TradingDay`（只选择 `is_open=True` 或按 origin 对比，语义与契约一致）：
 
 - `qp/signals/eod.py`：`trading_day_status` 返回 `(is_open: bool | None, source)`，缺失
   工作日返回 `(None, "calendar_unknown")`；`previous_open_day` 仅取显式开盘日，不再
@@ -44,6 +46,15 @@
   `qp/signals/rotation_shadow_plan.py`、`qp/signals/rotation_shadow_replay.py`：
   开盘日列表、后续交易日、预热历史与影子回放状态统一走同一日历函数；缺失行留作未知
   或按完整日历检查报告缺口。
+- `qp/signals/chain_window.py`：计划观察日只取显式开盘日；日历不足时不使用工作日
+  回退，返回 `missing_planned_sessions`/`calendar_incomplete` 且不判 PASS/final。
+- `qp/jobs/market_common.py`：行情期望在统一 `day_status` 之外仍要求
+  `calendar_covers(days, max_date, today)`，避免过期 qp 日历仅凭周末规则覆盖今天并
+  抢先于新鲜的 legacy 回退（回归测试覆盖该场景）。
+- 仍保留的边界：`qp/research/etf_score.py` 的离线分数新鲜度判断仍使用其既有工作日
+  近似（注释已说明不建模节假日），不属于本次交易/执行日历门禁；`api/ops_m2.py`、
+  `signals/shadow.py` 等只读开盘日列表查询保留直接 `is_open=True` SQL，语义与统一
+  契约一致，且不改拥挤的展示/比较查询路径。
 
 ## 2. 统计口径修正
 
@@ -73,10 +84,11 @@
 
 ## 3. 测试与验证
 
-- 新增 `tests/test_trading_calendar.py` 4 项：三态契约（open/closed/unknown/
+- 新增 `tests/test_trading_calendar.py` 6 项：三态契约（open/closed/unknown/
   weekend/gap/not_covered/missing）、trading_day_status 不再工作日回退、
   market expectation 与 outcome coverage 对缺失工作日一致判未知、jobs/watchdog/
-  repair 未知 fail-closed。
+  repair 未知 fail-closed、过期 qp 周末不压过新鲜 legacy/不误判覆盖、chain_window
+  计划观察日不使用工作日回退。
 - 新增 `tests/test_attribution_conventions.py` 2 项：CLI/API/报告历史 `as_of`
   截止及 `end` 截断一致；净收益与超额跨零标志、警示、文本/markdown 分开。
 - 更新 `tests/test_m4_eod.py`、`tests/test_signals_jobs.py`、`tests/test_m16_attribution.py`、

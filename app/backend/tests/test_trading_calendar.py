@@ -211,3 +211,90 @@ class _FakeSession:
 
     def commit(self):
         return None
+
+
+def test_stale_qp_weekend_does_not_hide_fresh_legacy_or_override_coverage(engine):
+    with Session(engine) as session:
+        saved = [
+            {"origin": row.origin, "date": row.date, "is_open": row.is_open, "source": row.source}
+            for row in session.scalars(select(TradingDay))
+        ]
+    try:
+        _seed(
+            engine,
+            "qp",
+            [
+                (dt.date(2026, 10, 26), True),
+                (dt.date(2026, 10, 27), True),
+                (dt.date(2026, 10, 28), True),
+                (dt.date(2026, 10, 29), True),
+                (dt.date(2026, 10, 30), True),
+            ],
+        )
+        _seed(
+            engine,
+            "legacy",
+            [
+                (dt.date(2026, 11, 2), True),
+                (dt.date(2026, 11, 3), True),
+                (dt.date(2026, 11, 4), True),
+                (dt.date(2026, 11, 5), True),
+                (dt.date(2026, 11, 6), True),
+            ],
+        )
+        today = dt.date(2026, 11, 7)  # Saturday
+        with Session(engine) as session:
+            days, meta = calendar_for_expectation(session, today)
+            assert meta["origin"] == "legacy"
+            assert meta["qp"]["covers_today"] is False
+            assert meta["legacy"]["covers_today"] is True
+            assert days == [
+                dt.date(2026, 11, 2),
+                dt.date(2026, 11, 3),
+                dt.date(2026, 11, 4),
+                dt.date(2026, 11, 5),
+                dt.date(2026, 11, 6),
+            ]
+
+        _seed(engine, "legacy", [])
+        with Session(engine) as session:
+            days, meta = calendar_for_expectation(session, today)
+            assert days is None
+            assert meta["origin"] is None
+            assert meta["qp"]["covers_today"] is False
+    finally:
+        with Session(engine) as session:
+            session.execute(delete(TradingDay))
+            for row in saved:
+                session.merge(TradingDay(**row))
+            session.commit()
+
+
+def test_chain_window_planned_days_do_not_use_weekday_fallback(engine):
+    from qp.signals.chain_window import _planned_days
+
+    with Session(engine) as session:
+        saved = [
+            {"origin": row.origin, "date": row.date, "is_open": row.is_open, "source": row.source}
+            for row in session.scalars(select(TradingDay))
+        ]
+    try:
+        _seed(
+            engine,
+            "qp",
+            [
+                (dt.date(2096, 2, 2), True),
+                (dt.date(2096, 2, 3), True),
+            ],
+        )
+        with Session(engine) as session:
+            assert _planned_days(session, dt.date(2096, 2, 2), 5) == [
+                dt.date(2096, 2, 2),
+                dt.date(2096, 2, 3),
+            ]
+    finally:
+        with Session(engine) as session:
+            session.execute(delete(TradingDay))
+            for row in saved:
+                session.merge(TradingDay(**row))
+            session.commit()
