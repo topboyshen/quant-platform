@@ -8,6 +8,7 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from qp.jobs.registry import JOBS
+from qp.models.market import TradingDay
 from qp.models.signals import EodRun, MacroSlice
 from qp.signals.eod import CST
 from qp.signals.repair import _write_repair, build_import_record, run_repair
@@ -23,6 +24,13 @@ def cleanup(engine, day: dt.date = DAY) -> None:
     with Session(engine) as session:
         session.execute(delete(EodRun).where(EodRun.decision_date == day))
         session.execute(delete(MacroSlice).where(MacroSlice.decision_date == day))
+        session.execute(
+            delete(TradingDay).where(
+                TradingDay.origin == "qp",
+                TradingDay.date == day,
+                TradingDay.source == "repair_test",
+            )
+        )
         session.commit()
 
 
@@ -37,6 +45,15 @@ def seed(
 ) -> int:
     cleanup(engine, day)
     with Session(engine) as session:
+        # Explicit calendar proof: unified day_status never invents a weekday open.
+        session.merge(
+            TradingDay(
+                origin="qp",
+                date=day,
+                is_open=day.weekday() < 5,
+                source="repair_test",
+            )
+        )
         run = EodRun(
             decision_date=day,
             attempt_no=1,
@@ -171,6 +188,8 @@ def test_guards_do_not_fetch_or_write(engine):
     cases = []
     cleanup(engine)
     with Session(engine) as session:
+        session.merge(TradingDay(origin="qp", date=DAY, is_open=True, source="repair_test"))
+        session.commit()
         cases.append(("eod_run_missing", run_repair(session, now=at(15, 47), fetch_total=never)))
     seed(engine, status="success", reasons=[])
     with Session(engine) as session:
