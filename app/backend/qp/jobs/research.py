@@ -357,3 +357,120 @@ def compare_job(ctx: JobContext) -> dict:
                 reader.close()
     files = write_report(result, os.getenv("QP_RESEARCH_REPORT_DIR", DEFAULT_REPORT_DIR))
     return {"overall": result["overall"], "counts": result["counts"], "files": files}
+
+
+@job(
+    "research.dual_engine",
+    "Daily Python-vs-DuckDB C3/C13 reconciliation on a verified natural frozen snapshot",
+    schedule_hint="daily 18:30 CST (qp-research-dual-engine.timer)",
+)
+def dual_engine_job(ctx: JobContext) -> dict:
+    import datetime as dt
+
+    from qp.market.trading_calendar import calendar_status_dict, day_status
+    from qp.research.dualengine import (
+        DualEngineError,
+        SessionCalendar,
+        evaluate_window,
+        run_observation,
+    )
+
+    now = now_cst()
+    today = now.date()
+    with Session(ctx.engine) as session:
+        status = day_status(session, today, origin="qp")
+    calendar_info = calendar_status_dict(status)
+    if status.state == "closed":
+        return {"ok": True, "skipped": "market_closed", "date": today.isoformat(), "calendar": calendar_info}
+    if status.state != "open":
+        return {
+            "ok": False,
+            "error": "calendar_unknown",
+            "date": today.isoformat(),
+            "calendar": calendar_info,
+        }
+    window_start_raw = os.getenv("QP_DUAL_ENGINE_WINDOW_START", "").strip()
+    window_start: dt.date | None = None
+    if window_start_raw:
+        try:
+            window_start = dt.date.fromisoformat(window_start_raw)
+        except ValueError:
+            return {
+                "ok": False,
+                "error": "invalid QP_DUAL_ENGINE_WINDOW_START",
+                "date": today.isoformat(),
+                "calendar": calendar_info,
+            }
+    dataset_path = os.getenv("QP_DUAL_ENGINE_DATASET", "").strip()
+    if not dataset_path:
+        return {
+            "ok": False,
+            "error": "dataset_not_configured",
+            "date": today.isoformat(),
+            "calendar": calendar_info,
+        }
+    root = os.getenv("QP_DUAL_ENGINE_ROOT", "/var/lib/qp/dual-engine").strip() or "/var/lib/qp/dual-engine"
+    trigger = "natural" if ctx.trigger == "timer" else "manual"
+    try:
+        with Session(ctx.engine) as session:
+            recorded = run_observation(
+                Path(dataset_path),
+                root=root,
+                trigger=trigger,
+                calendar=SessionCalendar(session, origin="qp"),
+                now=now,
+            )
+    except DualEngineError as exc:
+        return {
+            "ok": False,
+            "error": str(exc),
+            "error_type": type(exc).__name__,
+            "date": today.isoformat(),
+            "calendar": calendar_info,
+        }
+    params = recorded["parameters"]
+    accepted = params.get("status") == "accepted"
+    with Session(ctx.engine) as session:
+        window = evaluate_window(
+            root,
+            calendar=SessionCalendar(session, origin="qp"),
+            start=window_start,
+            as_of=today,
+        )
+    observation = {
+        "experiment_id": recorded["experiment_id"],
+        "status": params.get("status"),
+        "path": recorded.get("path"),
+        "dataset_id": recorded.get("dataset_id"),
+        "reports": {
+            key: {
+                "accepted": info.get("accepted"),
+                "n_unexplained": info.get("summary", {}).get("n_unexplained"),
+            }
+            if isinstance(info, dict)
+            else None
+            for key, info in (params.get("reports") or {}).items()
+        },
+    }
+    result = {
+        "ok": accepted,
+        "date": today.isoformat(),
+        "observed_on": params.get("observed_on"),
+        "trigger": trigger,
+        "observation": observation,
+        "window": {
+            "status": window.get("status"),
+            "complete": window.get("complete"),
+            "observed_days": window.get("observed_days"),
+            "required_days": window.get("required_days"),
+            "trading_days_elapsed": window.get("trading_days_elapsed"),
+            "window_start": window.get("window_start"),
+            "window_end": window.get("window_end"),
+            "missing_days": window.get("missing_days"),
+            "failed_days": window.get("failed_days"),
+            "errors": window.get("errors"),
+        },
+    }
+    if not accepted:
+        result["error"] = recorded.get("error") or "dual-engine reconciliation rejected"
+    return result
