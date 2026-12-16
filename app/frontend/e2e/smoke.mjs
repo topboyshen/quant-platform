@@ -12,7 +12,8 @@
  */
 import { chromium } from 'playwright'
 
-const base = process.env.QP_SMOKE_BASE_URL || 'http://127.0.0.1:18080/next/'
+const rawBase = process.env.QP_SMOKE_BASE_URL || 'http://127.0.0.1:18080/next/'
+const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`
 const user = process.env.QP_SMOKE_USER || 'admin'
 const password = process.env.QP_SMOKE_PASSWORD || 'correct horse battery staple'
 const channel = process.env.QP_SMOKE_CHANNEL || undefined
