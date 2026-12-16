@@ -112,21 +112,24 @@
 - 注册任务 `research.dual_engine`（`qp/jobs/research.py`），
   `schedule_hint="daily 18:30 CST (qp-research-dual-engine.timer)"`。
   定时器模板 `app/deploy/systemd/qp-research-dual-engine.timer`：
-  `OnCalendar=Mon..Fri *-* * 18:30:00 Asia/Shanghai`、`Persistent=false`、
+  `OnCalendar=Mon..Fri *-*-* 18:30:00 Asia/Shanghai`、`Persistent=false`、
   `Unit=qp-job@research.dual_engine.service`，**仅提供模板，未安装、未启用、未部署**。
 - 环境配置（`qp.env.example` 已列出）：
   - `QP_DUAL_ENGINE_ROOT`（默认 `/var/lib/qp/dual-engine`）：观察快照与 claim 根目录；
   - `QP_DUAL_ENGINE_DATASET`：上游为当日自然交易日生成的已校验冻结数据集目录；
-  - `QP_DUAL_ENGINE_WINDOW_START`（可选）：窗口起始日期；缺省由最早 natural 记录推断。
+  - `QP_DUAL_ENGINE_WINDOW_START`（可选）：窗口起始日期；缺省由最早 natural 记录与
+    自然 claim 日期并集推断。
 - 任务行为：
   - 读取数据库统一日历 `day_status(origin="qp")`：明确休市返回
     `skipped=market_closed`；日历未知返回 `ok=false,error=calendar_unknown`（失败关闭）；
     未配置 `QP_DUAL_ENGINE_DATASET` 返回 `ok=false,error=dataset_not_configured`，
     不再静默跳过；窗口起始日期格式非法同样失败；
   - `ctx.trigger=="timer"` 记为 natural，其余（manual/api）记为 manual（不计数）；
-  - 要求冻结数据集 research_window.end 恰为当日，否则输入错误使任务失败且不写 claim；
+  - 所有触发都要求冻结数据集 research_window.end 恰为当日，否则输入错误使任务失败
+    且不写 claim；
   - 完成后以同一数据库日历重新计算并返回窗口摘要（status/complete/observed_days/
-    required_days/missing_days/failed_days/errors）；只有两引擎 accepted 才 `ok=true`。
+    required_days/missing_days/failed_days/errors）；仅当两引擎 accepted 且窗口
+    `status != "failed"` 时 `ok=true`，否则任务失败。
 - **前置条件**：本任务不负责从旧源构建冻结数据集；上游自然研究数据管线必须每交易日
   产出通过 `open_frozen_dataset` 校验、window.end 等于当日的冻结快照并配置到
   `QP_DUAL_ENGINE_DATASET`。当前仓库不启用该定时器、不创建生产目录、不改生产数据。
@@ -187,14 +190,19 @@ python -m qp.research.dualengine verify --root <observation-root>
      规范 JSON 字节比较快照 summary 与报告文件 summary。
   另修复审查指出的 non-blocking 项：`experiments/` 与 root 隐藏条目不再静默忽略，
   manifest.parameters 非映射转结构化输入错误，job 对历史数据集 manual 也要求当日绑定。
+- 增量复验（提交 `b9eda062203a5e8b12f3f74cf1a57e920a3e21e8`）结论 **ACCEPT**：
+  上述 7 项确认缺陷全部关闭、复现脚本复验通过且无新的重要回归；相关定向测试
+  54 passed（21 项双引擎新增 + 既有验证/冻结/实验/日历），另 21 项资产标记测试
+  按默认跳过。保留非阻塞 nit：`natural_claims/` 内点号开头文件仍未视为异常；
+  job 读取 `QP_DUAL_ENGINE_WINDOW_START` 仍用标准库宽松日期解析但最终日期正确。
 - 全量 WSL 后端/资产回归入口在提交
-  `00e7ccbc065bd86c271a59b7d0c7cdf8fbe77432` 上：**1483 passed, 7 warnings**，
+  `00e7ccbc065bd86c271a59b7d0c7cdf8fbe77432` 上：**1483 passed, 7 warnings**；审查修复提交 `b9eda062203a5e8b12f3f74cf1a57e920a3e21e8` 上：**1488 passed, 7 warnings**，
   退出码 0。
 - 真实 WSL 研究环境手动复核（同一已验证冻结包
-  `research-freeze-20261215/wsl-phase2-5-20261215`，提交 `00e7ccb`，输出目录
-  `/home/quant/quant-runs/dual-engine-natural-20261216`，未写回冻结数据或仓库）：
-  - 归档 `dual-20261113-manual-ce04d742`，`status=accepted`，`trigger=manual`，
-    `record_sha256=4cf0153de808efd7a6266f730d4a4cd64ce7319ddabbd6d5249831c9584d47af`；
+  `research-freeze-20261215/wsl-phase2-5-20261215`，提交 `b9eda06`，输出目录
+  `/home/quant/quant-runs/dual-engine-natural-20261216-v2`，未写回冻结数据或仓库）：
+  - 归档 `dual-20261113-manual-a9806171`，`status=accepted`，`trigger=manual`，
+    `record_sha256=b449b8ca3edc2de60887d2edc77760a0d8cc737a8baf8c7c963978dd1ce8f77a`；
     `verify_observations(root)` 返回 `ok=true,count=1`。
   - 真实 C3 报告（`c3_report.json`）SHA-256
     `4a6538b0c7ea2dad3438d723441c7b6914cf48f82b722cd417d6a2ab2b638fbe`，2,265,229 B，
