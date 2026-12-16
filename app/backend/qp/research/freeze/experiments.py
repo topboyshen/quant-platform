@@ -34,6 +34,19 @@ def _error(code: str, message: str, details: dict[str, Any] | None = None) -> di
     }
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {token}")
+
+
+def _strict_json_loads(raw: str | bytes) -> Any:
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    return json.loads(text, parse_constant=_reject_json_constant)
+
+
+def _is_digest(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
+
+
 def _validate_experiment_id(experiment_id: str) -> None:
     if (
         not isinstance(experiment_id, str)
@@ -112,15 +125,27 @@ class ExperimentStore:
             dataset_handle = open_frozen_dataset(Path(dataset))
         else:
             dataset_handle = dataset
+        if self.root.is_symlink():
+            raise FreezeError(f"experiment root must not be a symlink: {self.root}")
+        if self.root.exists() and not self.root.is_dir():
+            raise FreezeError(f"experiment root is not a directory: {self.root}")
         self.root.mkdir(parents=True, exist_ok=True)
+        if self.experiments_dir.is_symlink():
+            raise FreezeError(f"experiments directory must not be a symlink: {self.experiments_dir}")
+        if self.experiments_dir.exists() and not self.experiments_dir.is_dir():
+            raise FreezeError(f"experiments path is not a directory: {self.experiments_dir}")
         self.experiments_dir.mkdir(parents=True, exist_ok=True)
+        if self.audit_path.is_symlink():
+            raise FreezeError(f"audit.jsonl must not be a symlink: {self.audit_path}")
+        if self.audit_path.exists() and not self.audit_path.is_file():
+            raise FreezeError(f"audit.jsonl is not a regular file: {self.audit_path}")
         created_at = dt.datetime.now(UTC).isoformat(timespec="microseconds")
         if experiment_id is None:
             stamp = dt.datetime.now(CST).strftime("%Y%m%dT%H%M%S")
             experiment_id = f"exp-{stamp}-{uuid.uuid4().hex[:8]}"
         _validate_experiment_id(experiment_id)
         experiment_dir = self.experiments_dir / experiment_id
-        if experiment_dir.exists():
+        if experiment_dir.exists() or experiment_dir.is_symlink():
             raise FreezeImmutabilityError(f"refusing to overwrite existing experiment snapshot: {experiment_id}")
         temporary = self.experiments_dir / f".{experiment_id}.tmp-{uuid.uuid4().hex}"
         try:
@@ -204,7 +229,7 @@ class ExperimentStore:
                 if item.is_dir():
                     os.chmod(item, 0o555)
             os.chmod(temporary, 0o555)
-            if experiment_dir.exists():
+            if experiment_dir.exists() or experiment_dir.is_symlink():
                 raise FreezeImmutabilityError(f"refusing to overwrite existing experiment snapshot: {experiment_id}")
             os.rename(temporary, experiment_dir)
         except Exception:
@@ -220,29 +245,82 @@ class ExperimentStore:
             "error": error,
             "record_sha256": record_sha,
         }
-        with self.audit_path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(audit_entry, ensure_ascii=False, sort_keys=True) + "\n")
-        os.chmod(self.audit_path, 0o644)
+        audit_line = (json.dumps(audit_entry, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(self.audit_path, flags, 0o644)
+        except OSError as exc:
+            raise FreezeError(f"cannot append audit.jsonl safely: {exc}") from exc
+        try:
+            info = os.fstat(descriptor)
+            if not (info.st_mode & 0o170000) == 0o100000:
+                raise FreezeError(f"audit.jsonl is not a regular file: {self.audit_path}")
+            offset = 0
+            while offset < len(audit_line):
+                offset += os.write(descriptor, audit_line[offset:])
+            os.fsync(descriptor)
+            os.fchmod(descriptor, 0o644)
+        finally:
+            os.close(descriptor)
         returned = dict(metadata)
         returned["path"] = str(experiment_dir)
         returned["record_sha256"] = record_sha
         return returned
 
     def _audit_entries(self) -> list[dict[str, Any]]:
-        if not self.audit_path.is_file():
+        if self.root.is_symlink():
+            raise FreezeError(f"experiment root must not be a symlink: {self.root}")
+        if self.audit_path.is_symlink():
+            raise FreezeError(f"audit.jsonl must not be a symlink: {self.audit_path}")
+        if not self.audit_path.exists():
             return []
-        entries = []
-        for line in self.audit_path.read_text(encoding="utf-8").splitlines():
-            if line.strip():
-                entries.append(json.loads(line))
+        if not self.audit_path.is_file():
+            raise FreezeError(f"audit.jsonl is not a regular file: {self.audit_path}")
+        entries: list[dict[str, Any]] = []
+        for line_number, line in enumerate(self.audit_path.read_text(encoding="utf-8").splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                entry = _strict_json_loads(line)
+            except Exception as exc:
+                raise FreezeError(f"invalid audit.jsonl JSON on line {line_number}: {exc}") from exc
+            if not isinstance(entry, dict):
+                raise FreezeError(f"invalid audit.jsonl entry on line {line_number}: not an object")
+            experiment_id = entry.get("experiment_id")
+            try:
+                _validate_experiment_id(experiment_id)  # type: ignore[arg-type]
+            except FreezeError as exc:
+                raise FreezeError(f"invalid audit.jsonl experiment_id on line {line_number}") from exc
+            if entry.get("status") not in {"succeeded", "failed"}:
+                raise FreezeError(f"invalid audit.jsonl status on line {line_number}")
+            if not isinstance(entry.get("created_at"), str) or not entry["created_at"]:
+                raise FreezeError(f"invalid audit.jsonl created_at on line {line_number}")
+            if not isinstance(entry.get("dataset_id"), str) or not entry["dataset_id"]:
+                raise FreezeError(f"invalid audit.jsonl dataset_id on line {line_number}")
+            if not _is_digest(entry.get("dataset_manifest_sha256")) or not _is_digest(entry.get("record_sha256")):
+                raise FreezeError(f"invalid audit.jsonl digest on line {line_number}")
+            error = entry.get("error")
+            if error is not None and not isinstance(error, str):
+                raise FreezeError(f"invalid audit.jsonl error on line {line_number}")
+            entries.append(entry)
         return entries
 
     def _load_metadata(self, experiment_id: str) -> dict[str, Any]:
         _validate_experiment_id(experiment_id)
-        path = self.experiments_dir / experiment_id / "experiment.json"
-        metadata = json.loads(path.read_text(encoding="utf-8"))
+        experiment_dir = self.experiments_dir / experiment_id
+        if self.experiments_dir.is_symlink() or experiment_dir.is_symlink():
+            raise FreezeError(f"experiment directory must not be a symlink: {experiment_id}")
+        path = experiment_dir / "experiment.json"
+        if path.is_symlink() or not path.is_file():
+            raise FreezeError(f"experiment metadata missing or symlinked: {experiment_id}")
+        try:
+            metadata = _strict_json_loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise FreezeError(f"invalid experiment metadata JSON: {exc}") from exc
+        if not isinstance(metadata, dict):
+            raise FreezeError(f"invalid experiment metadata: {experiment_id}")
         metadata = dict(metadata)
-        metadata["path"] = str(self.experiments_dir / experiment_id)
+        metadata["path"] = str(experiment_dir)
         return metadata
 
     def list_experiments(self) -> list[dict[str, Any]]:
@@ -263,18 +341,41 @@ class ExperimentStore:
                 "experiment_id": experiment_id,
                 "path": None,
             }
+        if self.root.is_symlink():
+            errors.append(_error("experiment_root_symlink", f"experiment root is a symlink: {self.root}"))
+            return {"ok": False, "errors": errors, "experiment_id": experiment_id, "path": None}
+        if self.experiments_dir.is_symlink():
+            errors.append(
+                _error("experiments_directory_symlink", f"experiments directory is a symlink: {self.experiments_dir}")
+            )
+            return {"ok": False, "errors": errors, "experiment_id": experiment_id, "path": None}
         experiment_dir = self.experiments_dir / experiment_id
+        if experiment_dir.is_symlink():
+            errors.append(
+                _error(
+                    "experiment_directory_symlink",
+                    f"experiment directory is a symlink: {experiment_id}",
+                )
+            )
+            return {
+                "ok": False,
+                "errors": errors,
+                "experiment_id": experiment_id,
+                "path": str(experiment_dir),
+            }
         experiment_json = experiment_dir / "experiment.json"
         metadata: dict[str, Any] | None = None
         expected_files: set[str] = set()
-        if not experiment_json.is_file():
+        if experiment_json.is_symlink():
+            errors.append(_error("experiment_file_symlink", "experiment.json must not be a symlink"))
+        elif not experiment_json.is_file():
             errors.append(_error("experiment_missing", f"experiment snapshot not found: {experiment_id}"))
         else:
             expected_files.add("experiment.json")
             raw = experiment_json.read_bytes()
             actual_sha = sha256_bytes(raw)
             try:
-                parsed = json.loads(raw.decode("utf-8"))
+                parsed = _strict_json_loads(raw)
                 if not isinstance(parsed, dict):
                     raise ValueError("metadata root is not an object")
                 metadata = parsed

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-import json
-import math
 import os
 import shutil
 import subprocess
@@ -30,15 +28,19 @@ from .common import (
     REPRODUCTION_SCHEMA_VERSION,
     append_registry_event,
     capture_code_version,
+    ensure_no_symlink_components,
+    ensure_root_dir,
     read_json_file,
     read_registry,
     resolve_command,
     strict_json_dumps,
+    strict_json_loads,
     validate_code_version,
     validate_command_template,
     validate_identifier,
     validate_json_value,
     validate_outputs,
+    validate_timeout_seconds,
     validate_working_dir,
     write_immutable_bytes,
 )
@@ -73,6 +75,74 @@ def _to_bytes(value: Any) -> bytes:
     if isinstance(value, str):
         return value.encode("utf-8")
     return bytes(value)
+
+
+def _is_digest(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
+
+
+def _safe_identifier(value: Any, kind: str) -> bool:
+    try:
+        validate_identifier(value, kind=kind)
+    except ExperimentError:
+        return False
+    return True
+
+
+def _validate_registry_event(entry: Mapping[str, Any], expected_event: str) -> list[str]:
+    problems: list[str] = []
+    if entry.get("format") != REGISTRY_FORMAT:
+        problems.append("unexpected registry format")
+    if entry.get("schema_version") != REGISTRY_SCHEMA_VERSION:
+        problems.append("unexpected registry schema_version")
+    if entry.get("event") != expected_event:
+        problems.append(f"expected event {expected_event!r}")
+    if not isinstance(entry.get("created_at"), str) or not entry["created_at"]:
+        problems.append("created_at must be a non-empty string")
+    if not isinstance(entry.get("dataset_id"), str) or not entry["dataset_id"]:
+        problems.append("dataset_id must be a non-empty string")
+    if not _is_digest(entry.get("dataset_manifest_sha256")):
+        problems.append("dataset_manifest_sha256 must be a SHA-256 digest")
+    if expected_event == "plan_registered":
+        if not _safe_identifier(entry.get("plan_id"), "plan"):
+            problems.append("plan_id is invalid")
+        if not _is_digest(entry.get("plan_sha256")):
+            problems.append("plan_sha256 must be a SHA-256 digest")
+        if not isinstance(entry.get("name"), str) or not entry["name"]:
+            problems.append("name must be a non-empty string")
+        for key in ("hypothesis", "protocol"):
+            if not isinstance(entry.get(key), str):
+                problems.append(f"{key} must be a string")
+        tags = entry.get("tags")
+        if not isinstance(tags, list) or any(not isinstance(tag, str) or not tag for tag in tags):
+            problems.append("tags must be a list of non-empty strings")
+        return problems
+    if not _safe_identifier(entry.get("experiment_id"), "experiment"):
+        problems.append("experiment_id is invalid")
+    if not _safe_identifier(entry.get("plan_id"), "plan"):
+        problems.append("plan_id is invalid")
+    if not _is_digest(entry.get("plan_sha256")):
+        problems.append("plan_sha256 must be a SHA-256 digest")
+    if entry.get("kind") not in {"experiment", "reproduction"}:
+        problems.append("kind must be experiment or reproduction")
+    if entry.get("status") not in {"succeeded", "failed"}:
+        problems.append("status is invalid")
+    if not _is_digest(entry.get("record_sha256")):
+        problems.append("record_sha256 must be a SHA-256 digest")
+    error = entry.get("error")
+    if error is not None and not isinstance(error, str):
+        problems.append("error must be null or string")
+    if entry.get("kind") == "reproduction":
+        if not isinstance(entry.get("matched"), bool):
+            problems.append("matched must be boolean for reproduction")
+        if not _safe_identifier(entry.get("source_experiment_id"), "experiment"):
+            problems.append("source_experiment_id is invalid for reproduction")
+    else:
+        if entry.get("matched") is not None:
+            problems.append("matched must be null for non-reproduction experiment")
+        if entry.get("source_experiment_id") is not None:
+            problems.append("source_experiment_id must be null for non-reproduction experiment")
+    return problems
 
 
 class ExperimentManager:
@@ -113,8 +183,10 @@ class ExperimentManager:
             if not isinstance(value, str) or any(ord(char) < 32 and char not in "\n\t" for char in value):
                 raise ExperimentPlanError(f"plan {key} must be a string")
         tags = plan.get("tags")
-        if not isinstance(tags, list) or any(not isinstance(tag, str) or not tag for tag in tags):
-            raise ExperimentPlanError("plan tags must be a list of non-empty strings")
+        if not isinstance(tags, list) or any(
+            not isinstance(tag, str) or not tag or any(ord(char) < 32 for char in tag) for tag in tags
+        ):
+            raise ExperimentPlanError("plan tags must be a list of non-empty strings without control characters")
         if len(tags) != len(set(tags)):
             raise ExperimentPlanError("plan tags must be unique")
         dataset = plan.get("dataset")
@@ -137,8 +209,10 @@ class ExperimentManager:
         if not isinstance(plan.get("parameters"), Mapping):
             raise ExperimentPlanError("plan parameters must be an object")
         timeout = plan.get("timeout_seconds")
-        if not _is_number(timeout) or not math.isfinite(float(timeout)) or float(timeout) <= 0:
-            raise ExperimentPlanError("plan timeout_seconds must be a positive finite number")
+        try:
+            validate_timeout_seconds(timeout)
+        except ExperimentInputError as exc:
+            raise ExperimentPlanError(str(exc)) from exc
         working_dir = plan.get("working_dir")
         if not isinstance(working_dir, str) or not working_dir or not Path(working_dir).is_absolute():
             raise ExperimentPlanError("plan working_dir must be an absolute path string")
@@ -169,7 +243,12 @@ class ExperimentManager:
         }
 
     def _open_dataset(self, value: FrozenDataset | Path | str) -> FrozenDataset:
-        path = value.path if isinstance(value, FrozenDataset) else Path(value)
+        if isinstance(value, FrozenDataset):
+            path = value.path
+        elif isinstance(value, (str, os.PathLike)):
+            path = Path(value)
+        else:
+            raise ExperimentInputError("dataset must be a frozen dataset path or FrozenDataset")
         try:
             return open_frozen_dataset(Path(path), verify=True)
         except (FreezeError, OSError, ValueError) as exc:
@@ -210,7 +289,14 @@ class ExperimentManager:
         working_dir: Path | str | None = None,
     ) -> dict[str, Any]:
         plan_id = validate_identifier(plan_id, kind="plan")
+        root = ensure_root_dir(self.root)
+        if self.plans_dir.is_symlink():
+            raise ExperimentInputError(f"plans directory must not be a symlink: {self.plans_dir}")
+        if self.plans_dir.exists() and not self.plans_dir.is_dir():
+            raise ExperimentInputError(f"plans path is not a directory: {self.plans_dir}")
+        ensure_no_symlink_components(root, self.plans_dir)
         plan_path = self.plans_dir / f"{plan_id}.json"
+        ensure_no_symlink_components(root, plan_path)
         if plan_path.exists() or plan_path.is_symlink():
             raise ExperimentImmutableError(f"refusing to overwrite immutable plan: {plan_id}")
         try:
@@ -225,6 +311,9 @@ class ExperimentManager:
             raise ExperimentInputError("plan name must be a non-empty string without control characters")
         if not isinstance(hypothesis, str) or not isinstance(protocol, str):
             raise ExperimentInputError("hypothesis and protocol must be strings")
+        for value, label in ((hypothesis, "hypothesis"), (protocol, "protocol")):
+            if any(ord(char) < 32 and char not in "\t\n" for char in value):
+                raise ExperimentInputError(f"plan {label} contains a control character")
         if isinstance(tags, str) or isinstance(tags, bytes) or not isinstance(tags, Sequence):
             raise ExperimentInputError("tags must be a sequence of strings")
         raw_tags: list[str] = []
@@ -243,8 +332,9 @@ class ExperimentManager:
         )
         if not isinstance(validated_parameters, Mapping):
             raise ExperimentInputError("parameters must be a mapping")
-        if not _is_number(timeout_seconds) or not math.isfinite(float(timeout_seconds)) or float(timeout_seconds) <= 0:
+        if not _is_number(timeout_seconds):
             raise ExperimentInputError("timeout_seconds must be a positive finite number")
+        timeout_seconds = validate_timeout_seconds(timeout_seconds)
         resolved_working_dir = validate_working_dir(working_dir if working_dir is not None else Path.cwd())
         if code_version is None:
             validated_code_version = capture_code_version(resolved_working_dir)
@@ -272,6 +362,7 @@ class ExperimentManager:
             "code_version": validated_code_version,
             "registered_at": _utc_now(),
         }
+        plan = self._validate_plan_dict(plan, expected_plan_id=plan_id)
         payload = (strict_json_dumps(plan, indent=2) + "\n").encode("utf-8")
         plan_file = self.plans_dir / f"{plan_id}.json"
         write_immutable_bytes(plan_file, payload, root=self.root)
@@ -285,12 +376,12 @@ class ExperimentManager:
                     "event": "plan_registered",
                     "plan_id": plan_id,
                     "plan_sha256": plan_sha,
-                    "name": name,
-                    "dataset_id": dataset_info["dataset_id"],
-                    "dataset_manifest_sha256": dataset_info["manifest_sha256"],
-                    "tags": tag_list,
-                    "hypothesis": hypothesis,
-                    "protocol": protocol,
+                    "name": plan["name"],
+                    "dataset_id": plan["dataset"]["dataset_id"],
+                    "dataset_manifest_sha256": plan["dataset"]["manifest_sha256"],
+                    "tags": plan["tags"],
+                    "hypothesis": plan["hypothesis"],
+                    "protocol": plan["protocol"],
                     "created_at": plan["registered_at"],
                 },
             )
@@ -312,6 +403,8 @@ class ExperimentManager:
 
     def load_plan(self, plan_id: str, *, verify: bool = True) -> tuple[dict[str, Any], str]:
         plan_id = validate_identifier(plan_id, kind="plan")
+        if self.root.is_symlink() or self.plans_dir.is_symlink():
+            raise ExperimentPlanError("experiment root/plans directory must not be a symlink")
         plan_path = self.plans_dir / f"{plan_id}.json"
         if not plan_path.exists():
             raise ExperimentPlanError(f"plan not found: {plan_id}")
@@ -319,7 +412,7 @@ class ExperimentManager:
             raise ExperimentPlanError(f"plan path is not a regular file: {plan_path}")
         try:
             raw = plan_path.read_bytes()
-            parsed = json.loads(raw.decode("utf-8"))
+            parsed = strict_json_loads(raw)
         except Exception as exc:
             raise ExperimentPlanError(f"plan is not valid JSON: {exc}") from exc
         plan = self._validate_plan_dict(parsed, expected_plan_id=plan_id)
@@ -338,6 +431,8 @@ class ExperimentManager:
         return plan, plan_sha
 
     def list_plans(self) -> list[dict[str, Any]]:
+        if self.root.is_symlink() or self.plans_dir.is_symlink():
+            raise ExperimentPlanError("experiment root/plans directory must not be a symlink")
         if not self.plans_dir.is_dir():
             return []
         summaries: list[dict[str, Any]] = []
@@ -376,7 +471,8 @@ class ExperimentManager:
         if experiment_id is None:
             experiment_id = self._new_experiment_id(prefix)
         experiment_id = validate_identifier(experiment_id, kind="experiment")
-        if (self.store.experiments_dir / experiment_id).exists():
+        experiment_dir = self.store.experiments_dir / experiment_id
+        if experiment_dir.exists() or experiment_dir.is_symlink():
             raise ExperimentImmutableError(f"refusing to overwrite existing experiment snapshot: {experiment_id}")
         return experiment_id
 
@@ -388,117 +484,140 @@ class ExperimentManager:
         experiment_id: str,
         dataset_handle: FrozenDataset,
     ) -> tuple[list[str], dict[str, Any]]:
-        self.root.mkdir(parents=True, exist_ok=True)
-        work_parent = Path(tempfile.mkdtemp(prefix=".exp-work-", dir=str(self.root)))
-        output_dir = work_parent / "output"
-        output_dir.mkdir()
-        values = {
-            "dataset": str(dataset_handle.path),
-            "output_dir": str(output_dir),
-            "plan_id": plan_id,
-            "experiment_id": experiment_id,
-        }
-        resolved_command = resolve_command(plan["command"], values)
-        working_dir = Path(plan["working_dir"])
-        environment = os.environ.copy()
-        environment.update(
-            {
-                "QP_EXPERIMENT_ID": experiment_id,
-                "QP_PLAN_ID": plan_id,
-                "QP_DATASET_PATH": str(dataset_handle.path),
-                "QP_OUTPUT_DIR": str(output_dir),
+        root = ensure_root_dir(self.root).resolve()
+        work_parent = Path(tempfile.mkdtemp(prefix=".exp-work-", dir=str(root))).resolve()
+        try:
+            output_dir = work_parent / "output"
+            output_dir.mkdir()
+            values = {
+                "dataset": str(dataset_handle.path),
+                "output_dir": str(output_dir),
+                "plan_id": plan_id,
+                "experiment_id": experiment_id,
             }
-        )
-        started = time.monotonic()
-        stdout_bytes = b""
-        stderr_bytes = b""
-        exit_code: int | None = None
-        timed_out = False
-        failure_stage: str | None = None
-        failure_error: str | None = None
-        if not working_dir.is_dir():
-            failure_stage = "working_dir_missing"
-            failure_error = f"working_dir does not exist: {working_dir}"
-        else:
-            try:
-                completed = subprocess.run(
-                    resolved_command,
-                    cwd=str(working_dir),
-                    env=environment,
-                    capture_output=True,
-                    timeout=float(plan["timeout_seconds"]),
-                    check=False,
-                )
-            except subprocess.TimeoutExpired as exc:
-                timed_out = True
-                failure_stage = "timeout"
-                failure_error = f"command timed out after {plan['timeout_seconds']} seconds"
-                stdout_bytes = _to_bytes(exc.stdout)
-                stderr_bytes = _to_bytes(exc.stderr)
-            except OSError as exc:
-                failure_stage = "execute_error"
-                failure_error = f"failed to execute command: {exc}"
+            resolved_command = resolve_command(plan["command"], values)
+            working_dir = Path(plan["working_dir"])
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "QP_EXPERIMENT_ID": experiment_id,
+                    "QP_PLAN_ID": plan_id,
+                    "QP_DATASET_PATH": str(dataset_handle.path),
+                    "QP_OUTPUT_DIR": str(output_dir),
+                }
+            )
+            started = time.monotonic()
+            stdout_bytes = b""
+            stderr_bytes = b""
+            exit_code: int | None = None
+            timed_out = False
+            failure_stage: str | None = None
+            failure_error: str | None = None
+            if not working_dir.is_dir():
+                failure_stage = "working_dir_missing"
+                failure_error = f"working_dir does not exist: {working_dir}"
             else:
-                stdout_bytes = _to_bytes(completed.stdout)
-                stderr_bytes = _to_bytes(completed.stderr)
-                exit_code = completed.returncode
-                if exit_code != 0:
-                    failure_stage = "command_failed"
-                    failure_error = f"command exited with code {exit_code}"
-        duration_seconds = round(time.monotonic() - started, 6)
-        output_root = output_dir.resolve()
-        collected: dict[str, dict[str, Any]] = {}
-        missing_outputs: list[str] = []
-        invalid_outputs: list[str] = []
-        for name, relative in sorted(plan["outputs"].items()):
-            candidate = output_dir / relative
+                try:
+                    completed = subprocess.run(
+                        resolved_command,
+                        cwd=str(working_dir),
+                        env=environment,
+                        capture_output=True,
+                        timeout=float(plan["timeout_seconds"]),
+                        check=False,
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    timed_out = True
+                    failure_stage = "timeout"
+                    failure_error = f"command timed out after {plan['timeout_seconds']} seconds"
+                    stdout_bytes = _to_bytes(exc.stdout)
+                    stderr_bytes = _to_bytes(exc.stderr)
+                except (OSError, OverflowError, ValueError) as exc:
+                    failure_stage = "execute_error"
+                    failure_error = f"failed to execute command: {exc}"
+                else:
+                    stdout_bytes = _to_bytes(completed.stdout)
+                    stderr_bytes = _to_bytes(completed.stderr)
+                    exit_code = completed.returncode
+                    if exit_code != 0:
+                        failure_stage = "command_failed"
+                        failure_error = f"command exited with code {exit_code}"
+            duration_seconds = round(time.monotonic() - started, 6)
+            collected: dict[str, dict[str, Any]] = {}
+            missing_outputs: list[str] = []
+            invalid_outputs: list[str] = []
+            output_dir_valid = False
             try:
-                resolved_candidate = candidate.resolve()
-                resolved_candidate.relative_to(output_root)
-            except (OSError, ValueError):
-                invalid_outputs.append(name)
-                continue
-            if candidate.is_symlink() or any(
-                parent.is_symlink() for parent in candidate.parents if parent != output_dir and parent != work_parent
-            ):
-                invalid_outputs.append(name)
-                continue
-            if not candidate.exists():
-                missing_outputs.append(name)
-                continue
-            if not candidate.is_file():
-                invalid_outputs.append(name)
-                continue
-            collected[name] = {
-                "path": candidate,
-                "bytes": candidate.stat().st_size,
-                "sha256": sha256_file(candidate),
+                output_dir_valid = (
+                    not output_dir.is_symlink() and output_dir.is_dir() and output_dir.resolve() == output_dir
+                )
+            except OSError:
+                output_dir_valid = False
+            if not output_dir_valid:
+                invalid_outputs = sorted(plan["outputs"])
+                if failure_stage is None:
+                    failure_stage = "output_invalid"
+                    failure_error = "output directory is missing, replaced or symlinked"
+            else:
+                for name, relative in sorted(plan["outputs"].items()):
+                    candidate = output_dir
+                    escaped = False
+                    for part in relative.split("/"):
+                        candidate = candidate / part
+                        try:
+                            if candidate.is_symlink():
+                                escaped = True
+                                break
+                        except OSError:
+                            escaped = True
+                            break
+                    if escaped:
+                        invalid_outputs.append(name)
+                        continue
+                    try:
+                        if not candidate.exists():
+                            missing_outputs.append(name)
+                            continue
+                        if not candidate.is_file():
+                            invalid_outputs.append(name)
+                            continue
+                        resolved_candidate = candidate.resolve(strict=True)
+                        resolved_candidate.relative_to(output_dir)
+                        collected[name] = {
+                            "path": candidate,
+                            "bytes": candidate.stat().st_size,
+                            "sha256": sha256_file(candidate),
+                        }
+                    except (OSError, ValueError):
+                        invalid_outputs.append(name)
+            if failure_stage is None:
+                if missing_outputs:
+                    failure_stage = "output_missing"
+                    failure_error = f"declared outputs missing: {', '.join(missing_outputs)}"
+                elif invalid_outputs:
+                    failure_stage = "output_invalid"
+                    failure_error = f"declared outputs invalid: {', '.join(invalid_outputs)}"
+            success = failure_stage is None
+            result = {
+                "work_parent": work_parent,
+                "output_dir": output_dir,
+                "resolved_command": resolved_command,
+                "stdout_bytes": stdout_bytes,
+                "stderr_bytes": stderr_bytes,
+                "exit_code": exit_code,
+                "timed_out": timed_out,
+                "duration_seconds": duration_seconds,
+                "failure_stage": failure_stage,
+                "failure_error": failure_error,
+                "collected": collected,
+                "missing_outputs": missing_outputs,
+                "invalid_outputs": invalid_outputs,
+                "success": success,
             }
-        if failure_stage is None:
-            if missing_outputs:
-                failure_stage = "output_missing"
-                failure_error = f"declared outputs missing: {', '.join(missing_outputs)}"
-            elif invalid_outputs:
-                failure_stage = "output_invalid"
-                failure_error = f"declared outputs invalid: {', '.join(invalid_outputs)}"
-        success = failure_stage is None
-        result = {
-            "work_parent": work_parent,
-            "output_dir": output_dir,
-            "resolved_command": resolved_command,
-            "stdout_bytes": stdout_bytes,
-            "stderr_bytes": stderr_bytes,
-            "exit_code": exit_code,
-            "timed_out": timed_out,
-            "duration_seconds": duration_seconds,
-            "failure_stage": failure_stage,
-            "failure_error": failure_error,
-            "collected": collected,
-            "missing_outputs": missing_outputs,
-            "invalid_outputs": invalid_outputs,
-            "success": success,
-        }
-        return resolved_command, result
+            return resolved_command, result
+        except Exception:
+            shutil.rmtree(work_parent, ignore_errors=True)
+            raise
 
     def _record_execution(
         self,
@@ -538,6 +657,7 @@ class ExperimentManager:
             elif command_failed:
                 final_error = str(result["failure_error"] or "experiment failed")
             status = "succeeded" if final_error is None else "failed"
+            recorded_failure_stage = "reproduction_mismatch" if repro_failed else result["failure_stage"]
             if reproduction is not None:
                 reproduction = {**reproduction, "reproduced_status": status}
                 repro_file = meta_dir / "reproduction.json"
@@ -547,7 +667,7 @@ class ExperimentManager:
                 failure_payload: dict[str, Any] = {
                     "format": "qp-research-experiment-failure",
                     "schema_version": "1.0",
-                    "failure_stage": ("reproduction_mismatch" if repro_failed else result["failure_stage"]),
+                    "failure_stage": recorded_failure_stage,
                     "error": final_error,
                     "exit_code": result["exit_code"],
                     "timed_out": result["timed_out"],
@@ -579,7 +699,7 @@ class ExperimentManager:
                     "tags": list(plan["tags"]),
                     "exit_code": result["exit_code"],
                     "duration_seconds": result["duration_seconds"],
-                    "failure_stage": result["failure_stage"],
+                    "failure_stage": recorded_failure_stage,
                     "command_template": list(plan["command"]),
                     "working_dir": plan["working_dir"],
                     "outputs": {
@@ -699,7 +819,7 @@ class ExperimentManager:
         allow_code_version_mismatch: bool = False,
     ) -> dict[str, Any]:
         experiment_id = validate_identifier(experiment_id, kind="experiment")
-        source_report = self.store.verify_experiment(experiment_id)
+        source_report = self.verify_experiment(experiment_id)
         if not source_report["ok"]:
             raise ExperimentReproductionError(f"source experiment verification failed: {source_report['errors']!r}")
         original = self._read_original_metadata(experiment_id)
@@ -712,7 +832,7 @@ class ExperimentManager:
         plan_raw = plan_artifact.read_bytes()
         plan_sha = sha256_bytes(plan_raw)
         try:
-            plan_parsed = json.loads(plan_raw.decode("utf-8"))
+            plan_parsed = strict_json_loads(plan_raw)
         except Exception as exc:
             raise ExperimentReproductionError(f"source plan artifact is invalid JSON: {exc}") from exc
         plan_id = plan_parsed.get("plan_id") if isinstance(plan_parsed, Mapping) else None
@@ -864,20 +984,6 @@ class ExperimentManager:
             else:
                 mismatches.append({"field": "source_status", "expected": "succeeded|failed", "actual": original_status})
             matched = not mismatches and code_version_match
-            if (
-                not result["success"]
-                and original_status == "succeeded"
-                and not any(item.get("field") == "exit_status" for item in mismatches)
-            ):
-                mismatches.append(
-                    {
-                        "field": "exit_status",
-                        "expected": 0,
-                        "actual": result["exit_code"],
-                        "failure_stage": result["failure_stage"],
-                    }
-                )
-                matched = False
             reproduction = {
                 "format": REPRODUCTION_FORMAT,
                 "schema_version": REPRODUCTION_SCHEMA_VERSION,
@@ -924,7 +1030,10 @@ class ExperimentManager:
             raise ExperimentInputError(f"invalid status filter: {status!r}")
         if plan_id is not None:
             plan_id = validate_identifier(plan_id, kind="plan")
-        items = self.store.list_experiments()
+        try:
+            items = self.store.list_experiments()
+        except FreezeError as exc:
+            raise ExperimentError(f"experiment metadata is unreadable: {exc}") from exc
         filtered: list[dict[str, Any]] = []
         for item in items:
             parameters = item.get("parameters") if isinstance(item.get("parameters"), Mapping) else {}
@@ -949,8 +1058,13 @@ class ExperimentManager:
 
     def get_experiment(self, experiment_id: str) -> dict[str, Any]:
         experiment_id = validate_identifier(experiment_id, kind="experiment")
-        path = self.store.experiments_dir / experiment_id / "experiment.json"
-        if not path.is_file():
+        experiment_dir = self.store.experiments_dir / experiment_id
+        if self.root.is_symlink():
+            raise ExperimentError(f"experiment root must not be a symlink: {self.root}")
+        if self.store.experiments_dir.is_symlink() or experiment_dir.is_symlink():
+            raise ExperimentError(f"experiment path must not be a symlink: {experiment_id}")
+        path = experiment_dir / "experiment.json"
+        if path.is_symlink() or not path.is_file():
             raise ExperimentError(f"experiment not found: {experiment_id}")
         try:
             metadata, _, _ = read_json_file(path)
@@ -959,7 +1073,7 @@ class ExperimentManager:
         if not isinstance(metadata, dict):
             raise ExperimentError(f"experiment metadata is invalid: {experiment_id}")
         metadata = dict(metadata)
-        metadata["path"] = str(self.store.experiments_dir / experiment_id)
+        metadata["path"] = str(experiment_dir)
         return metadata
 
     # ------------------------------------------------------------ verification
@@ -978,12 +1092,18 @@ class ExperimentManager:
         path = self.plans_dir / f"{plan_id}.json"
         plan_sha: str | None = None
         validated_plan: dict[str, Any] | None = None
-        if not path.is_file() or path.is_symlink():
+        if self.root.is_symlink():
+            errors.append(_error("root_symlink", f"experiment root must not be a symlink: {self.root}"))
+        elif self.plans_dir.is_symlink():
+            errors.append(_error("plans_directory_symlink", f"plans directory must not be a symlink: {self.plans_dir}"))
+        elif path.is_symlink():
+            errors.append(_error("plan_symlink", f"plan file must not be a symlink: {plan_id}"))
+        elif not path.is_file():
             errors.append(_error("plan_missing", f"plan file missing: {plan_id}"))
         else:
             try:
                 raw = path.read_bytes()
-                parsed = json.loads(raw.decode("utf-8"))
+                parsed = strict_json_loads(raw)
                 validated_plan = self._validate_plan_dict(parsed, expected_plan_id=plan_id)
                 plan_sha = sha256_bytes(raw)
             except Exception as exc:
@@ -999,6 +1119,10 @@ class ExperimentManager:
             errors.append(_error("plan_duplicate_registration", f"duplicate plan registration events: {plan_id}"))
         elif plan_sha is not None:
             event = events[0]
+            if event.get("plan_id") != plan_id:
+                errors.append(_error("registry_event_invalid", "plan_registered event plan_id mismatch"))
+            for problem in _validate_registry_event(event, "plan_registered"):
+                errors.append(_error("registry_event_invalid", problem))
             if event.get("plan_sha256") != plan_sha:
                 errors.append(
                     _error(
@@ -1015,6 +1139,7 @@ class ExperimentManager:
                     "tags": validated_plan["tags"],
                     "dataset_id": validated_plan["dataset"]["dataset_id"],
                     "dataset_manifest_sha256": validated_plan["dataset"]["manifest_sha256"],
+                    "created_at": validated_plan["registered_at"],
                 }
                 for field, expected_value in expected_metadata.items():
                     if event.get(field) != expected_value:
@@ -1042,155 +1167,246 @@ class ExperimentManager:
             if base_report.get("ok"):
                 errors.append(_error("invalid_experiment_id", str(exc)))
             return {**base_report, "ok": False, "errors": errors}
+        if self.root.is_symlink() or self.store.experiments_dir.is_symlink():
+            return {**base_report, "ok": False, "errors": errors}
         experiment_dir = self.store.experiments_dir / experiment_id
+        if experiment_dir.is_symlink():
+            return {**base_report, "ok": False, "errors": errors}
         metadata_path = experiment_dir / "experiment.json"
-        if metadata_path.is_file() and not metadata_path.is_symlink():
+        metadata: dict[str, Any] | None = None
+        metadata_readable = False
+        if metadata_path.is_symlink():
+            if not any(item.get("code") == "experiment_file_symlink" for item in errors):
+                errors.append(_error("experiment_file_symlink", "experiment.json must not be a symlink"))
+        elif metadata_path.is_file():
             try:
-                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                parsed = strict_json_loads(metadata_path.read_text(encoding="utf-8"))
             except Exception:
-                metadata = None
-            if isinstance(metadata, dict):
-                parameters = metadata.get("parameters") if isinstance(metadata.get("parameters"), Mapping) else {}
-                if "plan_id" in parameters or "plan_sha256" in parameters:
-                    plan_id = parameters.get("plan_id")
-                    plan_sha = parameters.get("plan_sha256")
-                    if not isinstance(plan_id, str) or not isinstance(plan_sha, str):
+                parsed = None
+            if isinstance(parsed, dict):
+                metadata = parsed
+                metadata_readable = True
+        parameters = metadata.get("parameters") if isinstance(metadata, Mapping) else {}
+        if not isinstance(parameters, Mapping):
+            parameters = {}
+        artifacts_meta = metadata.get("artifacts") if isinstance(metadata, Mapping) else {}
+        if not isinstance(artifacts_meta, Mapping):
+            artifacts_meta = {}
+        markers = (
+            "plan_id" in parameters
+            or "plan_sha256" in parameters
+            or "plan.json" in artifacts_meta
+            or "reproduction.json" in artifacts_meta
+        )
+        registry_events: list[dict[str, Any]] = []
+        registry_ok = True
+        try:
+            registry_events = read_registry(self.root)
+        except ExperimentError as exc:
+            errors.append(_error("registry_invalid", f"registry is unreadable: {exc}"))
+            registry_ok = False
+        recorded_events = [
+            entry
+            for entry in registry_events
+            if entry.get("event") == "experiment_recorded" and entry.get("experiment_id") == experiment_id
+        ]
+        managed = bool(markers) or bool(recorded_events)
+        if managed:
+            if not markers:
+                errors.append(
+                    _error(
+                        "managed_metadata_invalid",
+                        "snapshot has managed artifacts/registry event but lacks managed parameters",
+                    )
+                )
+            plan_id: str | None = None
+            plan_sha: str | None = None
+            if isinstance(parameters.get("plan_id"), str):
+                try:
+                    plan_id = validate_identifier(parameters["plan_id"], kind="plan")
+                except ExperimentError as exc:
+                    errors.append(_error("managed_metadata_invalid", str(exc)))
+            elif "plan_id" in parameters:
+                errors.append(_error("managed_metadata_invalid", "plan_id must be a string"))
+            if isinstance(parameters.get("plan_sha256"), str) and _is_digest(parameters.get("plan_sha256")):
+                plan_sha = parameters["plan_sha256"]
+            elif "plan_sha256" in parameters:
+                errors.append(_error("managed_metadata_invalid", "plan_sha256 must be a SHA-256 digest"))
+            expected_kind = parameters.get("kind")
+            if expected_kind not in {"experiment", "reproduction"}:
+                errors.append(_error("managed_metadata_invalid", "managed kind must be experiment or reproduction"))
+            if markers and (plan_id is None or plan_sha is None):
+                errors.append(_error("managed_metadata_invalid", "managed experiment lacks valid plan_id/plan_sha256"))
+            if plan_id is not None and plan_sha is not None and metadata is not None:
+                plan_artifact = experiment_dir / "artifacts" / "plan.json"
+                if plan_artifact.is_symlink():
+                    errors.append(_error("plan_artifact_symlink", "snapshot plan.json artifact must not be a symlink"))
+                elif not plan_artifact.is_file():
+                    errors.append(_error("plan_artifact_missing", "managed snapshot lacks plan.json artifact"))
+                else:
+                    actual_plan_artifact_sha = sha256_file(plan_artifact)
+                    if actual_plan_artifact_sha != plan_sha:
                         errors.append(
-                            _error("managed_metadata_invalid", "managed experiment lacks plan_id/plan_sha256")
+                            _error(
+                                "plan_artifact_hash_mismatch",
+                                "snapshot plan.json artifact does not match parameters.plan_sha256",
+                                {"recorded": plan_sha, "actual": actual_plan_artifact_sha},
+                            )
                         )
+                registered_plan = self.plans_dir / f"{plan_id}.json"
+                if self.plans_dir.is_symlink() or registered_plan.is_symlink():
+                    errors.append(_error("plans_directory_symlink", "plans directory/plan file must not be a symlink"))
+                elif not registered_plan.is_file():
+                    errors.append(_error("plan_missing", f"registered plan file missing: {plan_id}"))
+                else:
+                    actual_plan_sha = sha256_file(registered_plan)
+                    if actual_plan_sha != plan_sha:
+                        errors.append(
+                            _error(
+                                "plan_hash_mismatch",
+                                f"registered plan file does not match snapshot plan hash: {plan_id}",
+                                {"recorded": plan_sha, "actual": actual_plan_sha},
+                            )
+                        )
+                plan_report = self.verify_plan(plan_id)
+                if not plan_report["ok"]:
+                    for item in plan_report["errors"]:
+                        errors.append({**item, "scope": "registered_plan"})
+            if recorded_events:
+                if len(recorded_events) > 1:
+                    errors.append(
+                        _error("experiment_duplicate_registry", "managed experiment has duplicate registry events")
+                    )
+                for registry_event in recorded_events:
+                    for problem in _validate_registry_event(registry_event, "experiment_recorded"):
+                        errors.append(_error("registry_event_invalid", problem))
+                registry_event = recorded_events[0]
+                if metadata is None or not metadata_readable:
+                    errors.append(
+                        _error("registry_event_without_snapshot", "registry event has no readable snapshot metadata")
+                    )
+                else:
+                    actual_record_sha = None if metadata_path.is_symlink() else sha256_file(metadata_path)
+                    if actual_record_sha is not None and registry_event.get("record_sha256") != actual_record_sha:
+                        errors.append(
+                            _error(
+                                "registry_record_hash_mismatch",
+                                "experiment.json does not match registry record digest",
+                                {"recorded": registry_event.get("record_sha256"), "actual": actual_record_sha},
+                            )
+                        )
+                    for field, labels in (
+                        ("plan_id", "plan_id"),
+                        ("plan_sha256", "plan_sha256"),
+                    ):
+                        if registry_event.get(field) != parameters.get(field):
+                            errors.append(_error(f"registry_{field}_mismatch", f"registry {labels} mismatch"))
+                    if registry_event.get("status") != metadata.get("status"):
+                        errors.append(_error("registry_status_mismatch", "registry status mismatch"))
+                    if registry_event.get("error") != metadata.get("error"):
+                        errors.append(_error("registry_status_mismatch", "registry error mismatch"))
+                    if registry_event.get("created_at") != metadata.get("created_at"):
+                        errors.append(_error("registry_created_at_mismatch", "registry created_at mismatch"))
+                    if registry_event.get("dataset_id") != metadata.get("dataset_id"):
+                        errors.append(_error("registry_dataset_mismatch", "registry dataset_id mismatch"))
+                    if registry_event.get("dataset_manifest_sha256") != metadata.get("dataset_manifest_sha256"):
+                        errors.append(_error("registry_dataset_mismatch", "registry dataset_manifest_sha256 mismatch"))
+                    if registry_event.get("kind") != expected_kind:
+                        errors.append(_error("registry_kind_mismatch", "registry kind mismatch"))
+                    if expected_kind == "reproduction":
+                        if registry_event.get("source_experiment_id") != parameters.get("source_experiment_id"):
+                            errors.append(_error("registry_source_mismatch", "registry source_experiment_id mismatch"))
+                        if registry_event.get("matched") != parameters.get("matched"):
+                            errors.append(_error("registry_source_mismatch", "registry matched mismatch"))
+                    elif (
+                        registry_event.get("matched") is not None
+                        or registry_event.get("source_experiment_id") is not None
+                    ):
+                        errors.append(_error("registry_source_mismatch", "non-reproduction registry source mismatch"))
+            elif markers and registry_ok:
+                errors.append(_error("experiment_not_in_registry", "managed experiment is missing from registry.jsonl"))
+            if expected_kind == "reproduction" and metadata is not None:
+                receipt_path = experiment_dir / "artifacts" / "reproduction.json"
+                if receipt_path.is_symlink():
+                    errors.append(_error("reproduction_receipt_invalid", "reproduction receipt must not be symlink"))
+                elif not receipt_path.is_file():
+                    errors.append(_error("reproduction_receipt_missing", "reproduction snapshot lacks receipt"))
+                else:
+                    try:
+                        receipt = strict_json_loads(receipt_path.read_text(encoding="utf-8"))
+                    except Exception as exc:
+                        errors.append(_error("reproduction_receipt_invalid", f"invalid receipt JSON: {exc}"))
                     else:
-                        try:
-                            validate_identifier(plan_id, kind="plan")
-                        except ExperimentError as exc:
-                            errors.append(_error("managed_metadata_invalid", str(exc)))
-                            plan_id = None
-                        if plan_id is not None:
-                            plan_artifact = experiment_dir / "artifacts" / "plan.json"
-                            if not plan_artifact.is_file() or plan_artifact.is_symlink():
-                                errors.append(
-                                    _error("plan_artifact_missing", "managed snapshot lacks plan.json artifact")
-                                )
-                            else:
-                                actual_plan_artifact_sha = sha256_file(plan_artifact)
-                                if actual_plan_artifact_sha != plan_sha:
-                                    errors.append(
-                                        _error(
-                                            "plan_artifact_hash_mismatch",
-                                            "snapshot plan.json artifact does not match parameters.plan_sha256",
-                                            {
-                                                "recorded": plan_sha,
-                                                "actual": actual_plan_artifact_sha,
-                                            },
-                                        )
-                                    )
-                            registered_plan = self.plans_dir / f"{plan_id}.json"
-                            if not registered_plan.is_file() or registered_plan.is_symlink():
-                                errors.append(_error("plan_missing", f"registered plan file missing: {plan_id}"))
-                            else:
-                                actual_plan_sha = sha256_file(registered_plan)
-                                if actual_plan_sha != plan_sha:
-                                    errors.append(
-                                        _error(
-                                            "plan_hash_mismatch",
-                                            f"registered plan file does not match snapshot plan hash: {plan_id}",
-                                            {"recorded": plan_sha, "actual": actual_plan_sha},
-                                        )
-                                    )
-                        try:
-                            registry_events = read_registry(self.root)
-                            recorded_events = [
-                                entry
-                                for entry in registry_events
-                                if entry.get("event") == "experiment_recorded"
-                                and entry.get("experiment_id") == experiment_id
-                            ]
-                            actual_record_sha = sha256_file(metadata_path)
-                            if not recorded_events:
-                                errors.append(
-                                    _error(
-                                        "experiment_not_in_registry",
-                                        "managed experiment is missing from registry.jsonl",
-                                    )
-                                )
-                            elif len(recorded_events) > 1:
-                                errors.append(
-                                    _error(
-                                        "experiment_duplicate_registry",
-                                        "managed experiment has duplicate registry events",
-                                    )
-                                )
-                            else:
-                                registry_event = recorded_events[0]
-                                if registry_event.get("record_sha256") != actual_record_sha:
-                                    errors.append(
-                                        _error(
-                                            "registry_record_hash_mismatch",
-                                            "experiment.json does not match registry record digest",
-                                            {
-                                                "recorded": registry_event.get("record_sha256"),
-                                                "actual": actual_record_sha,
-                                            },
-                                        )
-                                    )
-                                if registry_event.get("plan_id") != parameters.get("plan_id"):
-                                    errors.append(_error("registry_plan_mismatch", "registry plan_id mismatch"))
-                                if registry_event.get("plan_sha256") != parameters.get("plan_sha256"):
-                                    errors.append(_error("registry_plan_mismatch", "registry plan_sha256 mismatch"))
-                                if registry_event.get("status") != metadata.get("status"):
-                                    errors.append(_error("registry_status_mismatch", "registry status mismatch"))
-                                if registry_event.get("error") != metadata.get("error"):
-                                    errors.append(_error("registry_status_mismatch", "registry error mismatch"))
-                                if registry_event.get("dataset_id") != metadata.get("dataset_id"):
-                                    errors.append(_error("registry_dataset_mismatch", "registry dataset_id mismatch"))
-                                if registry_event.get("dataset_manifest_sha256") != metadata.get(
-                                    "dataset_manifest_sha256"
-                                ):
-                                    errors.append(
-                                        _error("registry_dataset_mismatch", "registry dataset_manifest_sha256 mismatch")
-                                    )
-                                expected_kind = parameters.get("kind")
-                                if registry_event.get("kind") != expected_kind:
-                                    errors.append(_error("registry_kind_mismatch", "registry kind mismatch"))
-                                if expected_kind == "reproduction":
-                                    if registry_event.get("source_experiment_id") != parameters.get(
-                                        "source_experiment_id"
-                                    ):
-                                        errors.append(
-                                            _error(
-                                                "registry_source_mismatch",
-                                                "registry source_experiment_id mismatch",
-                                            )
-                                        )
-                                    if registry_event.get("matched") != parameters.get("matched"):
-                                        errors.append(_error("registry_source_mismatch", "registry matched mismatch"))
-                        except ExperimentError as exc:
-                            errors.append(_error("registry_invalid", f"registry is unreadable: {exc}"))
-                    if parameters.get("kind") == "reproduction":
-                        receipt_path = experiment_dir / "artifacts" / "reproduction.json"
-                        if not receipt_path.is_file() or receipt_path.is_symlink():
-                            errors.append(_error("reproduction_receipt_missing", "reproduction snapshot lacks receipt"))
+                        if not isinstance(receipt, dict) or receipt.get("format") != REPRODUCTION_FORMAT:
+                            errors.append(_error("reproduction_receipt_invalid", "unexpected reproduction receipt"))
                         else:
-                            try:
-                                receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-                            except Exception as exc:
-                                errors.append(_error("reproduction_receipt_invalid", f"invalid receipt JSON: {exc}"))
-                            else:
-                                if not isinstance(receipt, dict) or receipt.get("format") != REPRODUCTION_FORMAT:
+                            if receipt.get("schema_version") != REPRODUCTION_SCHEMA_VERSION:
+                                errors.append(_error("reproduction_receipt_invalid", "receipt schema_version mismatch"))
+                            for key, expected_value in (
+                                ("source_experiment_id", parameters.get("source_experiment_id")),
+                                ("matched", parameters.get("matched")),
+                                ("code_version_match", parameters.get("code_version_match")),
+                                ("plan_id", plan_id),
+                                ("plan_sha256", plan_sha),
+                                ("dataset_id", metadata.get("dataset_id")),
+                                ("reproduced_status", metadata.get("status")),
+                            ):
+                                if receipt.get(key) != expected_value:
                                     errors.append(
-                                        _error("reproduction_receipt_invalid", "unexpected reproduction receipt")
+                                        _error(
+                                            "reproduction_receipt_invalid",
+                                            f"receipt {key} mismatch",
+                                        )
                                     )
-                                else:
-                                    if receipt.get("source_experiment_id") != parameters.get("source_experiment_id"):
-                                        errors.append(
-                                            _error(
-                                                "reproduction_receipt_invalid",
-                                                "receipt source_experiment_id mismatch",
-                                            )
+                            if parameters.get("matched") is True:
+                                if receipt.get("source_status") != metadata.get("status"):
+                                    errors.append(
+                                        _error(
+                                            "reproduction_receipt_invalid",
+                                            "receipt source_status mismatch for matched reproduction",
                                         )
-                                    if receipt.get("matched") != parameters.get("matched"):
-                                        errors.append(
-                                            _error("reproduction_receipt_invalid", "receipt matched flag mismatch")
-                                        )
+                                    )
+                            elif receipt.get("source_status") not in {"succeeded", "failed"}:
+                                errors.append(
+                                    _error(
+                                        "reproduction_receipt_invalid",
+                                        "receipt source_status is invalid",
+                                    )
+                                )
+                            if not isinstance(receipt.get("mismatches"), list):
+                                errors.append(
+                                    _error("reproduction_receipt_invalid", "receipt mismatches must be a list")
+                                )
+                            elif receipt.get("matched") is True and receipt["mismatches"]:
+                                errors.append(
+                                    _error(
+                                        "reproduction_receipt_invalid",
+                                        "matched receipt must not contain mismatches",
+                                    )
+                                )
+                            elif receipt.get("matched") is False and not receipt["mismatches"]:
+                                errors.append(
+                                    _error(
+                                        "reproduction_receipt_invalid",
+                                        "unmatched receipt must contain mismatches",
+                                    )
+                                )
+                            if not isinstance(receipt.get("expected_outputs"), Mapping) or not isinstance(
+                                receipt.get("actual_outputs"), Mapping
+                            ):
+                                errors.append(
+                                    _error("reproduction_receipt_invalid", "receipt outputs must be mappings")
+                                )
+                            elif (
+                                receipt.get("matched") is True
+                                and receipt["expected_outputs"] != receipt["actual_outputs"]
+                            ):
+                                errors.append(
+                                    _error(
+                                        "reproduction_receipt_invalid",
+                                        "matched receipt expected/actual outputs differ",
+                                    )
+                                )
         return {
             "ok": not errors,
             "errors": errors,
@@ -1202,9 +1418,43 @@ class ExperimentManager:
         errors: list[dict[str, Any]] = []
         plans: list[str] = []
         experiments: dict[str, dict[str, Any]] = {}
-        if self.root.is_dir():
+        root_usable = False
+        if self.root.is_symlink():
+            errors.append(_error("root_symlink", f"experiment root must not be a symlink: {self.root}"))
+        elif not self.root.exists():
+            errors.append(_error("root_missing", f"experiment root does not exist: {self.root}"))
+        elif not self.root.is_dir():
+            errors.append(_error("root_not_directory", f"experiment root is not a directory: {self.root}"))
+        else:
+            root_usable = True
             for path in sorted(self.root.iterdir()):
-                if path.name in {"registry.jsonl", "audit.jsonl", "experiments", "plans"} or path.name.startswith("."):
+                if path.name.startswith("."):
+                    continue
+                if path.name in {"registry.jsonl", "audit.jsonl", "experiments", "plans"}:
+                    if path.is_symlink():
+                        errors.append(
+                            _error(
+                                "root_symlink_entry",
+                                f"symlink entry is not allowed in experiment root: {path.name}",
+                                details={"entry": path.name},
+                            )
+                        )
+                    elif path.name in {"registry.jsonl", "audit.jsonl"} and not path.is_file():
+                        errors.append(
+                            _error(
+                                "root_unexpected_entry",
+                                f"expected regular file in experiment root: {path.name}",
+                                details={"entry": path.name},
+                            )
+                        )
+                    elif path.name in {"experiments", "plans"} and not path.is_dir():
+                        errors.append(
+                            _error(
+                                "root_unexpected_entry",
+                                f"expected directory in experiment root: {path.name}",
+                                details={"entry": path.name},
+                            )
+                        )
                     continue
                 errors.append(
                     _error(
@@ -1214,7 +1464,7 @@ class ExperimentManager:
                     )
                 )
         try:
-            registry_events = read_registry(self.root)
+            registry_events = read_registry(self.root) if root_usable else []
         except ExperimentError as exc:
             errors.append(_error("registry_invalid", f"registry is unreadable: {exc}"))
             registry_events = []
@@ -1237,7 +1487,10 @@ class ExperimentManager:
             else:
                 errors.append(_error("registry_invalid", f"unknown registry event: {event!r}"))
         plan_files: set[str] = set()
-        if self.plans_dir.is_dir():
+        if root_usable and self.plans_dir.is_symlink():
+            if not any(item.get("code") == "root_symlink_entry" for item in errors):
+                errors.append(_error("plans_directory_symlink", "plans directory must not be a symlink"))
+        elif root_usable and self.plans_dir.is_dir():
             for path in sorted(self.plans_dir.iterdir()):
                 if path.name.startswith("."):
                     continue
@@ -1259,6 +1512,9 @@ class ExperimentManager:
                 else:
                     plans.append(plan_id)
         for plan_id in sorted(plan_events):
+            for event in plan_events[plan_id]:
+                for problem in _validate_registry_event(event, "plan_registered"):
+                    errors.append(_error("registry_event_invalid", problem, details={"plan_id": plan_id}))
             if plan_id not in plan_files:
                 errors.append(
                     _error("plan_missing", f"registered plan file is missing: {plan_id}", details={"plan_id": plan_id})
@@ -1273,16 +1529,20 @@ class ExperimentManager:
                 )
         audit_entries: list[dict[str, Any]] = []
         audit_ids: set[str] = set()
-        try:
-            audit_entries = self.store._audit_entries()
-        except Exception as exc:
-            errors.append(_error("audit_invalid", f"audit.jsonl is unreadable: {exc}"))
-        for entry in audit_entries:
-            experiment_id = entry.get("experiment_id") if isinstance(entry, dict) else None
-            if isinstance(experiment_id, str):
-                audit_ids.add(experiment_id)
+        if root_usable:
+            try:
+                audit_entries = self.store._audit_entries()
+            except Exception as exc:
+                errors.append(_error("audit_invalid", f"audit.jsonl is unreadable: {exc}"))
+            for entry in audit_entries:
+                experiment_id = entry.get("experiment_id") if isinstance(entry, dict) else None
+                if isinstance(experiment_id, str):
+                    audit_ids.add(experiment_id)
         experiment_ids: set[str] = set()
-        if self.store.experiments_dir.is_dir():
+        if root_usable and self.store.experiments_dir.is_symlink():
+            if not any(item.get("code") == "root_symlink_entry" for item in errors):
+                errors.append(_error("experiments_directory_symlink", "experiments directory must not be a symlink"))
+        elif root_usable and self.store.experiments_dir.is_dir():
             for path in sorted(self.store.experiments_dir.iterdir()):
                 if path.name.startswith("."):
                     continue

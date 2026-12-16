@@ -48,16 +48,23 @@
   `plan.json`/`stdout.log`/`stderr.log`/`failure.json`/`reproduction.json`
   冲突），值为不含 `..`、绝对路径、反斜杠、控制字符的相对路径；
 - `parameters`：严格 JSON 值（拒绝非有限浮点数/NaN/Inf 与非法对象键）；
-- `timeout_seconds`：正有限数；`working_dir`：绝对路径；
+- `timeout_seconds`：正有限数且不超过 365 天（31,536,000 秒，避免子进程
+  超时转换溢出）；`working_dir`：绝对路径；
 - `code_version`：非空映射（默认采集所在 `working_dir` 的 git 提交与
   `dirty` 布尔值，非 git 目录记录 `{"vcs":"none"}`）；
 - `registered_at`：UTC 时间。
+
+登记在落盘前用与加载相同的计划校验器复核最终对象（包含 `hypothesis`/
+`protocol` 控制字符、超时上限等），任何不合法输入都在写入计划或账本前拒绝。
+root、`plans/` 及计划文件路径禁止符号链接，账本使用 `O_NOFOLLOW` 追加。
 
 `root/registry.jsonl` 为追加式登记账本：每个计划登记追加一条
 `plan_registered`（含 `plan_sha256` 及计划元数据），每次快照记录追加一条
 `experiment_recorded`（含 `experiment_id`、`plan_id`、`plan_sha256`、
 `record_sha256`、状态、数据集哈希、复现来源/matched 等）。同一 `plan_id`
-不可重复登记；计划文件/账本缺失或篡改由校验器发现。
+不可重复登记；计划文件/账本缺失或篡改由校验器发现。账本每行都必须是带
+`format`/`schema_version`/`event`/`created_at` 的合法事件对象，未知事件或
+格式直接拒绝。
 
 ### 2.2 运行与失败归档
 
@@ -69,10 +76,13 @@
    执行解析后的命令，注入 `QP_EXPERIMENT_ID`、`QP_PLAN_ID`、
    `QP_DATASET_PATH`、`QP_OUTPUT_DIR`；捕获 stdout/stderr 字节、退出码、
    耗时与超时（超时杀死子进程并保留其中已捕获输出）；
-3. 收集声明的输出（拒绝符号链接/路径逃逸），计算 SHA-256 与字节数；
+3. 收集声明的输出：确认临时输出目录仍是 root 内的真实目录（未缺失、未被
+   替换、非符号链接），从输出目录到每个声明输出路径逐段拒绝符号链接，
+   拒绝路径逃逸/非普通文件，计算 SHA-256 与字节数；
 4. 通过 `ExperimentStore.record` 写入不可变快照（含
    `plan.json`、`stdout.log`、`stderr.log`、全部已产生的输出产物），随后
-   在 `registry.jsonl` 追加快照事件；最终清理临时目录。
+   在 `registry.jsonl` 追加快照事件；最终清理临时目录。任何执行/归档阶段
+   异常都会清理本次临时目录。
 
 以下任一情况均记为 `failed` 快照，并追加结构化 `failure.json`（含
 `failure_stage`、`error`、`exit_code`、`timed_out`、解析后命令、工作目录、
@@ -81,7 +91,8 @@
 - `command_failed`：退出码非零；
 - `timeout`：超过 `timeout_seconds`；
 - `output_missing`：退出码为 0 但缺少声明的输出；
-- `output_invalid`：输出路径逃逸或不是普通文件；
+- `output_invalid`：输出路径逃逸、不是普通文件、为符号链接，或输出目录
+  被命令删除/替换/符号链接化；
 - `execute_error`/`working_dir_missing`：命令启动失败或工作目录消失。
 
 失败快照与成功快照一样受 `ExperimentStore` 的写一次/审计保护，部分已产生的
@@ -93,9 +104,11 @@
 
 `reproduce(source_experiment_id, new_experiment_id=..., dataset=..., code_version=..., allow_code_version_mismatch=False)`：
 
-1. 先校验来源快照（`ExperimentStore.verify_experiment`），要求来源快照的
-   `artifacts/plan.json` 存在且哈希与快照 `parameters.plan_sha256` 一致；
-   缺少计划产物的旧式/手工快照不能宣称可完整复现，直接拒绝；
+1. 先通过统一的 `ExperimentManager.verify_experiment` 校验来源快照（包含
+   `ExperimentStore` 审计/产物校验、受管计划文件、登记账本与复现回执），
+   再要求来源快照的 `artifacts/plan.json` 存在且哈希与快照
+   `parameters.plan_sha256` 一致；缺少计划产物的旧式/手工快照不能宣称
+   可完整复现，直接拒绝；
 2. 数据集必须与来源快照的 `dataset_id`/`dataset_content_sha256`/
    `dataset_manifest_sha256` 一致（允许传同一冻结数据集的其他已校验路径）；
 3. 默认要求当前 `code_version` 与来源快照完全一致，否则拒绝执行；使用
@@ -109,7 +122,7 @@
 5. 写入新的不可变复现快照，含 `reproduction.json` 回执（来源快照 SHA-256、
    `plan_sha256`、原始/当前代码版本、期望/实际输出哈希、差异列表、`matched`）；
    - 一致时快照状态沿用命令结果（来源成功则成功；复现失败来源一致时为 failed
-     且 `matched=true`），不写 `failure.json` 的差异部分；
+     且 `matched=true`，仍保留该失败运行的 `failure.json` 但不写复现差异）；
    - 不一致时记为 `failed` 并带 `failure.json`（`failure_stage` 为
      `reproduction_mismatch` 时保留差异与底层失败阶段），`registry.jsonl` 中
      `matched=false`；
@@ -122,15 +135,22 @@
   `ExperimentStore` 快照与计划；兼容同 root 下由旧 `ExperimentStore.record`
   或现有研究 CLI 直接写入的未管理快照（仅做基础校验/列表/失败查询），它们没有
   计划产物，不能被 `reproduce`，也不会被伪装为可复现实验。
-- `verify_plan(plan_id)`：检查计划文件存在/格式/字段、与 `registry.jsonl`
-  `plan_registered` 的哈希与登记元数据一致、重复登记。
+- `verify_plan(plan_id)`：检查计划文件存在/格式/字段、拒绝 root/plans/计划
+  文件符号链接、与 `registry.jsonl` `plan_registered` 的哈希、事件结构、
+  登记元数据与时间一致、重复登记。
 - `verify_experiment(experiment_id)`：在 `ExperimentStore` 校验（快照
-  `experiment.json` 与审计摘要、产物/结果大小与 SHA-256、额外文件/目录、
-  审计重复与字段一致性、路径逃逸）基础上，对受管快照额外检查
-  `plan.json` 产物、计划文件、登记账本事件（记录摘要、计划哈希、状态、
-  错误、数据集、类型、复现来源/matched）以及 `reproduction.json` 回执。
-- `verify_inventory()`：扫描 root 的计划、实验目录、审计与登记账本，报告
-  缺失/孤立/重复/篡改/意外条目；返回机器可读报告与错误码列表。
+  `experiment.json` 严格 JSON 解析、非有限数值拒绝、审计逐行结构与字段校验、
+  摘要、产物/结果大小与 SHA-256、额外文件/目录、路径逃逸、root/实验目录/
+  元数据符号链接拒绝）基础上，无论是否带计划标记，只要存在该实验的
+  `experiment_recorded` 账本事件就按受管快照完整校验；检查 `plan.json`
+  产物、计划文件与计划登记、登记账本事件的摘要/计划哈希/状态/错误/时间/
+  数据集/类型/复现来源/matched 一致性，以及 `reproduction.json` 回执字段、
+  差异列表和输出映射一致性。剥离受管参数伪装旧快照会被账本/计划产物发现。
+- `verify_inventory()`：root 不存在/非目录/为符号链接均判失败；拒绝 root
+  内 `plans`/`experiments`/文件符号链接；扫描计划、实验目录、审计与登记账本，
+  报告缺失/孤立/重复/篡改/意外条目；返回机器可读报告与错误码列表。
+- CLI 始终输出严格 JSON；对旧式快照中的 NaN/Infinity 或任意执行/序列化异常
+  返回 `{"ok": false, "error": ...}` 与非零退出码，不抛出 traceback。
 
 ### 2.5 CLI
 
@@ -161,17 +181,57 @@ CLI 与 API 均支持 `--dataset`（同一冻结数据集的另一路径）与
 
 ## 3. 测试与验证
 
-- 新增 `app/backend/tests/test_experiment_management.py`：计划不可变/重复
-  与非法 spec、成功运行与产物/过滤、失败归档（退出码/日志/缺失输出/超时）、
-  失败来源复现匹配、成功复现与产物不一致/代码版本不一致/数据集不匹配/篡改
-  来源拒绝、登记账本篡改/额外计划文件/额外目录检测、旧未管理快照兼容、
-  CLI 全流程退出码与输出。
-- 新增 `app/backend/tests/test_experiment_management_properties.py`：
+- 新增 `app/backend/tests/test_experiment_management.py`（8 项）：计划不可变/
+  重复与非法 spec、成功运行与产物/过滤、失败归档（退出码/日志/缺失输出/
+  超时）、失败来源复现匹配、成功复现与产物不一致/代码版本不一致/数据集不
+  匹配/篡改来源拒绝、登记账本篡改/额外计划文件/额外目录检测、旧未管理快照
+  兼容、CLI 全流程退出码与输出。
+- 新增 `app/backend/tests/test_experiment_management_review.py`（10 项）：
+  针对独立审查反例的回归测试——输出目录/输出文件符号链接逃逸、快照目录/
+  `experiment.json` 符号链接、剥离受管标记但残留账本事件、畸形审计行与伪造
+  重复账本事件、root/plans/registry 边界符号链接、控制字符与超大超时登记前
+  拒绝、`dataset=None`、统一来源校验后才能复现、旧快照 NaN 时 CLI 严格 JSON
+  错误、缺失 root 校验失败、账本格式篡改拒绝。
+- 新增 `app/backend/tests/test_experiment_management_properties.py`（4 项）：
   Hypothesis 属性测试覆盖命令占位符只从声明值解析、输出相对路径安全校验、
-  严格 JSON 有限数值往返、标识符拒绝路径/控制字符。
+  严格 JSON 有限数值往返（以结构化 `parse_constant` 验证，不依赖文本子串）、
+  标识符拒绝路径/控制字符；8 个不同 Hypothesis seed 均通过。
 - 既有 `test_research_freeze.py`/`test_research_freeze_review.py` 全部保留
-  并通过；`ruff check`/`ruff format --check` 通过。
-- 最终全量 WSL 后端/资产回归与 CI 结果见交付回执。
+  并通过；上述定向测试 **41 passed**；`ruff check app/backend` 与
+  `ruff format --check app/backend` 通过。
+- 独立对抗审查（首轮）在提交
+  `0a467360f113dfffd8bc12bb13994705e30352dd` 上确认并复现了输出目录符号
+  链接逃逸、快照/边界符号链接、剥离受管标记绕过、畸形审计/伪造账本、注册
+  与加载校验不一致、超大超时溢出及复现未走完整来源校验等问题并判 REJECT；
+  修复提交新增上述 10 项回归测试并逐项复验审查脚本。最终增量审查与全量
+  WSL/CI 结果见交付回执。
+- 全量 WSL 后端/资产回归入口（首轮实现提交
+  `0a467360f113dfffd8bc12bb13994705e30352dd`）：**1454 passed, 7 warnings**，
+  退出码 0；修复后最终提交结果见交付回执。
+- 真实 WSL 研究环境验证（目录
+  `/home/quant/quant-runs/experiment-management-20261216`，不写回仓库/冻结数据）：
+  - 计划 `plan-real-stats-v2-repro-20261216`（`plan_sha256`
+    `7e47466348a15bb1508c5de070d231d48c727f1a7e7bfe3e3b110658139d8807`）运行
+    `exp-real-stats-v2-run-20261216` 成功，输出 `stats-report-repro.json`
+    SHA-256 `24f94a04c75623fe741b1f4b621bd9022995d485c861c1bae5629bb1423f475a`
+    （93,934 字节），与既有已验证 `stats-report-v2.json` 逐字节一致。
+  - 复现 `exp-real-stats-v2-repro-20261216`：`matched=true`、
+    `code_version_match=true`、输出哈希同为
+    `24f94a04c75623fe741b1f4b621bd9022995d485c861c1bae5629bb1423f475a`，
+    记录摘要 `d6c6afb25ac1ffd4fedb1538fcba84debaa1c730a7bda1a149f8a2d9df4e0549`；
+    `reproduction.json` 回执 SHA-256
+    `6e2c235e65b4d2ec80f4e6ae6651fbb4b851f04f5958786c59b300c8275893e0`。
+  - 真实失败归档 `exp-real-failure-archive-20261216`：命令退出码 3，保留部分输出
+    `partial.txt`（SHA-256
+    `f6e4db2ea4a5020deccc453336546349aa58a7f9e13f2f90d46a992a57a95dc3`）、
+    stdout/stderr 日志与 `failure.json`（`failure_stage=command_failed`、
+    `exit_code=3`、`missing_outputs=["missing.txt"]`）。
+  - 三个快照 `code_version` 均为
+    `{"vcs":"git","revision":"0a467360f113dfffd8bc12bb13994705e30352dd","dirty":false}`；
+    `verify_inventory()` 返回 `ok=true`（2 个不可变计划、3 个快照，其中 1 个失败），
+    `plan-real-failure-archive-20261216` 计划 SHA-256
+    `c3ea5578caa9ea9f0a28ca15ac55f40f60f427652727589a410bdaa673dafdcf`。
+- CI 结果与最终增量复验结果见交付回执。
 
 ## 4. 边界与说明
 
@@ -184,7 +244,9 @@ CLI 与 API 均支持 `--dataset`（同一冻结数据集的另一路径）与
   跨环境复现需保证相同依赖和必要环境；输出哈希不一致会被检测并归档，不会
   静默放过。
 - 管理器不提供 shell 执行、不自动安装依赖、不隔离网络/系统资源；超时使用
-  `subprocess` 超时杀死子进程，不保证清理命令自行派生的后台进程。
+  `subprocess` 超时杀死子进程，不保证清理命令自行派生的后台进程；超时上限
+  365 天。root 及其 `plans/`、`experiments/`、账本、计划/快照路径拒绝符号
+  链接，写入使用 `O_NOFOLLOW` 与文件描述符 `fchmod` 缩小竞态窗口。
 - 现有研究重算/统计验证 CLI 直接调用 `ExperimentStore` 写入的快照仍按旧式
   兼容处理；推荐后续通过 `ExperimentManager` 登记计划并运行/复现，旧快照缺
   计划产物时不视为完整可复现。

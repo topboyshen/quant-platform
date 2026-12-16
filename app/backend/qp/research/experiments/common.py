@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import stat
 import string
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -21,6 +22,7 @@ REPRODUCTION_FORMAT = "qp-research-experiment-reproduction"
 REPRODUCTION_SCHEMA_VERSION = "1.0"
 REGISTRY_FORMAT = "qp-research-experiment-registry"
 REGISTRY_SCHEMA_VERSION = "1.0"
+MAX_TIMEOUT_SECONDS = 365 * 24 * 3600
 
 PLACEHOLDERS = frozenset({"dataset", "output_dir", "plan_id", "experiment_id"})
 RESERVED_ARTIFACTS = frozenset({"plan.json", "stdout.log", "stderr.log", "failure.json", "reproduction.json"})
@@ -29,6 +31,57 @@ _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 def sha256_bytes(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {token}")
+
+
+def strict_json_loads(raw: bytes | str) -> Any:
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    return json.loads(text, parse_constant=_reject_json_constant)
+
+
+def validate_timeout_seconds(value: Any) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ExperimentInputError("timeout_seconds must be a positive finite number")
+    try:
+        as_float = float(value)
+    except OverflowError as exc:
+        raise ExperimentInputError("timeout_seconds is too large") from exc
+    if not math.isfinite(as_float) or as_float <= 0:
+        raise ExperimentInputError("timeout_seconds must be a positive finite number")
+    if as_float > MAX_TIMEOUT_SECONDS:
+        raise ExperimentInputError(f"timeout_seconds exceeds maximum of {MAX_TIMEOUT_SECONDS} seconds")
+    return value
+
+
+def ensure_root_dir(root: Path) -> Path:
+    root = Path(root)
+    if root.is_symlink():
+        raise ExperimentInputError(f"experiment root must not be a symlink: {root}")
+    if root.exists() and not root.is_dir():
+        raise ExperimentInputError(f"experiment root is not a directory: {root}")
+    root.mkdir(parents=True, exist_ok=True)
+    if root.is_symlink() or not root.is_dir():
+        raise ExperimentInputError(f"experiment root is not a real directory: {root}")
+    return root
+
+
+def ensure_no_symlink_components(root: Path, target: Path) -> None:
+    root_abs = Path(os.path.abspath(root))
+    target_abs = Path(os.path.abspath(target))
+    try:
+        relative = target_abs.relative_to(root_abs)
+    except ValueError as exc:
+        raise ExperimentInputError(f"path escapes experiment root: {target}") from exc
+    if root_abs.is_symlink() or not root_abs.is_dir():
+        raise ExperimentInputError(f"experiment root must be a real directory: {root_abs}")
+    current = root_abs
+    for part in relative.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ExperimentInputError(f"symlink path component is not allowed: {current}")
 
 
 def validate_identifier(value: Any, *, kind: str = "experiment") -> str:
@@ -195,24 +248,36 @@ def validate_working_dir(value: Any) -> str:
 def write_immutable_bytes(path: Path, payload: bytes, *, root: Path) -> None:
     path = Path(path)
     root = Path(root)
+    ensure_root_dir(root)
+    ensure_no_symlink_components(root, path)
+    if path.parent.exists() and (path.parent.is_symlink() or not path.parent.is_dir()):
+        raise ExperimentImmutableError(f"immutable parent is not a real directory: {path.parent}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        path.relative_to(root)
-    except ValueError as exc:
-        raise ExperimentInputError(f"immutable path escapes root: {path}") from exc
+    ensure_no_symlink_components(root, path)
     if path.exists() or path.is_symlink():
         raise ExperimentImmutableError(f"refusing to overwrite immutable file: {path}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
     try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        descriptor = os.open(path, flags, 0o644)
     except FileExistsError as exc:
         raise ExperimentImmutableError(f"refusing to overwrite immutable file: {path}") from exc
+    except OSError as exc:
+        raise ExperimentImmutableError(f"cannot create immutable file {path}: {exc}") from exc
     try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise ExperimentImmutableError(f"immutable target is not a regular file: {path}")
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(path, 0o444)
+            os.fchmod(handle.fileno(), 0o444)
     except Exception:
+        if "descriptor" in locals():
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
         try:
             path.unlink()
         except OSError:
@@ -227,44 +292,66 @@ def read_json_file(path: Path) -> tuple[Any, bytes, str]:
     raw = path.read_bytes()
     digest = sha256_bytes(raw)
     try:
-        parsed = json.loads(raw.decode("utf-8"))
+        parsed = strict_json_loads(raw)
     except Exception as exc:
         raise ExperimentError(f"invalid JSON in {path}: {exc}") from exc
     return parsed, raw, digest
 
 
 def append_registry_event(root: Path, event: Mapping[str, Any]) -> None:
-    root = Path(root)
-    root.mkdir(parents=True, exist_ok=True)
+    root = ensure_root_dir(Path(root))
     normalized = validate_json_value(dict(event), path="$.registry_event")
     line = (strict_json_dumps(normalized) + "\n").encode("utf-8")
     registry = root / "registry.jsonl"
-    descriptor = os.open(registry, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    ensure_no_symlink_components(root, registry)
+    if registry.is_symlink():
+        raise ExperimentImmutableError(f"registry.jsonl must not be a symlink: {registry}")
+    if registry.exists() and not registry.is_file():
+        raise ExperimentImmutableError(f"registry.jsonl is not a regular file: {registry}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     try:
+        descriptor = os.open(registry, flags, 0o644)
+    except OSError as exc:
+        raise ExperimentImmutableError(f"cannot append registry.jsonl safely: {exc}") from exc
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise ExperimentImmutableError(f"registry.jsonl is not a regular file: {registry}")
         offset = 0
         while offset < len(line):
             offset += os.write(descriptor, line[offset:])
         os.fsync(descriptor)
+        os.fchmod(descriptor, 0o644)
     finally:
         os.close(descriptor)
-    os.chmod(registry, 0o644)
 
 
 def read_registry(root: Path) -> list[dict[str, Any]]:
-    path = Path(root) / "registry.jsonl"
+    root = Path(root)
+    if root.is_symlink():
+        raise ExperimentError(f"experiment root must not be a symlink: {root}")
+    path = root / "registry.jsonl"
+    if path.is_symlink():
+        raise ExperimentError(f"registry.jsonl must not be a symlink: {path}")
     if not path.exists():
         return []
-    if path.is_symlink() or not path.is_file():
+    if not path.is_file():
         raise ExperimentError(f"invalid registry path: {path}")
     entries: list[dict[str, Any]] = []
     for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
             continue
         try:
-            entry = json.loads(line)
+            entry = strict_json_loads(line)
         except Exception as exc:
             raise ExperimentError(f"invalid registry JSON on line {line_number}: {exc}") from exc
         if not isinstance(entry, dict) or not isinstance(entry.get("event"), str):
             raise ExperimentError(f"registry line {line_number} is not an event mapping")
+        if entry.get("format") != REGISTRY_FORMAT:
+            raise ExperimentError(f"registry line {line_number} has unexpected format")
+        if entry.get("schema_version") != REGISTRY_SCHEMA_VERSION:
+            raise ExperimentError(f"registry line {line_number} has unexpected schema_version")
+        if entry.get("event") not in {"plan_registered", "experiment_recorded"}:
+            raise ExperimentError(f"registry line {line_number} has unknown event")
         entries.append(entry)
     return entries

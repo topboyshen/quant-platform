@@ -9,8 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from ..freeze.errors import FreezeError
-from .errors import ExperimentError, ExperimentInputError
+from .errors import ExperimentInputError
 from .manager import ExperimentManager
 
 
@@ -79,8 +78,13 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _emit(payload: Any) -> None:
-    print(json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False))
+def _emit(payload: Any) -> bool:
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
+    except Exception:
+        return False
+    print(encoded)
+    return True
 
 
 def _manager(root: str | None) -> ExperimentManager:
@@ -236,10 +240,18 @@ def main(argv: list[str] | None = None) -> int:
             payload, code = _handle_verify(manager, args)
         else:
             raise ExperimentInputError(f"unknown command: {args.command}")
-    except (ExperimentError, FreezeError, OSError, ValueError, TypeError) as exc:
+    except Exception as exc:
         _emit({"ok": False, "error": str(exc), "error_type": type(exc).__name__})
         return 1
-    _emit(payload)
+    if not _emit(payload):
+        _emit(
+            {
+                "ok": False,
+                "error": "result is not strict JSON serializable",
+                "error_type": "SerializationError",
+            }
+        )
+        return 1
     return code
 
 

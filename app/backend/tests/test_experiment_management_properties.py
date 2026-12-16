@@ -112,8 +112,12 @@ JSON_VALUE = st.recursive(
 def test_strict_json_validation_roundtrips_finite_json_and_rejects_nonfinite(value):
     normalized = validate_json_value(value)
     encoded = strict_json_dumps(normalized)
-    assert json.loads(encoded) == normalized
-    assert "NaN" not in encoded and "Infinity" not in encoded
+
+    def _reject_constant(token):
+        raise AssertionError(f"non-finite JSON constant emitted: {token}")
+
+    decoded = json.loads(encoded, parse_constant=_reject_constant)
+    assert decoded == normalized
     for bad in (float("nan"), float("inf"), float("-inf")):
         with pytest.raises(ExperimentInputError):
             validate_json_value({"nested": [bad]})

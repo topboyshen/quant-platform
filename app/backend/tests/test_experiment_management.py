@@ -321,6 +321,7 @@ def test_reproduce_matches_outputs_and_detects_mismatches(tmp_path):
     mismatch = manager.reproduce("exp-a", new_experiment_id="exp-b", code_version=dict(CODE_VERSION))
     assert mismatch["status"] == "failed"
     assert mismatch["parameters"]["matched"] is False
+    assert mismatch["parameters"]["failure_stage"] == "reproduction_mismatch"
     assert "reproduction_mismatch" in (mismatch["error"] or "")
     mismatch_dir = Path(mismatch["path"])
     assert (mismatch_dir / "artifacts" / "failure.json").is_file()
