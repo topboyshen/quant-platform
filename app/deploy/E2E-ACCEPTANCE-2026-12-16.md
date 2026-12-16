@@ -29,24 +29,25 @@
 - **EOD 运行 + 目标决策（`/signals` 页面，`runs`）**
   - 2 条运行事件（`880001` success/emitted、`880002` partial/blocked），覆盖日期、
     尝试次、状态、结论、信号/放行/拦截计数等 8 个渲染列。
-  - 每次运行对应 5 条目标决策事件（3 + 2）：覆盖 `allowed/blocked/data_failed/no_trigger`、
+  - 两次运行共对应 6 条目标决策事件（3 + 3）：覆盖 `allowed/blocked/data_failed/no_trigger`、
     不同风险处理/风险等级/原因、缺失 `reference_close`、无风险等级等分支。
   - Playwright 点击每个运行行打开抽屉，逐条核对 API `/api/signals/runs/{id}` 与抽屉
     “目标决策”表的 5 列（代码/名称/状态/风控/原因）；每条决策都按事件键核对。
 - **结果事件（`/signals/outcomes` 页面，`outcomes`）**
-  - 7 条结果事件覆盖 5 个决策、horizon 1/3/5、blocked/allowed/no_trigger/data_failed
+  - 8 条结果事件覆盖 6 个决策、horizon 1/3/5、blocked/allowed/no_trigger/data_failed
     对应的收益角色（可执行/未过闸反事实/非信号研究）、已批准/未批准、已成交/未成交、
     缺失收益/基准/超额、以及入学依据 `consistent`（多 horizon 一致）、`insufficient`
     （单 horizon/无已成交）与 `conflict`（entry_open/entry_fill 跨 horizon 冲突）。
   - 逐事件核对 12 个渲染列：代码、名称、决策日、持有、收益角色、记录净收益、获准记录
     收益、确认成交收益（未校验）、基准、超额、成交、入场依据文本（含冲突明细行）。
 - **规则影子样本（`/signals/rule-shadow` 页面，`rule_shadow`）**
-  - 2 条 `qp-swing.v2` 样本及 4 条 forward outcome：覆盖 warning/critical 风险标签、
-    量比数值/缺失、已成交不同收益、未成交、缺失 horizon 的“待到期”、反事实收益文本及
-    头部统计 `共 2 条 · 结果 4 条 · 最后样本 2025-05-07`。
+  - 2 条 `qp-swing.v2` 样本及 4 条 forward outcome：使用生产真实
+    `signal_type=volume_breakout_ma60_2x` 与规则诊断 `detail`；覆盖 warning/critical
+    风险标签、量比数值（2.50/3.25）、已成交不同收益、未成交、缺失 horizon 的“待到期”、
+    反事实收益文本及头部统计 `共 2 条 · 结果 4 条 · 最后样本 2025-05-07`。
   - 逐事件核对 11 个渲染列及 summary 文本。
 
-合计 **16 条事件级记录**（2 运行 + 5 决策 + 7 结果 + 2 规则影子）在三条端上核对。
+合计 **18 条事件级记录**（2 运行 + 6 决策 + 8 结果 + 2 规则影子）在三条端上核对。
 oracle 由夹具常量按产品展示规则独立计算（不调用 API 实现或前端代码），因此能发现
 API 过滤/字段/标签/排序错误或前端绑定/格式/缺失行问题。
 
@@ -70,7 +71,7 @@ API 过滤/字段/标签/排序错误或前端绑定/格式/缺失行问题。
      以及抽屉目标决策表的表头、事件顺序和每条决策的全部单元格；
    - 任意 API 非 200、页面未捕获异常、表头/行列/单元格/摘要不一致都会输出具体
      `page.event: field/cell expected vs got` 并以非 0 退出；全部通过输出
-     `ACCEPTANCE PASS (16 events verified across DB/API/UI)`。
+     `ACCEPTANCE PASS (18 events verified across DB/API/UI)`。
 3. **UI 测试钩子**
    - `Outcomes.vue`/`RuleShadow.vue`/`Runs.vue` 仅增加：
      - 外层 `<div data-testid="outcomes-table|rule-shadow-table|runs-table">`；
@@ -101,7 +102,7 @@ API 过滤/字段/标签/排序错误或前端绑定/格式/缺失行问题。
 
 - 本阶段是**测试/验收能力**扩展，不改业务代码、不改数据库迁移/schema、不部署生产、
   不修改生产数据或冻结研究证据；夹具脚本拒绝在非 test/smoke/e2e 数据库运行。
-- 逐事件核对范围为信号运行/决策、决策结果、规则影子样本三个事件密集页面（共 16
+- 逐事件核对范围为信号运行/决策、决策结果、规则影子样本三个事件密集页面（共 18
   条事件、全部可见列及 drawer 决策）；其他页面仍由原有 smoke/组件测试覆盖，未宣称
   所有页面都已逐事件核对。
 - 夹具使用独立测试数据库，`acceptance.mjs` 对事件总数/顺序做精确匹配，不能在含其他

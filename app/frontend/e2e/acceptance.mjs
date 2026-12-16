@@ -19,7 +19,8 @@ import {
   normalizeText,
 } from './acceptance_lib.mjs'
 
-const base = process.env.QP_ACCEPTANCE_BASE_URL || process.env.QP_SMOKE_BASE_URL || 'http://127.0.0.1:18080/next/'
+const rawBase = process.env.QP_ACCEPTANCE_BASE_URL || process.env.QP_SMOKE_BASE_URL || 'http://127.0.0.1:18080/next/'
+const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`
 const user = process.env.QP_SMOKE_USER || 'admin'
 const password = process.env.QP_SMOKE_PASSWORD || 'correct horse battery staple'
 const channel = process.env.QP_SMOKE_CHANNEL || undefined
@@ -28,7 +29,19 @@ if (!fixturePath) {
   console.error('ACCEPTANCE FAIL: QP_E2E_FIXTURE is required')
   process.exit(2)
 }
-const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'))
+let fixture
+try {
+  fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8'))
+  if (fixture?.format !== 'qp-e2e-acceptance-fixture' || fixture?.schema_version !== '1.0') {
+    throw new Error('unexpected fixture format/schema_version')
+  }
+  for (const name of ['runs', 'outcomes', 'rule_shadow']) {
+    if (!Array.isArray(fixture.pages?.[name]?.events)) throw new Error(`fixture page ${name} lacks events`)
+  }
+} catch (err) {
+  console.error(`ACCEPTANCE FAIL: invalid fixture ${fixturePath}: ${err.message}`)
+  process.exit(2)
+}
 const failures = []
 const check = (ok, message) => { if (!ok) failures.push(message) }
 
@@ -81,18 +94,23 @@ async function verifyTable({ pageName, pageFixture, testId, rowIdPrefix, summary
   if (payload) {
     check(payload.total === pageFixture.events.length, `${pageName}: API total expected ${pageFixture.events.length}, got ${payload.total}`)
     failures.push(...compareApiRows(payload.rows, pageFixture.events, pageFixture.key_field, `${pageName}.api`))
+    if (pageFixture.summary) {
+      failures.push(...compareExpected(payload.summary, pageFixture.summary, `${pageName}.summary`))
+    }
   }
   const response = await page.goto(urlFor(pageFixture.path), { waitUntil: 'networkidle' })
   check(response?.status() === 200, `${pageName}: document ${response?.status()}`)
   const root = page.locator(`[data-testid="${testId}"]`)
   await root.waitFor({ state: 'visible', timeout: 20000 })
-  await root.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 20000 })
-  const wait = page.waitForFunction(
-    ({ selector, expected }) => document.querySelectorAll(`${selector} tbody tr`).length >= expected,
-    { selector: `[data-testid="${testId}"]`, expected: pageFixture.events.length },
-    { timeout: 20000 },
-  )
-  await wait.catch(() => failures.push(`${pageName}: UI row count did not reach ${pageFixture.events.length}`))
+  if (pageFixture.events.length > 0) {
+    await root.locator('tbody tr').first().waitFor({ state: 'visible', timeout: 20000 })
+    const wait = page.waitForFunction(
+      ({ selector, expected }) => document.querySelectorAll(`${selector} tbody tr`).length >= expected,
+      { selector: `[data-testid="${testId}"]`, expected: pageFixture.events.length },
+      { timeout: 20000 },
+    )
+    await wait.catch(() => failures.push(`${pageName}: UI row count did not reach ${pageFixture.events.length}`))
+  }
   const headers = await root.locator('thead th').allInnerTexts()
   failures.push(...compareHeaders(headers, pageFixture.headers, `${pageName}.headers`))
   const rows = await extractRows(root, rowIdPrefix)

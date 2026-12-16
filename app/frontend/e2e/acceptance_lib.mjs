@@ -31,6 +31,16 @@ export function compareExpected(actual, expected, path = '$') {
         failures.push(`${path}.${key}: missing`)
         continue
       }
+      if (key.endsWith('_at') && typeof expectedValue === 'string' && typeof actual[key] === 'string') {
+        const expectedMs = Date.parse(expectedValue)
+        const actualMs = Date.parse(actual[key])
+        if (Number.isFinite(expectedMs) && Number.isFinite(actualMs)) {
+          if (expectedMs !== actualMs) {
+            failures.push(`${path}.${key}: expected ${expectedValue} (${expectedMs}), got ${actual[key]} (${actualMs})`)
+          }
+          continue
+        }
+      }
       failures.push(...compareExpected(actual[key], expectedValue, `${path}.${key}`))
     }
     return failures

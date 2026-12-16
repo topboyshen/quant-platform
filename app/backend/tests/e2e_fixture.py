@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import sys
 from collections.abc import Mapping
 from decimal import Decimal
@@ -36,8 +37,8 @@ FIXTURE_FORMAT = "qp-e2e-acceptance-fixture"
 FIXTURE_SCHEMA_VERSION = "1.0"
 
 RUN_IDS = (880001, 880002)
-DECISION_IDS = (880101, 880102, 880103, 880104, 880105)
-OUTCOME_IDS = (880201, 880202, 880203, 880204, 880205, 880206, 880207)
+DECISION_IDS = (880101, 880102, 880103, 880104, 880105, 880106)
+OUTCOME_IDS = (880201, 880202, 880203, 880204, 880205, 880206, 880207, 880208)
 RULE_SIGNAL_IDS = (880301, 880302)
 RULE_OUTCOME_IDS = (880401, 880402, 880403, 880404)
 
@@ -85,7 +86,7 @@ DECISION_ROWS = (
         "data_status": "ok",
         "decision_state": "allowed",
         "risk_action": "allowed",
-        "risk_level": "growth_ok",
+        "risk_level": "ok",
         "reason_code": "trigger",
         "reference_close": Decimal("4.1234"),
         "raw_trigger_count": 1,
@@ -148,6 +149,21 @@ DECISION_ROWS = (
         "risk_level": None,
         "reason_code": "trigger",
         "reference_close": Decimal("4.2000"),
+        "raw_trigger_count": 0,
+    },
+    {
+        "id": 880106,
+        "run_id": 880002,
+        "decision_date": dt.date(2025, 5, 7),
+        "code": "512100",
+        "name": "中证1000ETF",
+        "sector": "宽基",
+        "data_status": "ok",
+        "decision_state": "no_trigger",
+        "risk_action": "not_applicable",
+        "risk_level": None,
+        "reason_code": "no_trigger",
+        "reference_close": Decimal("2.1000"),
         "raw_trigger_count": 0,
     },
 )
@@ -250,12 +266,26 @@ OUTCOME_ROWS = (
         "fill_status": "unfilled",
         "details": {},
     },
+    {
+        "id": 880208,
+        "decision_id": 880106,
+        "horizon_sessions": 3,
+        "entry_date": dt.date(2025, 5, 8),
+        "exit_date": dt.date(2025, 5, 13),
+        "entry_price": Decimal("1.0000"),
+        "exit_price": Decimal("1.0040"),
+        "net_return": Decimal("0.004"),
+        "benchmark_return": Decimal("0.002"),
+        "excess_return": Decimal("0.002"),
+        "fill_status": "filled",
+        "details": {"entry_open": "1.0", "entry_fill": "1.001"},
+    },
 )
 RULE_SIGNAL_ROWS = (
     {
         "id": 880301,
         "rule_version": "qp-swing.v2",
-        "signal_type": "volume_breakout_ma60",
+        "signal_type": "volume_breakout_ma60_2x",
         "decision_date": dt.date(2025, 5, 6),
         "code": "510300",
         "name": "沪深300ETF",
@@ -263,18 +293,34 @@ RULE_SIGNAL_ROWS = (
         "reference_close": Decimal("4.1234"),
         "volume_ratio": Decimal("2.5000"),
         "risk_level": "warning",
+        "detail": {
+            "close": 4.1234,
+            "ma60": 4.0,
+            "volume_ratio": 2.5,
+            "rule": "qp-swing.v2",
+            "volume_threshold": 2.0,
+            "risk_level": "warning",
+        },
     },
     {
         "id": 880302,
         "rule_version": "qp-swing.v2",
-        "signal_type": "volume_breakout_ma60",
+        "signal_type": "volume_breakout_ma60_2x",
         "decision_date": dt.date(2025, 5, 7),
         "code": "159915",
         "name": "创业板ETF",
         "sector": "成长",
         "reference_close": Decimal("2.5000"),
-        "volume_ratio": None,
+        "volume_ratio": Decimal("3.2500"),
         "risk_level": "critical",
+        "detail": {
+            "close": 2.5,
+            "ma60": 2.4,
+            "volume_ratio": 3.25,
+            "rule": "qp-swing.v2",
+            "volume_threshold": 2.0,
+            "risk_level": "critical",
+        },
     },
 )
 RULE_OUTCOME_ROWS = (
@@ -455,6 +501,13 @@ def _outcomes_oracle() -> list[dict[str, Any]]:
             "excess_return": excess,
             "fill_status": row["fill_status"],
             "entry_basis": basis,
+            "explanation": {
+                "source": "decision_outcome",
+                "computed": row["fill_status"] == "filled",
+                "fill_status": row["fill_status"],
+                "return_role": role,
+                "reason_class": "computed" if row["fill_status"] == "filled" else "unfilled",
+            },
         }
         ui_cells = [
             decision["code"],
@@ -492,6 +545,8 @@ def _runs_oracle() -> dict[str, Any]:
             "signal_count": run["signal_count"],
             "allowed": run["allowed_signal_count"],
             "blocked": run["blocked_signal_count"],
+            "started_at": run["started_at"].astimezone(UTC).isoformat(),
+            "finished_at": run["finished_at"].astimezone(UTC).isoformat(),
         }
         ui_cells = [
             str(run["run_id"]),
@@ -562,6 +617,13 @@ def _rule_shadow_oracle() -> dict[str, Any]:
                 "return_role_label": value["return_role_label"],
                 "approval_status": value["approval_status"],
                 "executable_net_return": value["executable_net_return"],
+                "explanation": {
+                    "source": "rule_shadow_outcome",
+                    "computed": value["fill_status"] == "filled",
+                    "fill_status": value["fill_status"],
+                    "return_role": "counterfactual_ungated",
+                    "reason_class": "computed" if value["fill_status"] == "filled" else "unfilled",
+                },
             }
         api_expected = {
             "id": signal["id"],
@@ -570,6 +632,8 @@ def _rule_shadow_oracle() -> dict[str, Any]:
             "name": signal["name"],
             "sector": signal["sector"],
             "rule_version": signal["rule_version"],
+            "signal_type": signal["signal_type"],
+            "reference_close": (float(signal["reference_close"]) if signal["reference_close"] is not None else None),
             "risk_level": signal["risk_level"],
             "volume_ratio": float(signal["volume_ratio"]) if signal["volume_ratio"] is not None else None,
             "outcomes": api_outcomes,
@@ -643,7 +707,31 @@ def build_fixture() -> dict[str, Any]:
     }
 
 
+_ISOLATED_DB_NAME = re.compile(r"^(?:qptest_[a-z0-9_]+|qp_smoke|qp_e2e(?:_[a-z0-9_]+)?|qp_test(?:[_-][a-z0-9_]+)?)$")
+_LOCAL_HOSTS = {"", "localhost", "127.0.0.1", "::1"}
+
+
+def assert_isolated_test_database(bind: Any) -> None:
+    """Refuse fixture writes outside an explicitly named local test/smoke/e2e DB."""
+
+    engine = getattr(bind, "engine", bind)
+    url = engine.url
+    database_name = str(url.database or "")
+    if not _ISOLATED_DB_NAME.fullmatch(database_name.lower()):
+        raise RuntimeError(
+            "refusing cross-end acceptance fixture outside an isolated test/smoke/e2e database: "
+            f"database={database_name!r}"
+        )
+    host = str(url.host or "")
+    query_host = str(url.query.get("host") or "")
+    if host not in _LOCAL_HOSTS:
+        raise RuntimeError(f"refusing fixture on non-local database host: {host!r}")
+    if query_host and not (query_host.startswith("/") or query_host in _LOCAL_HOSTS):
+        raise RuntimeError(f"refusing fixture on non-local database socket/host: {query_host!r}")
+
+
 def cleanup_e2e_fixture(session: Session) -> None:
+    assert_isolated_test_database(session.get_bind())
     session.execute(delete(RuleShadowOutcome).where(RuleShadowOutcome.id.in_(RULE_OUTCOME_IDS)))
     session.execute(delete(RuleShadowSignal).where(RuleShadowSignal.id.in_(RULE_SIGNAL_IDS)))
     session.execute(delete(DecisionOutcome).where(DecisionOutcome.id.in_(OUTCOME_IDS)))
@@ -653,6 +741,7 @@ def cleanup_e2e_fixture(session: Session) -> None:
 
 
 def seed_e2e_fixture(session: Session) -> None:
+    assert_isolated_test_database(session.get_bind())
     cleanup_e2e_fixture(session)
     session.add_all([EodRun(**row) for row in RUN_ROWS])
     session.flush()
@@ -684,12 +773,11 @@ def main(argv: list[str] | None = None) -> int:
     from qp.db import get_engine
 
     engine = get_engine()
-    database_name = str(engine.url.database or "").lower()
-    if not any(marker in database_name for marker in ("test", "smoke", "e2e")):
-        raise SystemExit(
-            "refusing to seed cross-end acceptance fixture outside an isolated test/smoke/e2e database: "
-            f"{engine.url.database!r}"
-        )
+    try:
+        assert_isolated_test_database(engine)
+    except RuntimeError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        return 1
     with Session(engine) as session:
         if args.seed:
             seed_e2e_fixture(session)

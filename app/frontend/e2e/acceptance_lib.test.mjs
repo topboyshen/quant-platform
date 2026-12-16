@@ -18,6 +18,14 @@ test('compareExpected allows extra server fields and reports precise nested diff
   assert.match(compareExpected({ nested: { b: [1, 3] } }, { nested: { b: [1, 2] } })[0], /nested\.b\[1\]/)
   assert.match(compareExpected({ a: false }, { a: 0 })[0], /expected 0, got false/)
   assert.match(compareExpected([1], [1, 2])[0], /expected length 2, got 1/)
+  assert.deepEqual(
+    compareExpected({ started_at: '2025-05-06T15:00:00+08:00' }, { started_at: '2025-05-06T07:00:00+00:00' }),
+    [],
+  )
+  assert.match(
+    compareExpected({ started_at: '2025-05-06T15:00:01+08:00' }, { started_at: '2025-05-06T07:00:00+00:00' })[0],
+    /started_at/,
+  )
 })
 
 test('compareApiRows enforces exact event order, uniqueness and per-event fields', () => {
