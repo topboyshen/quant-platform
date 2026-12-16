@@ -186,51 +186,78 @@ CLI 与 API 均支持 `--dataset`（同一冻结数据集的另一路径）与
   超时）、失败来源复现匹配、成功复现与产物不一致/代码版本不一致/数据集不
   匹配/篡改来源拒绝、登记账本篡改/额外计划文件/额外目录检测、旧未管理快照
   兼容、CLI 全流程退出码与输出。
-- 新增 `app/backend/tests/test_experiment_management_review.py`（10 项）：
-  针对独立审查反例的回归测试——输出目录/输出文件符号链接逃逸、快照目录/
-  `experiment.json` 符号链接、剥离受管标记但残留账本事件、畸形审计行与伪造
-  重复账本事件、root/plans/registry 边界符号链接、控制字符与超大超时登记前
-  拒绝、`dataset=None`、统一来源校验后才能复现、旧快照 NaN 时 CLI 严格 JSON
-  错误、缺失 root 校验失败、账本格式篡改拒绝。
+- 新增 `app/backend/tests/test_experiment_management_review.py`（13 项）：
+  针对两轮独立对抗审查反例的回归测试——输出目录/输出文件符号链接逃逸、
+  快照目录/`experiment.json` 符号链接、剥离受管标记但残留账本事件、畸形
+  审计行与伪造重复账本事件、root/plans/registry/父目录边界符号链接、控制
+  字符与超大超时登记前拒绝、`dataset=None`、统一来源校验后才能复现、旧快照
+  NaN 时 CLI 严格 JSON 错误、缺失 root 校验失败、账本格式篡改拒绝、运行中
+  计划文件替换为符号链接、损坏计划登记事件在执行前拒绝、非法 UTF-8 与
+  不可哈希 JSON 字段返回结构化错误而非崩溃。
 - 新增 `app/backend/tests/test_experiment_management_properties.py`（4 项）：
   Hypothesis 属性测试覆盖命令占位符只从声明值解析、输出相对路径安全校验、
   严格 JSON 有限数值往返（以结构化 `parse_constant` 验证，不依赖文本子串）、
   标识符拒绝路径/控制字符；8 个不同 Hypothesis seed 均通过。
 - 既有 `test_research_freeze.py`/`test_research_freeze_review.py` 全部保留
-  并通过；上述定向测试 **41 passed**；`ruff check app/backend` 与
+  并通过；上述定向测试 **44 passed**；`ruff check app/backend` 与
   `ruff format --check app/backend` 通过。
 - 独立对抗审查（首轮）在提交
   `0a467360f113dfffd8bc12bb13994705e30352dd` 上确认并复现了输出目录符号
   链接逃逸、快照/边界符号链接、剥离受管标记绕过、畸形审计/伪造账本、注册
   与加载校验不一致、超大超时溢出及复现未走完整来源校验等问题并判 REJECT；
-  修复提交新增上述 10 项回归测试并逐项复验审查脚本。最终增量审查与全量
-  WSL/CI 结果见交付回执。
-- 全量 WSL 后端/资产回归入口（首轮实现提交
-  `0a467360f113dfffd8bc12bb13994705e30352dd`）：**1454 passed, 7 warnings**，
-  退出码 0；修复后最终提交结果见交付回执。
-- 真实 WSL 研究环境验证（目录
-  `/home/quant/quant-runs/experiment-management-20261216`，不写回仓库/冻结数据）：
+  修复提交 `0971beb80eb9c6a58460224545dda715b027a4c9` 新增前述审查回归
+  测试并关闭首轮问题。第二轮增量审查在该修复提交上确认首轮 10 项关闭，
+  但发现同类残余：计划产物复制未 no-follow（命令运行中把计划文件换成
+  符号链接可复制外部内容）、非法 UTF-8/不可哈希 JSON 字段仍导致 API 崩溃、
+  损坏的计划登记事件仍可被 `run_plan` 接受，以及硬链接输出、父目录符号
+  链接、隐藏孤立目录、非 ISO 时间戳等边界。
+- 第二轮修复（随后提交）新增：产物复制使用 `O_NOFOLLOW` + `fstat` 常规
+  文件校验并在归档前复核计划产物路径/哈希；registry/audit/metadata 严格
+  解码并全量类型检查（拒绝非法 UTF-8、不可哈希 kind/status 等）；`load_plan`
+  校验完整计划登记事件（结构、元数据、时间戳）后 `run_plan` 才允许执行；
+  拒绝硬链接输出（`st_nlink != 1`）、父目录符号链接、缺失/隐藏孤立目录；
+  registry 追加前预检目标并在失败时不留下未登记快照；计划/账本/审计时间戳
+  必须是带时区的 ISO-8601；拒绝 `DEL` 控制字符。
+- 全量 WSL 后端/资产回归入口在首轮实现提交
+  `0a467360f113dfffd8bc12bb13994705e30352dd` 上为 **1454 passed, 7 warnings**；
+  在首轮修复提交 `0971beb80eb9c6a58460224545dda715b027a4c9` 上为
+  **1464 passed, 7 warnings**；第二轮修复后最终提交结果见交付回执。
+- 首轮修复提交真实 WSL 研究环境验证（提交
+  `0971beb80eb9c6a58460224545dda715b027a4c9`，
+  目录 `/home/quant/quant-runs/experiment-management-20261216-v2`，不写回
+  仓库/冻结数据）：
   - 计划 `plan-real-stats-v2-repro-20261216`（`plan_sha256`
-    `7e47466348a15bb1508c5de070d231d48c727f1a7e7bfe3e3b110658139d8807`）运行
+    `45da3d5b700d78f61f0653be6b5ae858e3d565a64282fc9273ea522a69969d77`）运行
     `exp-real-stats-v2-run-20261216` 成功，输出 `stats-report-repro.json`
     SHA-256 `24f94a04c75623fe741b1f4b621bd9022995d485c861c1bae5629bb1423f475a`
-    （93,934 字节），与既有已验证 `stats-report-v2.json` 逐字节一致。
+    （93,934 字节），与既有已验证 `stats-report-v2.json` 逐字节一致；记录摘要
+    `e055375b8eafede5640c44e00ca57efd94c191f44841c7199e781bbe95cd3c13`。
   - 复现 `exp-real-stats-v2-repro-20261216`：`matched=true`、
     `code_version_match=true`、输出哈希同为
     `24f94a04c75623fe741b1f4b621bd9022995d485c861c1bae5629bb1423f475a`，
-    记录摘要 `d6c6afb25ac1ffd4fedb1538fcba84debaa1c730a7bda1a149f8a2d9df4e0549`；
+    记录摘要 `4379520ad6577070b29a7952551a101cc10a64ab632621b660d458797229968c`；
     `reproduction.json` 回执 SHA-256
-    `6e2c235e65b4d2ec80f4e6ae6651fbb4b851f04f5958786c59b300c8275893e0`。
+    `5adf6ef2a476b2daec2f6819e0f8cbe805c9fbe909ee187ea0f1f14463505ba8`。
   - 真实失败归档 `exp-real-failure-archive-20261216`：命令退出码 3，保留部分输出
     `partial.txt`（SHA-256
     `f6e4db2ea4a5020deccc453336546349aa58a7f9e13f2f90d46a992a57a95dc3`）、
-    stdout/stderr 日志与 `failure.json`（`failure_stage=command_failed`、
-    `exit_code=3`、`missing_outputs=["missing.txt"]`）。
+    stdout/stderr 日志与 `failure.json`（SHA-256
+    `fbb4fe6935f9a32768538496272880ead942cd3c33652fff583e6f8329cc08ef`，
+    `failure_stage=command_failed`、`exit_code=3`、
+    `missing_outputs=["missing.txt"]`）。
   - 三个快照 `code_version` 均为
-    `{"vcs":"git","revision":"0a467360f113dfffd8bc12bb13994705e30352dd","dirty":false}`；
-    `verify_inventory()` 返回 `ok=true`（2 个不可变计划、3 个快照，其中 1 个失败），
+    `{"vcs":"git","revision":"0971beb80eb9c6a58460224545dda715b027a4c9","dirty":false}`；
+    `verify_inventory()` 返回 `ok=true`（2 个不可变计划、3 个快照，其中 1 个失败）；
     `plan-real-failure-archive-20261216` 计划 SHA-256
-    `c3ea5578caa9ea9f0a28ca15ac55f40f60f427652727589a410bdaa673dafdcf`。
+    `736b4cf5ffd448a65de84c791038feb86c2c2b8ef844b313ec31a17828e7c7c6`，
+    `registry.jsonl` 文件 SHA-256
+    `e8cae8d5a5eb9cde65b9985b793f1fd0fc3045258fff0cc8d87faf27e39b3aa1`。
+- 旧式研究快照兼容性复验：以加固后的统一校验器只读检查 WSL 中既有
+  `research-validation-20261215/experiments`（7 个快照、2 个失败）、
+  `research-recompute-20261216/experiments`（3 个快照）、
+  `research-statistics-20261216/experiments`（2 个快照）以及首轮真实管理目录
+  `experiment-management-20261216`（2 计划、3 快照），`verify_inventory()` 均返回
+  `ok=true`、无错误。
 - CI 结果与最终增量复验结果见交付回执。
 
 ## 4. 边界与说明

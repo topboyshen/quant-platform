@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import os
 import shutil
+import stat
 import uuid
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -45,6 +46,47 @@ def _strict_json_loads(raw: str | bytes) -> Any:
 
 def _is_digest(value: Any) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
+
+
+def _is_iso_timestamp(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
+
+
+def _copy_regular_file_no_follow(source: Path, destination: Path) -> None:
+    if source.is_symlink():
+        raise FreezeError(f"artifact source must not be a symlink: {source}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        source_fd = os.open(source, flags)
+    except OSError as exc:
+        raise FreezeError(f"artifact source is missing or unsafe: {source}: {exc}") from exc
+    try:
+        if not stat.S_ISREG(os.fstat(source_fd).st_mode):
+            raise FreezeError(f"artifact source is not a regular file: {source}")
+        dest_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            dest_fd = os.open(destination, dest_flags, 0o600)
+        except OSError as exc:
+            raise FreezeError(f"cannot create artifact destination safely: {destination}: {exc}") from exc
+        try:
+            while True:
+                chunk = os.read(source_fd, 1024 * 1024)
+                if not chunk:
+                    break
+                offset = 0
+                while offset < len(chunk):
+                    offset += os.write(dest_fd, chunk[offset:])
+            os.fsync(dest_fd)
+        finally:
+            os.close(dest_fd)
+    finally:
+        os.close(source_fd)
 
 
 def _validate_experiment_id(experiment_id: str) -> None:
@@ -117,7 +159,7 @@ class ExperimentStore:
         error: str | None = None,
         as_of: Any = None,
     ) -> dict[str, Any]:
-        if status not in {"succeeded", "failed"}:
+        if not isinstance(status, str) or status not in {"succeeded", "failed"}:
             raise FreezeError(f"experiment status must be succeeded or failed, got {status!r}")
         if status == "failed" and not error:
             raise FreezeError("failed experiment snapshot requires an error message")
@@ -181,7 +223,8 @@ class ExperimentStore:
             if results is not None:
                 rows = [dict(row) for row in results]
                 for row in rows:
-                    if row.get("record_type") in {"fill", "return"} and not row.get("visible_at"):
+                    record_type = row.get("record_type")
+                    if isinstance(record_type, str) and record_type in {"fill", "return"} and not row.get("visible_at"):
                         raise FreezeError("fill/return result rows require visible_at")
                 arrow_table = pa.Table.from_pylist(rows)
                 results_path = temporary / "results.parquet"
@@ -201,10 +244,8 @@ class ExperimentStore:
                     if not safe_name or safe_name != name_key or safe_name in {".", ".."}:
                         raise FreezeError(f"invalid artifact name: {name_key!r}")
                     source = Path(source_path)
-                    if not source.is_file():
-                        raise FreezeError(f"artifact does not exist: {source}")
                     destination = artifacts_dir / safe_name
-                    shutil.copyfile(source, destination)
+                    _copy_regular_file_no_follow(source, destination)
                     metadata["artifacts"][safe_name] = {
                         "file": f"artifacts/{safe_name}",
                         "bytes": destination.stat().st_size,
@@ -277,7 +318,11 @@ class ExperimentStore:
         if not self.audit_path.is_file():
             raise FreezeError(f"audit.jsonl is not a regular file: {self.audit_path}")
         entries: list[dict[str, Any]] = []
-        for line_number, line in enumerate(self.audit_path.read_text(encoding="utf-8").splitlines(), start=1):
+        try:
+            audit_text = self.audit_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise FreezeError(f"audit.jsonl is unreadable: {exc}") from exc
+        for line_number, line in enumerate(audit_text.splitlines(), start=1):
             if not line.strip():
                 continue
             try:
@@ -291,9 +336,10 @@ class ExperimentStore:
                 _validate_experiment_id(experiment_id)  # type: ignore[arg-type]
             except FreezeError as exc:
                 raise FreezeError(f"invalid audit.jsonl experiment_id on line {line_number}") from exc
-            if entry.get("status") not in {"succeeded", "failed"}:
+            audit_status = entry.get("status")
+            if not isinstance(audit_status, str) or audit_status not in {"succeeded", "failed"}:
                 raise FreezeError(f"invalid audit.jsonl status on line {line_number}")
-            if not isinstance(entry.get("created_at"), str) or not entry["created_at"]:
+            if not _is_iso_timestamp(entry.get("created_at")):
                 raise FreezeError(f"invalid audit.jsonl created_at on line {line_number}")
             if not isinstance(entry.get("dataset_id"), str) or not entry["dataset_id"]:
                 raise FreezeError(f"invalid audit.jsonl dataset_id on line {line_number}")
@@ -417,11 +463,14 @@ class ExperimentStore:
                     errors.append(_error("experiment_invalid", "unexpected experiment schema_version"))
                 if metadata.get("experiment_id") != experiment_id:
                     errors.append(_error("experiment_invalid", "experiment_id does not match snapshot directory"))
-                if metadata.get("status") not in {"succeeded", "failed"}:
+                metadata_status = metadata.get("status")
+                if not isinstance(metadata_status, str) or metadata_status not in {"succeeded", "failed"}:
                     errors.append(_error("experiment_invalid", "experiment status is invalid"))
-                if metadata.get("status") == "failed" and not metadata.get("error"):
+                if not _is_iso_timestamp(metadata.get("created_at")):
+                    errors.append(_error("experiment_invalid", "experiment created_at is invalid"))
+                if metadata_status == "failed" and not metadata.get("error"):
                     errors.append(_error("experiment_invalid", "failed experiment lacks error message"))
-                for key in ("status", "dataset_id", "dataset_manifest_sha256", "error"):
+                for key in ("status", "dataset_id", "dataset_manifest_sha256", "error", "created_at"):
                     if audit_entry.get(key) != metadata.get(key):
                         errors.append(
                             _error(

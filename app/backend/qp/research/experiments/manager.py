@@ -28,6 +28,7 @@ from .common import (
     REPRODUCTION_SCHEMA_VERSION,
     append_registry_event,
     capture_code_version,
+    check_registry_target,
     ensure_no_symlink_components,
     ensure_root_dir,
     read_json_file,
@@ -81,6 +82,16 @@ def _is_digest(value: Any) -> bool:
     return isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdef" for char in value)
 
 
+def _is_iso_timestamp(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
+
+
 def _safe_identifier(value: Any, kind: str) -> bool:
     try:
         validate_identifier(value, kind=kind)
@@ -97,8 +108,8 @@ def _validate_registry_event(entry: Mapping[str, Any], expected_event: str) -> l
         problems.append("unexpected registry schema_version")
     if entry.get("event") != expected_event:
         problems.append(f"expected event {expected_event!r}")
-    if not isinstance(entry.get("created_at"), str) or not entry["created_at"]:
-        problems.append("created_at must be a non-empty string")
+    if not _is_iso_timestamp(entry.get("created_at")):
+        problems.append("created_at must be an ISO-8601 timestamp with timezone")
     if not isinstance(entry.get("dataset_id"), str) or not entry["dataset_id"]:
         problems.append("dataset_id must be a non-empty string")
     if not _is_digest(entry.get("dataset_manifest_sha256")):
@@ -123,16 +134,18 @@ def _validate_registry_event(entry: Mapping[str, Any], expected_event: str) -> l
         problems.append("plan_id is invalid")
     if not _is_digest(entry.get("plan_sha256")):
         problems.append("plan_sha256 must be a SHA-256 digest")
-    if entry.get("kind") not in {"experiment", "reproduction"}:
+    kind = entry.get("kind")
+    if not isinstance(kind, str) or kind not in {"experiment", "reproduction"}:
         problems.append("kind must be experiment or reproduction")
-    if entry.get("status") not in {"succeeded", "failed"}:
+    status = entry.get("status")
+    if not isinstance(status, str) or status not in {"succeeded", "failed"}:
         problems.append("status is invalid")
     if not _is_digest(entry.get("record_sha256")):
         problems.append("record_sha256 must be a SHA-256 digest")
     error = entry.get("error")
     if error is not None and not isinstance(error, str):
         problems.append("error must be null or string")
-    if entry.get("kind") == "reproduction":
+    if kind == "reproduction":
         if not isinstance(entry.get("matched"), bool):
             problems.append("matched must be boolean for reproduction")
         if not _safe_identifier(entry.get("source_experiment_id"), "experiment"):
@@ -176,15 +189,18 @@ class ExperimentManager:
         if expected_plan_id is not None and plan_id != expected_plan_id:
             raise ExperimentPlanError(f"plan_id mismatch: expected {expected_plan_id!r}, found {plan_id!r}")
         name = plan.get("name")
-        if not isinstance(name, str) or not name.strip() or any(ord(char) < 32 for char in name):
+        if not isinstance(name, str) or not name.strip() or any(ord(char) < 32 or ord(char) == 127 for char in name):
             raise ExperimentPlanError("plan name must be a non-empty string without control characters")
         for key in ("hypothesis", "protocol"):
             value = plan.get(key)
-            if not isinstance(value, str) or any(ord(char) < 32 and char not in "\n\t" for char in value):
+            if not isinstance(value, str) or any(
+                (ord(char) < 32 and char not in "\n\t") or ord(char) == 127 for char in value
+            ):
                 raise ExperimentPlanError(f"plan {key} must be a string")
         tags = plan.get("tags")
         if not isinstance(tags, list) or any(
-            not isinstance(tag, str) or not tag or any(ord(char) < 32 for char in tag) for tag in tags
+            not isinstance(tag, str) or not tag or any(ord(char) < 32 or ord(char) == 127 for char in tag)
+            for tag in tags
         ):
             raise ExperimentPlanError("plan tags must be a list of non-empty strings without control characters")
         if len(tags) != len(set(tags)):
@@ -217,8 +233,8 @@ class ExperimentManager:
         if not isinstance(working_dir, str) or not working_dir or not Path(working_dir).is_absolute():
             raise ExperimentPlanError("plan working_dir must be an absolute path string")
         registered_at = plan.get("registered_at")
-        if not isinstance(registered_at, str) or not registered_at:
-            raise ExperimentPlanError("plan registered_at must be a non-empty string")
+        if not _is_iso_timestamp(registered_at):
+            raise ExperimentPlanError("plan registered_at must be an ISO-8601 timestamp with timezone")
         return {
             "format": PLAN_FORMAT,
             "schema_version": PLAN_SCHEMA_VERSION,
@@ -428,6 +444,24 @@ class ExperimentManager:
                 raise ExperimentPlanError(f"plan has duplicate registration events: {plan_id}")
             if events[0].get("plan_sha256") != plan_sha:
                 raise ExperimentPlanError(f"plan hash does not match registration: {plan_id}")
+            event = events[0]
+            problems = _validate_registry_event(event, "plan_registered")
+            if event.get("plan_id") != plan_id:
+                problems.append("plan_id mismatch")
+            expected_metadata = {
+                "name": plan["name"],
+                "hypothesis": plan["hypothesis"],
+                "protocol": plan["protocol"],
+                "tags": plan["tags"],
+                "dataset_id": plan["dataset"]["dataset_id"],
+                "dataset_manifest_sha256": plan["dataset"]["manifest_sha256"],
+                "created_at": plan["registered_at"],
+            }
+            for field, expected_value in expected_metadata.items():
+                if event.get(field) != expected_value:
+                    problems.append(f"metadata mismatch for {field}")
+            if problems:
+                raise ExperimentPlanError(f"plan registration event is invalid: {'; '.join(dict.fromkeys(problems))}")
         return plan, plan_sha
 
     def list_plans(self) -> list[dict[str, Any]]:
@@ -583,9 +617,13 @@ class ExperimentManager:
                             continue
                         resolved_candidate = candidate.resolve(strict=True)
                         resolved_candidate.relative_to(output_dir)
+                        stat_info = candidate.stat()
+                        if stat_info.st_nlink != 1:
+                            invalid_outputs.append(name)
+                            continue
                         collected[name] = {
                             "path": candidate,
-                            "bytes": candidate.stat().st_size,
+                            "bytes": stat_info.st_size,
                             "sha256": sha256_file(candidate),
                         }
                     except (OSError, ValueError):
@@ -633,6 +671,12 @@ class ExperimentManager:
         result: Mapping[str, Any],
         reproduction: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        plan_artifact = Path(plan_artifact)
+        if plan_artifact.is_symlink() or not plan_artifact.is_file():
+            raise ExperimentPlanError("plan artifact is missing or symlinked before snapshot record")
+        if sha256_file(plan_artifact) != plan_sha:
+            raise ExperimentPlanError("plan artifact changed before snapshot record")
+        check_registry_target(self.root)
         meta_dir = Path(tempfile.mkdtemp(prefix=".exp-meta-", dir=str(self.root)))
         try:
             artifacts: dict[str, Path] = {"plan.json": plan_artifact}
@@ -1026,7 +1070,7 @@ class ExperimentManager:
         plan_id: str | None = None,
         tag: str | None = None,
     ) -> list[dict[str, Any]]:
-        if status is not None and status not in {"succeeded", "failed"}:
+        if status is not None and (not isinstance(status, str) or status not in {"succeeded", "failed"}):
             raise ExperimentInputError(f"invalid status filter: {status!r}")
         if plan_id is not None:
             plan_id = validate_identifier(plan_id, kind="plan")
@@ -1233,7 +1277,7 @@ class ExperimentManager:
             elif "plan_sha256" in parameters:
                 errors.append(_error("managed_metadata_invalid", "plan_sha256 must be a SHA-256 digest"))
             expected_kind = parameters.get("kind")
-            if expected_kind not in {"experiment", "reproduction"}:
+            if not isinstance(expected_kind, str) or expected_kind not in {"experiment", "reproduction"}:
                 errors.append(_error("managed_metadata_invalid", "managed kind must be experiment or reproduction"))
             if markers and (plan_id is None or plan_sha is None):
                 errors.append(_error("managed_metadata_invalid", "managed experiment lacks valid plan_id/plan_sha256"))
@@ -1366,13 +1410,18 @@ class ExperimentManager:
                                             "receipt source_status mismatch for matched reproduction",
                                         )
                                     )
-                            elif receipt.get("source_status") not in {"succeeded", "failed"}:
-                                errors.append(
-                                    _error(
-                                        "reproduction_receipt_invalid",
-                                        "receipt source_status is invalid",
+                            else:
+                                receipt_source_status = receipt.get("source_status")
+                                if not isinstance(receipt_source_status, str) or receipt_source_status not in {
+                                    "succeeded",
+                                    "failed",
+                                }:
+                                    errors.append(
+                                        _error(
+                                            "reproduction_receipt_invalid",
+                                            "receipt source_status is invalid",
+                                        )
                                     )
-                                )
                             if not isinstance(receipt.get("mismatches"), list):
                                 errors.append(
                                     _error("reproduction_receipt_invalid", "receipt mismatches must be a list")
@@ -1545,6 +1594,13 @@ class ExperimentManager:
         elif root_usable and self.store.experiments_dir.is_dir():
             for path in sorted(self.store.experiments_dir.iterdir()):
                 if path.name.startswith("."):
+                    errors.append(
+                        _error(
+                            "experiment_unexpected_entry",
+                            f"hidden entry in experiments directory is not allowed: {path.name}",
+                            details={"entry": path.name},
+                        )
+                    )
                     continue
                 experiment_ids.add(path.name)
                 if path.name not in audit_ids:
@@ -1571,15 +1627,6 @@ class ExperimentManager:
             if not report["ok"]:
                 for item in report["errors"]:
                     errors.append({**item, "experiment_id": experiment_id})
-        for experiment_id in sorted(experiment_events):
-            if experiment_id not in experiments:
-                errors.append(
-                    _error(
-                        "experiment_missing",
-                        f"registry event references missing experiment: {experiment_id}",
-                        details={"experiment_id": experiment_id},
-                    )
-                )
         failures = sorted(
             experiment_id for experiment_id, report in experiments.items() if report.get("status") == "failed"
         )

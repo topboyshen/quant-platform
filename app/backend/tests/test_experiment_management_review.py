@@ -387,3 +387,157 @@ def test_root_symlink_and_registry_format_tampering_are_rejected(tmp_path):
     assert manager.verify_plan("plan-review")["ok"] is False
     assert manager.verify_experiment("exp-review")["ok"] is False
     assert manager.verify_inventory()["ok"] is False
+
+
+def test_plan_symlink_swap_during_run_never_copies_external_content(tmp_path):
+    dataset = _dataset(tmp_path)
+    root = tmp_path / "experiments-swap"
+    manager = ExperimentManager(root)
+    secret = tmp_path / "external-secret.txt"
+    secret.write_text("TOP-SECRET-DO-NOT-ARCHIVE\n", encoding="utf-8")
+    attack = _script(
+        tmp_path,
+        "swap-plan.py",
+        "import os, pathlib, sys\n"
+        "plan = pathlib.Path(sys.argv[1]); secret = pathlib.Path(sys.argv[2]); out = pathlib.Path(sys.argv[3])\n"
+        "out.write_text('computed', encoding='utf-8')\n"
+        "plan.unlink(); os.symlink(secret, plan)\n",
+    )
+    plan_path = root / "plans" / "plan-swap.json"
+    manager.register_plan(
+        plan_id="plan-swap",
+        name="swap",
+        dataset=dataset,
+        command=[sys.executable, str(attack), str(plan_path), str(secret), "{output_dir}/result.txt"],
+        outputs={"result.txt": "result.txt"},
+        parameters={},
+        code_version=dict(CODE_VERSION),
+        working_dir=tmp_path,
+    )
+    with pytest.raises(ExperimentError):
+        manager.run_plan("plan-swap", experiment_id="exp-swap", code_version=dict(CODE_VERSION))
+    assert not (root / "experiments" / "exp-swap").exists()
+    assert not any(path.name.startswith(".exp-") for path in root.iterdir())
+
+
+def test_corrupted_plan_registration_event_blocks_run_before_execution(tmp_path):
+    dataset = _dataset(tmp_path)
+    root = tmp_path / "experiments-event"
+    manager = ExperimentManager(root)
+    marker = tmp_path / "executed-marker.txt"
+    script = _script(
+        tmp_path,
+        "marker.py",
+        "import pathlib, sys\npathlib.Path(sys.argv[1]).write_text('executed\n', encoding='utf-8')\n",
+    )
+    manager.register_plan(
+        plan_id="plan-event",
+        name="event",
+        dataset=dataset,
+        command=[sys.executable, str(script), str(marker)],
+        outputs={"result.txt": "result.txt"},
+        parameters={},
+        hypothesis="original hypothesis",
+        code_version=dict(CODE_VERSION),
+        working_dir=tmp_path,
+    )
+    lines = [
+        json.loads(line) for line in manager.registry_path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    plan_event = next(item for item in lines if item.get("event") == "plan_registered")
+    plan_event.pop("name", None)
+    plan_event["hypothesis"] = "changed"
+    plan_event["created_at"] = "not-a-timestamp"
+    os.chmod(manager.registry_path, 0o644)
+    manager.registry_path.write_text(
+        "".join(json.dumps(item, sort_keys=True) + "\n" for item in lines),
+        encoding="utf-8",
+    )
+    assert manager.verify_plan("plan-event")["ok"] is False
+    with pytest.raises(ExperimentError):
+        manager.load_plan("plan-event")
+    with pytest.raises(ExperimentError):
+        manager.run_plan("plan-event", experiment_id="exp-event", code_version=dict(CODE_VERSION))
+    assert not marker.exists()
+    assert not (manager.store.experiments_dir / "exp-event").exists()
+
+
+def test_malformed_utf8_and_unhashable_fields_return_structured_errors(tmp_path, capsys):
+    dataset = _dataset(tmp_path)
+    manager, recorded = _register_and_run(tmp_path, tmp_path / "experiments-utf8", dataset)
+    os.chmod(manager.registry_path, 0o644)
+    manager.registry_path.write_bytes(b"\xff\xfe\x00\n")
+    assert manager.verify_plan("plan-review")["ok"] is False
+    assert manager.verify_experiment("exp-review")["ok"] is False
+    assert manager.verify_inventory()["ok"] is False
+
+    legacy_utf8 = ExperimentManager(tmp_path / "legacy-utf8")
+    legacy_utf8.store.record(
+        experiment_id="exp-utf8",
+        name="legacy",
+        dataset=dataset,
+        status="failed",
+        command=["false"],
+        parameters={},
+        code_version={"commit": "legacy"},
+        error="legacy failure",
+    )
+    os.chmod(legacy_utf8.store.audit_path, 0o644)
+    legacy_utf8.store.audit_path.write_bytes(b"\xff\xfe\x00\n")
+    assert legacy_utf8.verify_experiment("exp-utf8")["ok"] is False
+    assert legacy_utf8.verify_inventory()["ok"] is False
+    with pytest.raises(ExperimentError):
+        legacy_utf8.list_experiments()
+    assert experiments_cli.main(["failures", "--root", str(legacy_utf8.root)]) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+
+    manager_unhashable, _ = _register_and_run(
+        tmp_path, tmp_path / "experiments-unhashable", dataset, exp_id="exp-unhashable"
+    )
+    lines = [
+        json.loads(line)
+        for line in manager_unhashable.registry_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    experiment_event = next(item for item in lines if item.get("event") == "experiment_recorded")
+    experiment_event["kind"] = []
+    experiment_event["status"] = {}
+    os.chmod(manager_unhashable.registry_path, 0o644)
+    manager_unhashable.registry_path.write_text(
+        "".join(json.dumps(item, sort_keys=True) + "\n" for item in lines),
+        encoding="utf-8",
+    )
+    report = manager_unhashable.verify_experiment("exp-unhashable")
+    assert report["ok"] is False
+    assert any(item["code"] == "registry_event_invalid" for item in report["errors"])
+    assert manager_unhashable.verify_inventory()["ok"] is False
+
+    root_meta = tmp_path / "legacy-meta-unhashable"
+    store = ExperimentStore(root_meta)
+    recorded_meta = store.record(
+        experiment_id="exp-meta-bad",
+        name="legacy-meta",
+        dataset=dataset,
+        status="failed",
+        command=["false"],
+        parameters={},
+        code_version={"commit": "legacy"},
+        error="legacy failure",
+    )
+    exp_dir = Path(recorded_meta["path"])
+    os.chmod(exp_dir, 0o755)
+    os.chmod(exp_dir / "experiment.json", 0o644)
+    metadata = json.loads((exp_dir / "experiment.json").read_text(encoding="utf-8"))
+    metadata["status"] = []
+    raw = (json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    (exp_dir / "experiment.json").write_bytes(raw)
+    audit_path = store.audit_path
+    os.chmod(audit_path, 0o644)
+    audit_lines = [json.loads(line) for line in audit_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    for entry in audit_lines:
+        if entry.get("experiment_id") == "exp-meta-bad":
+            entry["record_sha256"] = hashlib.sha256(raw).hexdigest()
+    audit_path.write_text("".join(json.dumps(entry, sort_keys=True) + "\n" for entry in audit_lines), encoding="utf-8")
+    manager_meta = ExperimentManager(root_meta)
+    assert manager_meta.verify_experiment("exp-meta-bad")["ok"] is False
+    assert manager_meta.verify_inventory()["ok"] is False

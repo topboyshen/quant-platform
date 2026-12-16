@@ -58,8 +58,10 @@ def validate_timeout_seconds(value: Any) -> int | float:
 
 def ensure_root_dir(root: Path) -> Path:
     root = Path(root)
-    if root.is_symlink():
-        raise ExperimentInputError(f"experiment root must not be a symlink: {root}")
+    absolute_root = Path(os.path.abspath(root))
+    for ancestor in (absolute_root, *absolute_root.parents):
+        if ancestor.is_symlink():
+            raise ExperimentInputError(f"experiment root path must not contain a symlink: {ancestor}")
     if root.exists() and not root.is_dir():
         raise ExperimentInputError(f"experiment root is not a directory: {root}")
     root.mkdir(parents=True, exist_ok=True)
@@ -206,7 +208,7 @@ def resolve_command(command: Sequence[str], values: Mapping[str, str]) -> list[s
 def validate_relative_output_path(value: Any, *, field: str = "output") -> str:
     if not isinstance(value, str) or not value or "\x00" in value or "\\" in value:
         raise ExperimentInputError(f"{field} path must be a non-empty forward-slash relative path")
-    if any(ord(char) < 32 for char in value):
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
         raise ExperimentInputError(f"{field} path contains a control character")
     if value.startswith("/") or re.match(r"^[A-Za-z]:", value):
         raise ExperimentInputError(f"{field} path must be relative: {value!r}")
@@ -298,16 +300,22 @@ def read_json_file(path: Path) -> tuple[Any, bytes, str]:
     return parsed, raw, digest
 
 
-def append_registry_event(root: Path, event: Mapping[str, Any]) -> None:
+def check_registry_target(root: Path) -> Path:
     root = ensure_root_dir(Path(root))
-    normalized = validate_json_value(dict(event), path="$.registry_event")
-    line = (strict_json_dumps(normalized) + "\n").encode("utf-8")
     registry = root / "registry.jsonl"
     ensure_no_symlink_components(root, registry)
     if registry.is_symlink():
         raise ExperimentImmutableError(f"registry.jsonl must not be a symlink: {registry}")
     if registry.exists() and not registry.is_file():
         raise ExperimentImmutableError(f"registry.jsonl is not a regular file: {registry}")
+    return registry
+
+
+def append_registry_event(root: Path, event: Mapping[str, Any]) -> None:
+    root = ensure_root_dir(Path(root))
+    normalized = validate_json_value(dict(event), path="$.registry_event")
+    line = (strict_json_dumps(normalized) + "\n").encode("utf-8")
+    registry = check_registry_target(root)
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(registry, flags, 0o644)
@@ -338,7 +346,11 @@ def read_registry(root: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         raise ExperimentError(f"invalid registry path: {path}")
     entries: list[dict[str, Any]] = []
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    try:
+        registry_text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ExperimentError(f"registry.jsonl is unreadable: {exc}") from exc
+    for line_number, line in enumerate(registry_text.splitlines(), start=1):
         if not line.strip():
             continue
         try:
@@ -351,7 +363,8 @@ def read_registry(root: Path) -> list[dict[str, Any]]:
             raise ExperimentError(f"registry line {line_number} has unexpected format")
         if entry.get("schema_version") != REGISTRY_SCHEMA_VERSION:
             raise ExperimentError(f"registry line {line_number} has unexpected schema_version")
-        if entry.get("event") not in {"plan_registered", "experiment_recorded"}:
+        event_name = entry.get("event")
+        if event_name not in {"plan_registered", "experiment_recorded"}:
             raise ExperimentError(f"registry line {line_number} has unknown event")
         entries.append(entry)
     return entries
