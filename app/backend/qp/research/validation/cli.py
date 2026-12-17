@@ -15,7 +15,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Independent DuckDB research validation")
     sub = parser.add_subparsers(dest="command", required=True)
     reconcile = sub.add_parser("reconcile", help="Run a Python-vs-DuckDB reconciliation")
-    reconcile.add_argument("--case", choices=["c3", "c13"], required=True)
+    reconcile.add_argument("--case", choices=["c3", "c13", "phase4", "phase3"], required=True)
     reconcile.add_argument("--dataset", type=Path, required=True)
     reconcile.add_argument("--out", type=Path, required=True)
     return parser
@@ -26,10 +26,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.case == "c3":
             report = run_c3_reconciliation(args.dataset)
-        else:
+        elif args.case == "c13":
             from .runner_c13 import run_c13_reconciliation
 
             report = run_c13_reconciliation(args.dataset)
+        elif args.case == "phase4":
+            from .runner_phase4 import run_phase4_reconciliation
+
+            report = run_phase4_reconciliation(args.dataset)
+        else:
+            from .runner_phase3 import run_phase3_reconciliation
+
+            report = run_phase3_reconciliation(args.dataset)
         write_report(report, args.out)
     except (ValidationError, FileExistsError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))

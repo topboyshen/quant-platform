@@ -22,6 +22,8 @@ from .parameters import (
 )
 from .runner import run_c3_reconciliation
 from .runner_c13 import run_c13_reconciliation
+from .runner_phase3 import run_phase3_reconciliation
+from .runner_phase4 import run_phase4_reconciliation
 
 __all__ = [
     "C3_COMPARE_FIELDS",
@@ -38,5 +40,7 @@ __all__ = [
     "research_modules",
     "run_c3_reconciliation",
     "run_c13_reconciliation",
+    "run_phase3_reconciliation",
+    "run_phase4_reconciliation",
     "write_report",
 ]

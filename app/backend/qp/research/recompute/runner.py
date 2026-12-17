@@ -11,6 +11,8 @@ from qp.research.freeze import FrozenDataset
 from qp.research.validation.common import as_dataset, normalize_value, research_modules
 from qp.research.validation.runner import run_c3_reconciliation
 from qp.research.validation.runner_c13 import run_c13_reconciliation
+from qp.research.validation.runner_phase3 import run_phase3_reconciliation
+from qp.research.validation.runner_phase4 import run_phase4_reconciliation
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION
 
 from .common import (
@@ -96,10 +98,19 @@ def run_historical_recomputation(
     c3_entry, c3_payload = _verify_case("c3", c3_report)
     c13_report = run_c13_reconciliation(handle)
     c13_entry, c13_payload = _verify_case("c13", c13_report)
+    phase4_report = run_phase4_reconciliation(handle)
+    phase4_entry, phase4_payload = _verify_case("phase4", phase4_report)
+    phase3_report = run_phase3_reconciliation(handle)
+    phase3_entry, phase3_payload = _verify_case("phase3", phase3_report)
     if verification_path is not None:
         _write_verification_reports(
             verification_path,
-            {"c3": (c3_entry, c3_payload), "c13": (c13_entry, c13_payload)},
+            {
+                "c3": (c3_entry, c3_payload),
+                "c13": (c13_entry, c13_payload),
+                "phase4": (phase4_entry, phase4_payload),
+                "phase3": (phase3_entry, phase3_payload),
+            },
         )
 
     modules = research_modules()
@@ -108,7 +119,12 @@ def run_historical_recomputation(
         if phase == "phase3":
             results[phase] = recompute_phase3(handle, modules)
         elif phase == "phase4":
-            results[phase] = recompute_phase4(handle, modules, validation_c3_report=c3_report)
+            results[phase] = recompute_phase4(
+                handle,
+                modules,
+                validation_c3_report=c3_report,
+                validation_phase4_report=phase4_report,
+            )
         else:
             results[phase] = recompute_phase5(handle, modules, validation_c13_report=c13_report)
 
@@ -122,6 +138,8 @@ def run_historical_recomputation(
             "required": True,
             "c3": c3_entry,
             "c13": c13_entry,
+            "phase4": phase4_entry,
+            "phase3": phase3_entry,
         },
         "results": results,
         "reproduce": {

@@ -231,11 +231,65 @@ def _verify_phase4_c3_against_validation(details: list[dict[str, Any]], validati
                 )
 
 
+def _verify_phase4_against_validation(
+    details: list[dict[str, Any]],
+    validation_report: dict[str, Any],
+) -> None:
+    require_accepted_report("phase4", validation_report)
+    expected = {
+        (
+            entry["python"]["candidate"],
+            entry["python"]["cost_model"],
+            entry["python"]["code"],
+            entry["python"]["data_date"],
+        ): entry["python"]
+        for entry in validation_report.get("events", [])
+    }
+    actual = {(row["candidate"], row["cost_model"], row["code"], row["data_date"]): row for row in details}
+    if set(actual) != set(expected):
+        missing = sorted(set(expected) - set(actual))[:5]
+        extra = sorted(set(actual) - set(expected))[:5]
+        raise RecomputeVerificationError(
+            f"phase4 details differ from validated candidate keys: missing={missing} extra={extra}"
+        )
+    for key, left in expected.items():
+        right = actual[key]
+        for field in (
+            "decision_date",
+            "status",
+            "entry_date",
+            "exit_date",
+            "entry_price",
+            "buy_price",
+            "shares",
+            "buy_amount",
+            "buy_fee",
+            "cash_after_buy",
+            "exit_price",
+            "sell_price",
+            "sell_amount",
+            "sell_fee",
+            "cash_final",
+            "gross_return",
+            "net_return",
+            "benchmark_net_return",
+            "excess_return",
+            "mdd",
+            "benchmark_mdd",
+        ):
+            if not values_close(left.get(field), right.get(field)):
+                raise RecomputeVerificationError(
+                    f"phase4 {field} differs from independent validation at {key}: "
+                    f"{left.get(field)!r} != {right.get(field)!r}"
+                )
+
+
 def recompute_phase4(
     handle: FrozenDataset,
     modules: dict[str, Any],
     *,
     validation_c3_report: dict[str, Any],
+    validation_phase4_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     require_accepted_report("c3", validation_c3_report)
     qa = modules["quality_analysis"]
@@ -293,6 +347,8 @@ def recompute_phase4(
         else "4 个候选都不达标；周线 MACD + ETF 这条路本身撑不起覆盖开支的目标。"
     )
     _verify_phase4_c3_against_validation(details, validation_c3_report)
+    if validation_phase4_report is not None:
+        _verify_phase4_against_validation(details, validation_phase4_report)
     return {
         "protocol": weekly.C3_DEFINITION,
         "meta": {
