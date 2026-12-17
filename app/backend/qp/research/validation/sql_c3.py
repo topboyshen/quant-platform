@@ -20,13 +20,12 @@ from qp.research.freeze import FrozenDataset, Issue
 from .common import ValidationInputError, as_dataset
 from .parameters import (
     BENCHMARK_CODE,
-    C3_CALENDAR_END,
-    C3_CALENDAR_START,
     C3_HORIZON,
     COST_MODELS,
     LOT,
     NOTIONAL,
 )
+from .python_engine import manifest_window
 
 
 def _escape(text: str) -> str:
@@ -585,8 +584,7 @@ def run_c3_sql(
 ) -> dict[str, Any]:
     handle = as_dataset(dataset)
     models = COST_MODELS if cost_models is None else cost_models
-    window_start = C3_CALENDAR_START
-    window_end = C3_CALENDAR_END
+    window_start, window_end = (value.isoformat() for value in manifest_window(handle))
     output_rows: list[dict[str, Any]] = []
     query_hashes: dict[str, str] = {}
     counts: dict[str, int] = {}
