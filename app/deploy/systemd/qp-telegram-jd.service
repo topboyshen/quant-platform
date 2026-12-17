@@ -1,0 +1,37 @@
+[Unit]
+Description=Private loopback link to the JD Telegram backup
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+DynamicUser=yes
+EnvironmentFile=/etc/qp-telegram-jd/remote.env
+LoadCredential=identity:/etc/qp-telegram-jd/identity
+LoadCredential=known_hosts:/etc/qp-telegram-jd/known_hosts
+ExecStart=/usr/bin/ssh -F /dev/null -N -T -o BatchMode=yes -o IdentitiesOnly=yes \
+    -o PreferredAuthentications=publickey -o ForwardAgent=no -o ExitOnForwardFailure=yes \
+    -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o HostKeyAlias=qp-telegram-jd \
+    -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=%d/known_hosts \
+    -o ConnectTimeout=8 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 \
+    -i %d/identity -L 127.0.0.1:38188:127.0.0.1:7890 ${JD_REMOTE}
+Restart=always
+RestartSec=5
+TimeoutStopSec=10
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictSUIDSGID=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -16,6 +16,8 @@ from sqlalchemy.orm import Session
 
 from qp.jobs.builtin import enqueue
 from qp.jobs.registry import JobContext, job
+from qp.jobs.telegram_egress import KEY as TELEGRAM_KEY
+from qp.jobs.telegram_egress import enabled as telegram_egress_enabled
 from qp.models.base import utcnow
 from qp.models.ops import Alert, HealthCheck, Inventory, LegacyUnit
 from qp.retired import RETIRED_CONTAINERS, RETIRED_UNITS, is_retired_unit
@@ -170,6 +172,8 @@ def evaluate(snap: dict, unit_rows: list[dict], age_min: float) -> list[tuple[st
                 )
             )
     for e in snap.get("egress") or []:
+        if e.get("target") == "telegram_api" and telegram_egress_enabled():
+            continue
         if e.get("via_proxy") and not e.get("ok"):
             f.append((f"egress:{e['target']}", "warning", f"egress {e['target']} unreachable via proxy", {}))
     hostd = snap.get("host") or {}
@@ -242,6 +246,8 @@ def recovery_evidence(snap: dict, unit_rows: list[dict], age_min: float, open_ke
                 if left is None or left >= CERT_WARN_HOURS:
                     recovered.add(key)
         elif key.startswith("egress:"):
+            if key == TELEGRAM_KEY and telegram_egress_enabled():
+                continue
             e = egress.get(key)
             if e and not (e.get("via_proxy") and not e.get("ok")):
                 recovered.add(key)

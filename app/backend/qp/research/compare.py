@@ -439,6 +439,10 @@ def _hour_stamp(value: str) -> bool:
 
 
 def _approved_ops_alert(job_name: str, dedup_key: str) -> bool:
+    if job_name == "ops.telegram_egress":
+        prefix = "telegram.egress:recovered:"
+        suffix = dedup_key.removeprefix(prefix)
+        return dedup_key.startswith(prefix) and suffix.isascii() and suffix.isdecimal() and not suffix.startswith("0")
     if job_name == "ops.healthcheck" and dedup_key.startswith("ops.healthcheck:"):
         failed, sep, stamp = dedup_key[len("ops.healthcheck:") :].rpartition(":")
         return bool(sep and failed and _hour_stamp(stamp))
@@ -453,10 +457,10 @@ def _check_notify(session: Session) -> dict[str, Any]:
     """R10: live delivery is allowed only for approved signal/report producers.
 
     Research imports must stay shadow-only.  Operational alerts produced by
-    ``ops.healthcheck``/``ops.inventory``, ``market.health`` and
-    ``market.compare`` are approved through a narrow, source-bound key-family
-    allowlist.  A live row from any other source, with an unknown key family or
-    a spoofed prefix still fails the check.
+    ``ops.healthcheck``, ``ops.inventory``, ``ops.telegram_egress``,
+    ``market.health`` and ``market.compare`` are approved through a narrow,
+    source-bound key-family allowlist.  A live row from any other source, with
+    an unknown key family or a spoofed prefix still fails the check.
     """
     rows = session.execute(
         select(Outbox, JobRun.job_name)

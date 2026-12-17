@@ -20,6 +20,7 @@ from qp.jobs.registry import JobContext, job
 from qp.models.base import utcnow
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.ops import Alert, HealthCheck
+from qp.notify.egress_dispatch import dispatch_failure, dispatch_health
 from qp.notify.render import render_outbox
 from qp.notify.telegram import NotifyConfigError, TelegramError, TelegramSender
 
@@ -177,6 +178,7 @@ def healthcheck(ctx: JobContext) -> dict:
         except Exception as exc:  # a rule bug must be visible, not break the health probe
             alerts = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         s.commit()
+    dispatch_health(ctx.engine, ctx.run_id)
     return {"ok": ok, "checks": {c[0]: {"ok": c[1], "value": c[2]} for c in checks}, "alerts": alerts}
 
 
@@ -259,6 +261,8 @@ def _finish_failed_delivery(s: Session, row: Outbox, attempt: DeliveryAttempt, e
         "dedup_key": row.dedup_key,
         "attempt_id": attempt.id,
     }
+    if row.mode == "live" and row.channel == "telegram" and os.getenv("QP_TELEGRAM_EGRESS_ENABLED") == "1":
+        alert.detail["backup_delivery"] = "pending"
 
 
 @job(
@@ -337,6 +341,7 @@ def notify_send(ctx: JobContext) -> dict:
                     _finish_failed_delivery(s, row, latest, "delivery_unknown")
                     counts["failed"] += 1
                     s.commit()
+                    dispatch_failure(ctx.engine, row.id)
                     continue
 
             if sender is None:
@@ -388,4 +393,6 @@ def notify_send(ctx: JobContext) -> dict:
                         alert.state, alert.resolved_at = "resolved", attempt.at
                 counts["sent"] += 1
             s.commit()
+            if row.status == "failed":
+                dispatch_failure(ctx.engine, row.id)
     return {"ok": counts["failed"] == 0, **counts}
