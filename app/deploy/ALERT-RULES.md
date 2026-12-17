@@ -6,7 +6,8 @@ jobs, or send directly.
 
 | Rule | Trigger | Dedup |
 |---|---|---|
-| `job_consecutive:<job>` | latest two non-skipped runs are both `failed` or `blocked` | one row per key per hour |
+| `job_consecutive:signals.shadow_outcomes` | latest two non-skipped timer runs failed, were blocked, or failed collection checks | once per ordered pair of timer run IDs per notification mode |
+| `job_consecutive:<job>` for other jobs | latest two non-skipped runs are both `failed` or `blocked` | one row per key per hour |
 | `backup_failure` | latest `ops.backup` run is `failed` or `blocked` | one row per hour |
 | `market_source_failure` | latest successful `market.sources` result has failed sources other than eastmoney | one row per hour |
 | `signal_macro_unavailable` | latest `signals.risk_snapshot` is missing all of VIX / US10Y / crude oil | one row per day |
@@ -15,6 +16,10 @@ jobs, or send directly.
 | `signal_no_allowed` | latest `decision_state=allowed` decision is ≥30 days old | one row per ISO week |
 | `signal_no_trigger` | latest `raw_trigger_count>0` decision is ≥30 days old | one row per ISO week |
 | `signal_outcomes_stale` | latest `decision_outcome.entry_date` is ≥14 days old | one row per ISO week |
+
+For shadow outcomes, a manual replay leaves the scheduled pair in place. A new
+failed timer run forms a new pair and can trigger a warning in the same hour.
+Existing hourly outbox entries for the same pair and mode count toward deduplication.
 
 Signal rules live in `qp/signals/pipeline_alerts.py`; they only read the signal
 tables and return alert descriptors. The existing fail-closed macro gate means
