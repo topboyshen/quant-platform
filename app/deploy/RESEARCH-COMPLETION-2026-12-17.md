@@ -131,11 +131,33 @@ SHA-256 `7256f1c59f74746f225c739679d8dfffdefeecb5fa4b5fa8a290891ec8796da5`），
   `test_statistical_validation*`、`test_return_convention.py`、`test_m4_outcomes.py`、
   `test_go_live_gate.py`、`test_report_evidence.py`、`test_dual_engine_*` 通过。
 - `ruff check` / `ruff format --check` 全部改动文件通过。
-- 全量 WSL 后端与资产回归（`/home/quant/quant-dev/test-backend`，最终提交见回执）：见最终回执。
+- 全量 WSL 后端与资产回归（`/home/quant/quant-dev/test-backend`）：
+  `ebf29e10ab4cf12d919cadcc265be41cc27e9b4f` **1625 passed, 7 warnings**，退出码 0
+  （发布包同代码提交；最终文档提交另见回执）。
 - 前端（nnG8 构建副本）：`npm ci` 245 包；`npm run lint` 通过；`npm test` 14 文件 / 125 项通过；
   `npm run build` 通过（仅既有 chunk 体积提示）。
 
-## 6. 仍保留的边界
+## 6. 生产部署与真实自然观察
+
+- 2026-12-17 已部署 `0.3.157-research-complete-d9990b703b66` 并升级数据库到 `0021`
+  （备份 `/var/lib/qp/backups/qp-pre-0.3.156-20261217T2249.dump`，653 行，SHA-256
+  `6917ccc8...51829`）；存量 outcome 行标记为 legacy，数值未改。
+- 首次 `0.3.156` 自然运行因冻结数据目录与观察根共用被
+  `observation_root_unexpected` 拒绝，证据归档于
+  `/var/lib/qp/dual-engine-deploy-incident-20261217`；修复后 `0.3.157` 使用独立
+  `QP_NATURAL_FREEZE_ROOT=/var/lib/qp/natural-freeze` 与干净观察根
+  `/var/lib/qp/dual-engine`。
+- 2026-12-17 自然观察日 1/10：`research.freeze_daily` job 49875（106.3 s）生成
+  `natural-ed48bffd7746`（`content_sha256=ed48bffd...0758d`），
+  `research.dual_engine` job 49879（trigger=natural）记录
+  `dual-20261217-natural-33ebd0cd` accepted（C3 212 键 0 差异；C13 59 键、112 项
+  已登记精度差异、0 未解释）；`verify_observations` 返回 `ok=true, count=1`；
+  窗口 `pending, observed_days=1, required_days=10`。定时器
+  `qp-research-freeze-daily.timer`（18:15）与 `qp-research-dual-engine.timer`（18:30）
+  已启用，首次自动运行 2026-12-18。详见
+  `RELEASE-NOTES-2026-12-17-0.3.157-zh-CN.md`。
+
+## 7. 仍保留的边界
 
 - 2026-12-17 之后恰需累计 10 个真实自然交易日；自然窗口在未跑满前保持 `pending`，任何缺失/
   失败/人工替代都会使窗口 `failed`，不会伪造完成状态。
