@@ -9,8 +9,12 @@ There are two lock files, generated from the same resolver and kept in sync by
 | `app/backend/requirements-runtime.lock` | release venv / `/opt/qp/current/requirements.lock` | runtime pins only |
 
 The runtime pins are a strict subset of the test lock. The current runtime lock
-hash is `3a22e1b353b9f83bafd0632ac47f09be2c7a77e14d868690064c64b46c234434`
-(26 pins), matching the deployed `/opt/qp/current/requirements.lock`.
+hash is `7256f1c59f74746f225c739679d8dfffdefeecb5fa4b5fa8a290891ec8796da5`
+(28 pins). 2026-12-17 adds `duckdb==2.0.1` and `pyarrow==26.0.1` to the runtime
+pins because the `research.freeze_daily` / `research.dual_engine` jobs import the
+frozen-dataset reader and independent DuckDB validation engines; both exact pins
+were already present in the test lock. Update this hash when activating the
+release that ships the new runtime lock.
 
 ## Release install
 

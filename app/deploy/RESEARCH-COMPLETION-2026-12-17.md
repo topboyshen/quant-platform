@@ -112,6 +112,13 @@
 `legacy_deployed_gross_benchmark_v0` 存量行将旧 `benchmark_return` 解释为毛基准、不误标为净基准。
 结果行顶层字段保持与数据库列完全一致，避免破坏 `DecisionOutcome(**row)` 等既有写入路径。
 
+### 运行时依赖
+
+自然冻结任务与独立验证引擎在运行时需要 `duckdb==2.0.1` 与 `pyarrow==26.0.1`；两者此前只在
+测试锁中，本次同步加入 `pyproject.toml` 依赖与 `requirements-runtime.lock`（28 pins，
+SHA-256 `7256f1c59f74746f225c739679d8dfffdefeecb5fa4b5fa8a290891ec8796da5`），
+发布 venv 才能导入冻结读取器与 DuckDB 对账引擎；`tests/test_lockfiles.py` 保持通过。
+
 ## 5. 测试
 
 - 新增/扩展：`tests/test_natural_freeze.py`、`tests/test_research_validation_phase4_phase3.py`、
