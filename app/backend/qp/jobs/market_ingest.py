@@ -44,6 +44,10 @@ def _m():
 SELF_CHECK = "core_market.payload_sha256_selfcheck"
 
 
+def _summary_facts(data: dict) -> dict:
+    return {key: value for key, value in data.items() if key != "source_revision"}
+
+
 def _check(
     item: str, path: str, file_sha: str | None, legacy_rows: int, legacy_ck: str, db_rows: int, db_ck: str
 ) -> ImportLog:
@@ -358,6 +362,18 @@ def _stage(s: Session, snap: dict) -> list[ImportLog]:
         )
     for summ in snap.get("qlib_summary") or []:
         if summ.get("ok"):
+            existing = s.get(MarketSummary, ("qp", d(summ["date"])))
+            previous = existing.data if existing is not None else None
+            # A later incremental manifest rewrite can omit manualRepair even though the
+            # repaired tree bytes for this date are unchanged.  Keep the recorded revision
+            # provenance while the recomputed summary facts are identical.
+            if (
+                "source_revision" not in summ
+                and isinstance(previous, dict)
+                and isinstance(previous.get("source_revision"), dict)
+                and _summary_facts(previous) == _summary_facts(summ)
+            ):
+                summ = {**summ, "source_revision": previous["source_revision"]}
             stmt = insert(MarketSummary).values(
                 origin="qp",
                 trade_date=d(summ["date"]),

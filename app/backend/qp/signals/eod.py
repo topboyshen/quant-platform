@@ -24,7 +24,8 @@ from sqlalchemy.orm import Session
 
 from qp.market.http import fetch as http_fetch
 from qp.market.kline import DailyBar, KlineFetcher
-from qp.models.market import TradingDay
+from qp.market.trading_calendar import day_status as calendar_day_status
+from qp.market.trading_calendar import previous_open_day as calendar_previous_open_day
 from qp.models.signals import (
     EodRun,
     MacroSlice,
@@ -104,33 +105,20 @@ class StoragePlan:
 
 
 # --------------------------------------------------------------------------- calendar
-def trading_day_status(session: Session, day: dt.date) -> tuple[bool, str]:
-    """Return (is_open, source) with a conservative weekday fallback.
+def trading_day_status(session: Session, day: dt.date) -> tuple[bool | None, str]:
+    """Return (is_open, source) from the unified tri-state calendar contract.
 
-    A calendar that already covers ``day`` is authoritative: a missing row means the
-    exchange is closed.  Only a calendar that ends before ``day`` falls back to weekday.
+    True/False mean an explicit open/closed proof (or weekend closure); None means
+    the calendar cannot prove the weekday (missing, gap or not covered). Callers must
+    fail closed on None and never invent an open weekday.
     """
-    row = session.execute(select(TradingDay.is_open).where(TradingDay.origin == "qp", TradingDay.date == day)).first()
-    if row is not None:
-        return bool(row[0]), "qp_calendar"
-    max_date = session.scalar(select(func.max(TradingDay.date)).where(TradingDay.origin == "qp"))
-    if max_date is not None and max_date >= day:
-        return False, "qp_calendar_no_row"
-    return day.weekday() < 5, "weekday_fallback"
+    status = calendar_day_status(session, day, origin="qp")
+    return status.is_open, status.source
 
 
 def previous_open_day(session: Session, day: dt.date) -> dt.date | None:
-    value = session.scalar(
-        select(func.max(TradingDay.date)).where(
-            TradingDay.origin == "qp", TradingDay.is_open.is_(True), TradingDay.date < day
-        )
-    )
-    if value is not None:
-        return value
-    cursor = day - dt.timedelta(days=1)
-    while cursor.weekday() >= 5:
-        cursor -= dt.timedelta(days=1)
-    return cursor
+    """Latest explicit qp open day before ``day``; no weekday fallback."""
+    return calendar_previous_open_day(session, day, origin="qp")
 
 
 # --------------------------------------------------------------------------- evaluation

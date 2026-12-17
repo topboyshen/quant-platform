@@ -10,6 +10,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from qp.market.kline import DailyBar
+from qp.market.trading_calendar import list_open_days as trading_calendar_open_days
+from qp.market.trading_calendar import next_open_days as trading_calendar_next_open_days
 from qp.models.market import TradingDay
 from qp.models.signals import (
     RiskState,
@@ -94,26 +96,12 @@ def _ew_weights(frames: dict[str, Frame], day: dt.date) -> dict[str, float]:
 
 
 def _open_days(session: Session, start: dt.date, end: dt.date) -> list[dt.date]:
-    return list(
-        session.scalars(
-            select(TradingDay.date)
-            .where(
-                TradingDay.origin == "qp",
-                TradingDay.is_open.is_(True),
-                TradingDay.date >= start,
-                TradingDay.date <= end,
-            )
-            .order_by(TradingDay.date)
-        )
-    )
+    return trading_calendar_open_days(session, origin="qp", start=start, end=end)
 
 
 def _next_open(session: Session, day: dt.date) -> dt.date | None:
-    return session.scalar(
-        select(func.min(TradingDay.date)).where(
-            TradingDay.origin == "qp", TradingDay.is_open.is_(True), TradingDay.date > day
-        )
-    )
+    upcoming = trading_calendar_next_open_days(session, day, 1, origin="qp")
+    return upcoming[0] if upcoming else None
 
 
 def _fresh(frames: dict[str, Frame], codes: Sequence[str], day: dt.date) -> list[str]:
@@ -133,13 +121,12 @@ def _closed_session_error(day: dt.date, phase: str) -> str | None:
 
 def _history_check(session: Session, frames: dict[str, Frame], day: dt.date, codes: Sequence[str]) -> list[str]:
     """A shared calendar defines lookback sessions; no silent row-count stretching."""
-    anchor_days = list(
-        session.scalars(
-            select(TradingDay.date)
-            .where(TradingDay.origin == "qp", TradingDay.is_open.is_(True), TradingDay.date <= day)
-            .order_by(TradingDay.date.desc())
-            .limit(LOOKBACK + 1)
-        )
+    anchor_days = trading_calendar_open_days(
+        session,
+        origin="qp",
+        end=day,
+        limit=LOOKBACK + 1,
+        descending=True,
     )
     if len(anchor_days) < LOOKBACK + 1:
         return ["calendar_warmup_incomplete"]

@@ -807,6 +807,53 @@ def test_zero_amount_and_past_members_are_not_false_incremental_mismatches(mirro
     assert _publish(mirror, _snapshot(candidate))["ok"]
 
 
+def _revision_summary() -> dict:
+    return {
+        "ok": True,
+        "date": "2026-12-11",
+        "coverage": {"valid": 1, "eligible": 1, "invalid": 0, "ratio": 1.0},
+        "invalid_symbols": [],
+        "invalid_reasons": {},
+        "breadth": {"up": 1, "down": 0, "flat": 0, "total": 1},
+        "structure_errors": 0,
+        "topGainers": [{"sym": "sz000001", "chg": 1.0}],
+        "topLosers": [{"sym": "sz000001", "chg": 1.0}],
+        "topAmount": [{"sym": "sz000001", "amount": 1.0}],
+        "generation": {"tag": "2026-12-02"},
+        "source_revision": {
+            "completed_at": "2026-12-15T04:51:20.769509+08:00",
+            "source_commit": "o65cl8m810l7p8g05e7vb9gal2mqvcku",
+            "reason": "repair",
+        },
+    }
+
+
+def test_ingest_preserves_recorded_source_revision_while_facts_are_unchanged(mirror, candidate):
+    snap = _snapshot(candidate)
+    snap["qlib_summary"] = [_revision_summary()]
+    assert _publish(mirror, snap)["ok"]
+    day = dt.date(2026, 12, 11)
+    with Session(mirror) as reader:
+        revision = reader.get(MarketSummary, ("qp", day)).data["source_revision"]
+    assert revision["completed_at"] == "2026-12-15T04:51:20.769509+08:00"
+
+    # A rewritten manifest may omit manualRepair; the identical recomputed facts keep the provenance.
+    snap = _snapshot(candidate)
+    reused = {key: value for key, value in _revision_summary().items() if key != "source_revision"}
+    snap["qlib_summary"] = [reused]
+    assert _publish(mirror, snap)["ok"]
+    with Session(mirror) as reader:
+        assert reader.get(MarketSummary, ("qp", day)).data["source_revision"] == revision
+
+    # If the recomputed facts changed, stale revision provenance is dropped.
+    snap = _snapshot(candidate)
+    changed = {**reused, "breadth": {"up": 0, "down": 1, "flat": 0, "total": 1}}
+    snap["qlib_summary"] = [changed]
+    assert _publish(mirror, snap)["ok"]
+    with Session(mirror) as reader:
+        assert "source_revision" not in reader.get(MarketSummary, ("qp", day)).data
+
+
 @pytest.mark.parametrize(("prior", "close"), [(0, 12), (11, 0)])
 def test_bad_nonreference_close_cannot_produce_fictitious_breadth(candidate, prior, close):
     from qp.collect.market import qlib_summary

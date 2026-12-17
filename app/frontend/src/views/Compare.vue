@@ -1,6 +1,6 @@
 <template>
   <n-space vertical size="large">
-    <n-alert type="info" :bordered="false">每日对比 qp 与旧系统的行情输出；不一致写入告警表（不再写 outbox）。部分比较或缺数据记为跳过/证据不足，不能当作全部通过。</n-alert>
+    <n-alert type="info" :bordered="false">每日对比 qp 与旧系统的行情输出；不一致写入告警表（不再写 outbox）。部分比较或缺数据记为跳过/证据不足，不能当作全部通过。Qlib 历史数据修订早于 legacy 封存时记为“源数据修订”，计入已比较但不判为不一致。</n-alert>
     <n-alert v-if="meta" type="warning" :bordered="false">
       <div>旧链已于 {{ meta.legacy_chain_stopped_on }} 停止，legacy 侧数据不再更新，下面的“一致”只代表历史数据对得上，不代表当前仍在实时对账。</div>
       <div class="muted" style="margin-top: 6px">
@@ -15,7 +15,7 @@
           <span>对比 {{ fmt(run.at) }}（CST）</span>
           <n-space size="small">
             <n-tag :type="run.verdict.type" size="small">{{ run.verdict.label }}</n-tag>
-            <span class="muted">应比 {{ run.cov.expected }}，实比 {{ run.cov.compared }}，缺失 {{ run.cov.missing }}，差异 {{ run.cov.diffs }}</span>
+            <span class="muted">应比 {{ run.cov.expected }}，实比 {{ run.cov.compared }}，缺失 {{ run.cov.missing }}，差异 {{ run.cov.diffs }}<span v-if="run.cov.revised">，修订 {{ run.cov.revised }}</span></span>
           </n-space>
         </n-space>
       </template>
@@ -35,14 +35,16 @@ const rows = ref<C[]>([])
 const meta = ref<Meta | null>(null)
 function covOf(items: C[]) {
   const expected = items.length
-  const compared = items.filter((r) => r.status === 'match' || r.status === 'mismatch').length
+  const compared = items.filter((r) => ['match', 'mismatch', 'revised'].includes(r.status)).length
   const missing = items.filter((r) => r.status === 'skipped' || r.status === 'insufficient').length
   const diffs = items.filter((r) => r.status === 'mismatch').length
-  return { expected, compared, missing, diffs }
+  const revised = items.filter((r) => r.status === 'revised').length
+  return { expected, compared, missing, diffs, revised }
 }
-function verdictOf(c: { expected: number; compared: number; missing: number; diffs: number }) {
+function verdictOf(c: { expected: number; compared: number; missing: number; diffs: number; revised: number }) {
   if (c.diffs) return { type: 'error' as const, label: '有不一致' }
   if (c.missing || c.compared < c.expected) return { type: 'warning' as const, label: '证据不足' }
+  if (c.revised) return { type: 'info' as const, label: '含源数据修订' }
   return { type: 'success' as const, label: '全部完成且一致' }
 }
 const runs = computed(() => {
@@ -53,8 +55,8 @@ const runs = computed(() => {
     return { at, items, cov, verdict: verdictOf(cov) }
   })
 })
-const T: Record<string, string> = { match: 'success', mismatch: 'error', skipped: 'default', insufficient: 'warning' }
-const L: Record<string, string> = { match: '一致', mismatch: '不一致', skipped: '跳过', insufficient: '证据不足' }
+const T: Record<string, string> = { match: 'success', mismatch: 'error', skipped: 'default', insufficient: 'warning', revised: 'info' }
+const L: Record<string, string> = { match: '一致', mismatch: '不一致', skipped: '跳过', insufficient: '证据不足', revised: '源数据修订' }
 const num = (r: C, k: string) => (typeof r.detail?.[k] === 'number' ? r.detail[k] : '—')
 const cols = [
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

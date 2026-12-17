@@ -111,6 +111,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run test
+      - run: npm run test:e2e
       - run: npm run build
 
   frontend-smoke:
@@ -140,10 +141,11 @@ jobs:
           npm ci
           npm run build
           npx playwright install --with-deps chromium
-      - name: Run smoke
+      - name: Run smoke and event acceptance
         env:
           QP_TEST_PGDATA: ${{ runner.temp }}/qp-smoke-pgdata
           QP_COOKIE_SECURE: "0"
+          QP_E2E_FIXTURE: ${{ runner.temp }}/qp-e2e-fixture.json
         run: |
           set -euo pipefail
           cd app/backend
@@ -166,6 +168,7 @@ jobs:
           assert main(["user", "import-legacy", "--stdin"]) == 0
           PY
           export QP_DATABASE_URL="postgresql+psycopg://postgres@/qp_smoke?host=$QP_TEST_PGDATA"
+          python tests/e2e_fixture.py --seed --out "$QP_E2E_FIXTURE"
           python -m uvicorn qp.api.main:app --host 127.0.0.1 --port 18800 &
           api=$!
           cd ../frontend
@@ -174,5 +177,7 @@ jobs:
           trap 'kill $api $preview 2>/dev/null || true' EXIT
           timeout 30s bash -c 'until curl -fsS -o /dev/null http://127.0.0.1:18800/api/health; do sleep 0.5; done'
           timeout 30s bash -c 'until curl -fsS -o /dev/null http://127.0.0.1:18080/next/; do sleep 0.5; done'
-          QP_SMOKE_BASE_URL=http://127.0.0.1:18080/next/ npm run smoke
+          export QP_SMOKE_BASE_URL=http://127.0.0.1:18080/next/
+          npm run smoke
+          npm run acceptance
 

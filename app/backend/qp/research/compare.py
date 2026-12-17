@@ -393,6 +393,13 @@ APPROVED_OPS_ALERT_RULES: dict[str, tuple[str, ...]] = {
         "market:health:snapshot.legacy_core_current",
         "market:health:macro.data",
     ),
+    "market.compare": (
+        "market:compare:calendar.legacy_vs_qp",
+        "market:compare:calendar.qlib_vs_qp",
+        "market:compare:index_close.legacy_vs_qp",
+        "market:compare:snapshot.core_vs_qp",
+        "market:compare:instruments.qlib_active_vs_names",
+    ),
     "ops.healthcheck": (
         "backup_failure",
         "job_consecutive:",
@@ -450,7 +457,8 @@ def _check_notify(session: Session) -> dict[str, Any]:
     """R10: live delivery is allowed only for approved signal/report producers.
 
     Research imports must stay shadow-only.  Operational alerts produced by
-    ``ops.healthcheck``, ``ops.inventory`` and ``ops.telegram_egress`` are approved through a narrow,
+    ``ops.healthcheck``, ``ops.inventory``, ``ops.telegram_egress``,
+    ``market.health`` and ``market.compare`` are approved through a narrow,
     source-bound key-family allowlist.  A live row from any other source, with
     an unknown key family or a spoofed prefix still fails the check.
     """

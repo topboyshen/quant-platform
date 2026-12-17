@@ -25,6 +25,7 @@ from qp.signals.outcome_core import (
     normalise_bars,
 )
 from qp.signals.outcome_pending import calendar_coverage, frame_with_basis_for, rejection_map
+from qp.signals.return_convention import RETURN_CONVENTION_VERSION
 
 _PUBLISHED_NUMBERS = {
     "entry_price": ChainOutcome.entry_fill.type,
@@ -75,6 +76,7 @@ def reconcile_recorded(
     decision_date: dt.date | None = None,
     settings: OutcomeSettings | None = None,
     dry_run: bool = False,
+    recompute_legacy_returns: bool = False,
 ) -> dict[str, Any]:
     """Compare recorded outcomes with the calendar window and append chain revisions.
 
@@ -94,6 +96,7 @@ def reconcile_recorded(
         "dry_run": dry_run,
         "checked": 0,
         "affected": 0,
+        "legacy_convention": 0,
         "revised": 0,
         "would_revise": 0,
         "unchanged": 0,
@@ -214,6 +217,15 @@ def reconcile_recorded(
             for horizon, row in sorted(recomputed.items()):
                 stored_row = stored.get(horizon)
                 if stored_row is None:
+                    continue
+                stored_convention = getattr(stored_row, "return_convention", None)
+                if stored_convention is None and isinstance(stored_row.details, dict):
+                    stored_convention = stored_row.details.get("return_convention")
+                if stored_convention != RETURN_CONVENTION_VERSION and not recompute_legacy_returns:
+                    # Legacy rows are immutable and were computed under the old
+                    # deployed-cash/gross-benchmark convention; do not silently rewrite
+                    # them.  A separately authorized backfill may pass the explicit flag.
+                    summary["legacy_convention"] += 1
                     continue
                 latest = current.get(horizon)
                 # Older retry batches may have only the first attempt's

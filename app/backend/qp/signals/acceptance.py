@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from qp.config import get_settings
+from qp.market.trading_calendar import list_open_days as trading_calendar_open_days
 from qp.models.market import IndexClose, TradingDay
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.ops import JobRun
@@ -45,15 +46,7 @@ def _check(cid: str, status: str, detail: str, **metrics: Any) -> dict[str, Any]
 
 
 def _open_days(session: Session, today: dt.date) -> list[dt.date]:
-    return [
-        d
-        for d in session.scalars(
-            select(TradingDay.date)
-            .where(TradingDay.origin == "qp", TradingDay.is_open.is_(True), TradingDay.date <= today)
-            .order_by(TradingDay.date)
-        )
-        if d <= today
-    ]
+    return trading_calendar_open_days(session, origin="qp", end=today)
 
 
 def _strategy_summary(session: Session, today: dt.date) -> dict[str, Any]:

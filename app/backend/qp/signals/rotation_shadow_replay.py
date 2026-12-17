@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from qp.market.kline import DailyBar
+from qp.market.trading_calendar import day_status as trading_calendar_day_status
 from qp.models.market import TradingDay
 from qp.models.signals import (
     RotationShadowAccount,
@@ -237,11 +238,14 @@ def replay(
     if last is None:
         return _quality(account, until, "baseline_state_missing")
     days = _open_days(session, last.trade_date + dt.timedelta(days=1), until)
-    calendar_state = session.scalar(
-        select(TradingDay.is_open).where(TradingDay.origin == "qp", TradingDay.date == until)
-    )
-    if calendar_state is None and until > last.trade_date:
-        return _quality(account, until, "calendar_day_unknown")
+    calendar_status = trading_calendar_day_status(session, until, origin="qp")
+    if calendar_status.state == "unknown" and until > last.trade_date:
+        return _quality(
+            account,
+            until,
+            "calendar_day_unknown",
+            calendar_reason=calendar_status.reason,
+        )
     if not days:
         return {"ok": True, "skipped": "up_to_date", "last": str(last.trade_date), "days": 0}
     frames = _load_frames(session, until=until, codes=codes)
@@ -422,8 +426,8 @@ def step(
                 RotationShadowDay.rule_version == rule_version, RotationShadowDay.phase == "forward"
             )
         )
-        is_open = session.scalar(select(TradingDay.is_open).where(TradingDay.origin == "qp", TradingDay.date == as_of))
-        if is_open is None or (is_open and (last is None or last < as_of)):
+        calendar_status = trading_calendar_day_status(session, as_of, origin="qp")
+        if calendar_status.state == "unknown" or (calendar_status.state == "open" and (last is None or last < as_of)):
             return {**_quality(account, as_of, "行情或交易日历未齐，尚未生成今日净值"), "sync": out}
     return result
 

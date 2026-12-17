@@ -6,14 +6,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from sqlalchemy import func, select, text
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from qp.config import get_settings
 from qp.jobs.gates import require_eod_success, require_job_success
 from qp.jobs.registry import JobContext, job
-from qp.models.market import TradingDay
 from qp.signals.approved import build_previous_day_digest
 from qp.signals.eod import (
     now_cst,
@@ -97,6 +96,14 @@ def eod_job(ctx: JobContext) -> dict:
     today = now_cst().date()
     with Session(ctx.engine) as session:
         is_open, calendar_source = trading_day_status(session, today)
+        if is_open is None:
+            return {
+                "ok": False,
+                "status": "blocked",
+                "reason": "calendar_unknown",
+                "calendar_source": calendar_source,
+                "decision_date": today.isoformat(),
+            }
         if not is_open:
             out = record_skipped_run(
                 session, today, source=calendar_source, batch_source="timer" if ctx.trigger == "timer" else "manual"
@@ -127,6 +134,8 @@ def eod_retry_job(ctx: JobContext) -> dict:
     today = now_cst().date()
     with Session(ctx.engine) as session:
         is_open, calendar_source = trading_day_status(session, today)
+        if is_open is None:
+            return {"ok": False, "retried": False, "reason": "calendar_unknown", "calendar_source": calendar_source}
         if not is_open:
             return {"ok": True, "retried": False, "reason": "non_trading_day", "calendar_source": calendar_source}
         latest, retryable = latest_retryable_run(session, today, timer_only=ctx.trigger == "timer")
@@ -314,14 +323,14 @@ def rule_shadow_job(ctx: JobContext) -> dict:
 
     today = now_cst().date()
     with Session(ctx.engine) as session:
-        is_open = (
-            session.scalar(
-                select(func.count())
-                .select_from(TradingDay)
-                .where(TradingDay.origin == "qp", TradingDay.is_open.is_(True), TradingDay.date == today)
-            )
-            or 0
-        )
+        is_open, calendar_source = trading_day_status(session, today)
+        if is_open is None:
+            return {
+                "ok": False,
+                "error": "calendar_day_unknown",
+                "day": today.isoformat(),
+                "calendar_source": calendar_source,
+            }
         if not is_open:
             return {"ok": True, "skipped": "non_trading_day", "day": today.isoformat()}
         gate = _gate(ctx, "signals.eod", expected_date=today)
@@ -378,14 +387,20 @@ def rotation_shadow_job(ctx: JobContext) -> dict:
 
     today = now_cst().date()
     with Session(ctx.engine) as session:
-        is_open = session.scalar(select(TradingDay.is_open).where(TradingDay.origin == "qp", TradingDay.date == today))
+        is_open, calendar_source = trading_day_status(session, today)
         if is_open is None:
-            return {"ok": False, "error": "calendar_day_unknown", "day": today.isoformat()}
+            return {
+                "ok": False,
+                "error": "calendar_day_unknown",
+                "day": today.isoformat(),
+                "calendar_source": calendar_source,
+            }
         if not is_open:
             return {"ok": True, "skipped": "non_trading_day", "day": today.isoformat()}
         out = rotation_shadow.step(session, as_of=today)
         session.commit()
     out["ok"] = bool(out.get("ok"))
+    out["calendar_source"] = calendar_source
     return out
 
 
@@ -513,16 +528,23 @@ def _attribution_text(data: dict, previous: dict | None = None) -> str:
     def _sig_line(label: str, block: dict | None) -> str | None:
         if not block or not block.get("n"):
             return None
+        net = block.get("net") or {}
         excess = block.get("excess") or {}
-        if excess.get("ci_low") is None:
+        if net.get("ci_low") is None and excess.get("ci_low") is None:
             return f"{label}显著性：n={block.get('n')}，G={block.get('clusters')}，置信区间不可计算（样本/聚类不足）"
-        text = (
-            f"{label}显著性：n={block.get('n')}，G={block.get('clusters')} 个入场日，"
-            f"平均超额 {pct(excess.get('avg'))}，95% CI "
-            f"[{pct(excess.get('ci_low'))}, {pct(excess.get('ci_high'))}]"
-        )
-        if block.get("crosses_zero"):
-            text += "；区间跨 0，不能判定为正"
+        pieces = []
+        for metric_label, interval in (("平均净收益", net), ("平均超额", excess)):
+            if interval.get("ci_low") is None:
+                pieces.append(f"{metric_label} 置信区间不可计算")
+                continue
+            piece = (
+                f"{metric_label} {pct(interval.get('avg'))}，95% CI "
+                f"[{pct(interval.get('ci_low'))}, {pct(interval.get('ci_high'))}]"
+            )
+            if interval.get("crosses_zero"):
+                piece += "；区间跨 0，不能判定为正"
+            pieces.append(piece)
+        text = f"{label}显著性：n={block.get('n')}，G={block.get('clusters')} 个入场日，" + "；".join(pieces)
         if block.get("insufficient"):
             text += "；样本/聚类不足"
         return text

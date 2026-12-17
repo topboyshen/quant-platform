@@ -336,6 +336,7 @@ def _persist(session: Session, rows: list[dict[str, Any]]) -> dict[int, str]:
             "excess_return": row["excess_return"],
             "fill_status": row["fill_status"],
             "fill_reason": row["fill_reason"],
+            "return_convention": row.get("return_convention") or row["details"].get("return_convention"),
             "details": row["details"],
         }
         stmt = (

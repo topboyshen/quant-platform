@@ -54,13 +54,22 @@ from qp.signals.outcome_reconcile import (
     _published_metrics,
     reconcile_recorded,
 )
+from qp.signals.return_convention import (
+    LEGACY_RETURN_CONVENTION,
+    RETURN_CONVENTION_VERSION,
+    compute_benchmark_return,
+    compute_excess,
+    compute_ledger,
+)
 
 __all__ = [
     "DEFAULT_BENCHMARK",
     "DEFAULT_HISTORY_DAYS",
     "DETAIL_LIMIT",
     "HORIZONS",
+    "LEGACY_RETURN_CONVENTION",
     "PRICE_BASIS_CONFLICT_REASON",
+    "RETURN_CONVENTION_VERSION",
     "REFERENCE_CLOSE_QUANTUM",
     "WINDOW_BENCHMARK",
     "WINDOW_CALENDAR",
@@ -88,6 +97,9 @@ __all__ = [
     "_unfilled",
     "_window_dates",
     "calendar_coverage",
+    "compute_benchmark_return",
+    "compute_excess",
+    "compute_ledger",
     "evaluate_decision",
     "evaluate_pending",
     "frame_for",

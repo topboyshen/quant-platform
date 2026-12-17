@@ -233,7 +233,8 @@ def _significance(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "n": net_result["n"],
         "clusters": net_result["clusters"],
         "insufficient": net_result["insufficient"] or excess_result["insufficient"],
-        "crosses_zero": net_result["crosses_zero"] or excess_result["crosses_zero"],
+        "net_crosses_zero": net_result["crosses_zero"],
+        "excess_crosses_zero": excess_result["crosses_zero"],
         "net": net_result,
         "excess": excess_result,
     }
@@ -447,28 +448,52 @@ def _warnings(report: dict[str, Any]) -> list[dict[str, str]]:
                     ),
                 }
             )
-        elif executable_sig.get("crosses_zero"):
+        else:
             excess = executable_sig.get("excess") or {}
+            if excess.get("crosses_zero"):
+                warnings.append(
+                    {
+                        "code": "executable_ci_crosses_zero",
+                        "message": (
+                            f"可执行超额 95% CI [{_pct(excess.get('ci_low'))}, {_pct(excess.get('ci_high'))}] "
+                            "跨 0，不能判定为正。"
+                        ),
+                    }
+                )
+            net = executable_sig.get("net") or {}
+            if net.get("crosses_zero"):
+                warnings.append(
+                    {
+                        "code": "executable_net_ci_crosses_zero",
+                        "message": (
+                            f"可执行净收益 95% CI [{_pct(net.get('ci_low'))}, {_pct(net.get('ci_high'))}] "
+                            "跨 0，不能判定为正收益。"
+                        ),
+                    }
+                )
+    if eligible_sig.get("n") and not eligible_sig.get("insufficient"):
+        excess = eligible_sig.get("excess") or {}
+        if excess.get("crosses_zero"):
             warnings.append(
                 {
-                    "code": "executable_ci_crosses_zero",
+                    "code": "eligible_ci_crosses_zero",
                     "message": (
-                        f"可执行超额 95% CI [{_pct(excess.get('ci_low'))}, {_pct(excess.get('ci_high'))}] "
+                        f"合格样本超额 95% CI [{_pct(excess.get('ci_low'))}, {_pct(excess.get('ci_high'))}] "
                         "跨 0，不能判定为正。"
                     ),
                 }
             )
-    if eligible_sig.get("n") and not eligible_sig.get("insufficient") and eligible_sig.get("crosses_zero"):
-        excess = eligible_sig.get("excess") or {}
-        warnings.append(
-            {
-                "code": "eligible_ci_crosses_zero",
-                "message": (
-                    f"合格样本超额 95% CI [{_pct(excess.get('ci_low'))}, {_pct(excess.get('ci_high'))}] "
-                    "跨 0，不能判定为正。"
-                ),
-            }
-        )
+        net = eligible_sig.get("net") or {}
+        if net.get("crosses_zero"):
+            warnings.append(
+                {
+                    "code": "eligible_net_ci_crosses_zero",
+                    "message": (
+                        f"合格样本净收益 95% CI [{_pct(net.get('ci_low'))}, {_pct(net.get('ci_high'))}] "
+                        "跨 0，不能判定为正收益。"
+                    ),
+                }
+            )
     return warnings
 
 
@@ -607,7 +632,8 @@ def report(
         row["signal_types"] = _signal_types(row, trend_types)
     result = build_report(rows, horizon=horizon, group_by=dimensions, as_of=as_of)
     result["start"] = start.isoformat() if start else None
-    result["end"] = end.isoformat() if end else None
+    effective_end = min(end, as_of) if end is not None and as_of is not None else (end if end is not None else as_of)
+    result["end"] = effective_end.isoformat() if effective_end else None
     return result
 
 
@@ -662,15 +688,18 @@ def markdown(data: dict[str, Any]) -> str:
         block = (data.get("significance") or {}).get(key) or {}
         if not block.get("n"):
             continue
-        excess = block.get("excess") or {}
-        if excess.get("ci_low") is None:
-            lines.append(f"- {label}显著性：置信区间不可计算（n={block.get('n')}，G={block.get('clusters')}）")
-        else:
-            lines.append(
-                f"- {label}显著性：平均超额 {_pct(excess.get('avg'))}，"
-                f"95% CI [{_pct(excess.get('ci_low'))}, {_pct(excess.get('ci_high'))}]"
-                f"（n={block.get('n')}，G={block.get('clusters')}）"
-            )
+        for metric_key, metric_label in (("net", "净收益"), ("excess", "超额")):
+            interval = block.get(metric_key) or {}
+            if interval.get("ci_low") is None:
+                lines.append(
+                    f"- {label}{metric_label} 95% CI 不可计算（n={block.get('n')}，G={block.get('clusters')}）"
+                )
+            else:
+                crossing = "；区间跨 0，不能判定为正" if interval.get("crosses_zero") else ""
+                lines.append(
+                    f"- {label}{metric_label} 95% CI [{_pct(interval.get('ci_low'))}, {_pct(interval.get('ci_high'))}]，"
+                    f"平均 {_pct(interval.get('avg'))}（n={block.get('n')}，G={block.get('clusters')}）{crossing}"
+                )
     lines.append("")
     for warning in data["warnings"]:
         lines.append(f"> 警告：{warning['message']}")

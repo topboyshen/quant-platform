@@ -515,13 +515,13 @@ def test_trading_day_status_prefers_covering_calendar(engine):
         )
         session.commit()
     with Session(engine) as session:
-        assert trading_day_status(session, closed_day) == (False, "qp_calendar_no_row")
+        assert trading_day_status(session, closed_day) == (None, "calendar_unknown")
         assert trading_day_status(session, dt.date(2099, 12, 31)) == (False, "qp_calendar")
-        # Beyond the calendar's last stored day the status falls back to weekdays.
+        # Beyond the calendar's last stored day weekdays are unknown, never invented as open.
         weekend = dt.date(2100, 1, 2)
         assert weekend.weekday() == 5
-        assert trading_day_status(session, weekend) == (False, "weekday_fallback")
-        assert trading_day_status(session, dt.date(2100, 1, 4)) == (True, "weekday_fallback")
+        assert trading_day_status(session, weekend) == (False, "calendar_weekend")
+        assert trading_day_status(session, dt.date(2100, 1, 4)) == (None, "calendar_unknown")
     with Session(engine) as session:
         session.execute(delete(TradingDay).where(TradingDay.source == "test", TradingDay.date == dt.date(2099, 12, 31)))
         session.commit()

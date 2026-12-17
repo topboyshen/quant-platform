@@ -2,26 +2,32 @@
   <n-space vertical>
     <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !rows.length" emptyText="暂无 EOD 运行">
     <n-text depth="3">共 {{ total }} 次运行</n-text>
-    <n-data-table :columns="columns" :data="rows" :loading="loading" :row-props="rowProps" size="small" />
+    <div data-testid="runs-table">
+      <n-data-table :columns="columns" :data="rows" :loading="loading" :row-props="rowProps" size="small" />
+    </div>
     <n-drawer :show="show" :width="760" @update:show="updateDrawer">
       <n-drawer-content :title="current ? `运行 #${current.run_id}` : '运行'">
         <template v-if="current">
-          <n-descriptions :column="3" size="small" bordered>
-            <n-descriptions-item label="交易日">{{ current.decision_date }}</n-descriptions-item>
-            <n-descriptions-item label="状态">{{ current.status }}</n-descriptions-item>
-            <n-descriptions-item label="结论">{{ current.outcome || '—' }}</n-descriptions-item>
-            <n-descriptions-item label="信号">{{ current.signal_count }}</n-descriptions-item>
-            <n-descriptions-item label="放行">{{ current.allowed }}</n-descriptions-item>
-            <n-descriptions-item label="拦截">{{ current.blocked }}</n-descriptions-item>
-          </n-descriptions>
-          <n-h4>目标决策</n-h4>
-          <n-alert v-if="detailError" type="error" title="目标决策加载失败">
-            <n-space align="center">
-              {{ detailError }}
-              <n-button size="small" @click="loadDetail(current)">重试</n-button>
-            </n-space>
-          </n-alert>
-          <n-data-table v-else :columns="decisionColumns" :data="decisions" :loading="detailLoading" size="small" :max-height="360" />
+          <div data-testid="run-drawer" :data-run-id="String(current.run_id)">
+            <n-descriptions :column="3" size="small" bordered>
+              <n-descriptions-item label="交易日">{{ current.decision_date }}</n-descriptions-item>
+              <n-descriptions-item label="状态">{{ current.status }}</n-descriptions-item>
+              <n-descriptions-item label="结论">{{ current.outcome || '—' }}</n-descriptions-item>
+              <n-descriptions-item label="信号">{{ current.signal_count }}</n-descriptions-item>
+              <n-descriptions-item label="放行">{{ current.allowed }}</n-descriptions-item>
+              <n-descriptions-item label="拦截">{{ current.blocked }}</n-descriptions-item>
+            </n-descriptions>
+            <n-h4>目标决策</n-h4>
+            <n-alert v-if="detailError" type="error" title="目标决策加载失败">
+              <n-space align="center">
+                {{ detailError }}
+                <n-button size="small" @click="loadDetail(current)">重试</n-button>
+              </n-space>
+            </n-alert>
+            <div v-else data-testid="run-decisions-table">
+              <n-data-table :columns="decisionColumns" :data="decisions" :loading="detailLoading" :row-props="decisionRowProps" size="small" :max-height="360" />
+            </div>
+          </div>
         </template>
       </n-drawer-content>
     </n-drawer>
@@ -101,7 +107,11 @@ function updateDrawer(visible: boolean) {
 }
 
 function rowProps(row: Run) {
-  return { style: 'cursor: pointer', onClick: () => loadDetail(row) }
+  return { id: `run-row-${row.run_id}`, style: 'cursor: pointer', onClick: () => loadDetail(row) }
+}
+
+function decisionRowProps(row: Decision) {
+  return { id: `decision-row-${row.code}` }
 }
 
 onMounted(load)

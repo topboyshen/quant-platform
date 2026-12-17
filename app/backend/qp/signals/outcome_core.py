@@ -12,12 +12,16 @@ legacy rows:
 * commission is 0.03% (minimum 5 CNY), slippage 0.05%, stamp duty 0 for ETFs;
 * a missing entry/exit bar or an unexecutable limit-up gap is recorded as
   ``unfilled`` with a reason - never as a zero return;
-* a stored ``reference_close`` that does not quantize to the same 4-decimal
-  price as the valid same-symbol decision-day close is not a fill: the horizon
-  is ``uncertain`` with reason ``price_basis_conflict`` and a null net return.
-  An overnight open gap is not that check. If that decision-day bar is absent
-  or not valid OHLC, the close comparison is skipped — an earlier bar is not a
-  substitute.
+* a stored ``reference_close`` that does not quantize to the same price as the
+  valid same-symbol decision-day close is not a fill: the horizon is
+  ``uncertain`` with reason ``price_basis_conflict`` and a null net return.
+  The comparison quantum follows the stored reference: a reference that is
+  exactly a cent value came from a feed that publishes the latest adjusted
+  session at 0.01 and is compared at 0.01; a stored reference with non-zero
+  sub-cent digits is compared at 0.0001. An overnight open gap is not that
+  check. If that
+  decision-day bar is absent or not valid OHLC, the close comparison is
+  skipped — an earlier bar is not a substitute.
 
 ``evaluate_pending`` and ``reconcile_recorded`` skip and do not write when the
 ``qp`` calendar is missing or unusable.  Only ``evaluate_decision`` still follows
@@ -40,13 +44,19 @@ were already written are appended to the record chain by ``reconcile_recorded``;
 from __future__ import annotations
 
 import datetime as dt
-import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
 from qp.market.kline import DailyBar, bar_invalid_reason
+from qp.signals.return_convention import (
+    DEFAULT_LOT_SIZE,
+    RETURN_CONVENTION_VERSION,
+    compute_benchmark_return,
+    compute_excess,
+    compute_ledger,
+)
 
 HORIZONS: tuple[int, ...] = (1, 3, 5, 10, 20)
 DEFAULT_BENCHMARK = "510300"
@@ -67,6 +77,7 @@ class OutcomeSettings:
     limit_up_unfilled_ratio: float = 0.095
     limit_down_unfilled_ratio: float = 0.095
     one_tick_range_ratio: float = 0.002
+    lot_size: int = DEFAULT_LOT_SIZE
 
 
 # Stored ``target_decision.reference_close`` is Numeric(18, 4). On the fill path
@@ -92,11 +103,21 @@ class OutcomeSettings:
 # the lower stored price. Example: reference 1.0800 matches close 1.08004 and
 # conflicts with close 1.08005.
 #
+# Source quantization: Tencent's qfq daily feed publishes the latest adjusted
+# session rounded to cents. It returns the current session as ``2.89`` and
+# republishes it as ``2.891`` once a newer session exists (verified 2026-12-14).
+# A stored reference that is exactly a cent value is therefore compared at 0.01,
+# not at 0.0001. The same 0.01 half-up boundary applies: 2.8900 matches
+# 2.887-2.892 but conflicts with 2.896. A stored reference with non-zero
+# sub-cent digits keeps the exact 0.0001 comparison above. The rule keys off the
+# stored value, not a source name; Eastmoney cannot be checked from nnG8 (KL-001).
+#
 # Explicit labels are compared only when both are passed into ``evaluate_decision``.
 # ``unknown``, ``uncertain`` and ``not_provided`` are not explicit and do not
 # contradict ``raw``. Callers pass the decision reference and fetched series
 # separately. No label is inferred from a source name or an open gap.
 REFERENCE_CLOSE_QUANTUM = Decimal("0.0001")
+SOURCE_PRICE_QUANTUM = Decimal("0.01")
 PRICE_BASIS_CONFLICT_REASON = "price_basis_conflict"
 _NON_EXPLICIT_PRICE_BASIS = frozenset({"unknown", "uncertain", "not_provided"})
 
@@ -215,9 +236,9 @@ def _pending_exit(
     entry_open = float(entry_bar.open)
     exit_close = float(exit_bar.close)
     entry_fill = entry_open * (1 + settings.slippage_rate)
+    # Pending/unfilled rows do not carry a gross benchmark return under the canonical
+    # convention; benchmark_return is a same-cost net comparison only for matured rows.
     benchmark_return = None
-    if benchmark_entry is not None and benchmark_exit is not None:
-        benchmark_return = float(benchmark_exit.close) / float(benchmark_entry.open) - 1
     return {
         "decision_id": decision["decision_id"],
         "horizon_sessions": horizon,
@@ -275,10 +296,16 @@ def _filled(
 ) -> dict[str, Any]:
     entry_open = float(entry_bar.open)
     exit_close = float(exit_bar.close)
-    entry_fill = entry_open * (1 + settings.slippage_rate)
-    exit_fill = exit_close * (1 - settings.slippage_rate)
-    shares = math.floor(settings.notional / entry_fill / 100) * 100
-    if shares <= 0:
+    params = {
+        "notional": settings.notional,
+        "lot_size": settings.lot_size,
+        "commission_rate": settings.commission_rate,
+        "min_commission": settings.min_commission,
+        "slippage_rate": settings.slippage_rate,
+        "stamp_duty_rate": settings.stamp_duty_rate,
+    }
+    ledger = compute_ledger(entry_open, exit_close, **params)
+    if ledger is None:
         return _unfilled(
             decision,
             horizon=horizon,
@@ -287,22 +314,18 @@ def _filled(
             reason="notional_below_one_board_lot",
             settings=settings,
         )
-    buy_amount = entry_fill * shares
-    sell_amount = exit_fill * shares
-    buy_fee = max(buy_amount * settings.commission_rate, settings.min_commission)
-    sell_fee = (
-        max(sell_amount * settings.commission_rate, settings.min_commission) + sell_amount * settings.stamp_duty_rate
-    )
-    cash_in = buy_amount + buy_fee
-    cash_out = sell_amount - sell_fee
-    gross_return = exit_close / entry_open - 1
-    net_return = cash_out / cash_in - 1
-    benchmark_return = float(benchmark_exit.close) / float(benchmark_entry.open) - 1
+    entry_fill = ledger.entry_fill
+    exit_fill = ledger.exit_fill
+    shares = ledger.shares
+    benchmark_result = compute_benchmark_return(float(benchmark_entry.open), float(benchmark_exit.close), **params)
+    benchmark_ledger = benchmark_result.ledger
+    benchmark_return = benchmark_result.net_return
+    gross_return = ledger.gross_return
+    net_return = ledger.net_return
+    excess_return = compute_excess(net_return, benchmark_return)
     window = [bar for bar in code_bars if entry_bar.date <= bar.date <= exit_bar.date]
     mfe = max(float(bar.high) for bar in window) / entry_fill - 1
     mae = min(float(bar.low) for bar in window) / entry_fill - 1
-    fee_return = (buy_fee + sell_fee) / cash_in
-    slippage_return = max(0.0, gross_return - net_return - fee_return)
     return {
         "decision_id": decision["decision_id"],
         "horizon_sessions": horizon,
@@ -314,9 +337,10 @@ def _filled(
         "gross_return": gross_return,
         "net_return": net_return,
         "benchmark_return": benchmark_return,
-        "excess_return": net_return - benchmark_return,
+        "excess_return": excess_return,
         "fill_status": "filled",
         "fill_reason": "next_session_open",
+        "return_convention": RETURN_CONVENTION_VERSION,
         "details": {
             "evaluation_as_of": as_of.isoformat(),
             "benchmark_code": settings.benchmark_code,
@@ -325,12 +349,27 @@ def _filled(
             "exit_close": exit_close,
             "exit_fill": exit_fill,
             "shares": shares,
+            "buy_amount": ledger.buy_amount,
+            "buy_fee": ledger.buy_fee,
+            "sell_amount": ledger.sell_amount,
+            "sell_fee": ledger.sell_fee,
+            "cash_after_buy": ledger.cash_after_buy,
+            "final_equity": ledger.final_equity,
+            "gross_return_on_notional": ledger.gross_return_on_notional,
+            "invested_fraction": ledger.invested_fraction,
+            "fees_return": ledger.fees_return,
+            "slippage_return": ledger.slippage_return,
+            "return_convention": RETURN_CONVENTION_VERSION,
+            "benchmark_gross_return": benchmark_result.gross_return,
+            "benchmark_entry_open": float(benchmark_entry.open),
+            "benchmark_entry_fill": benchmark_ledger.entry_fill if benchmark_ledger is not None else None,
+            "benchmark_exit_close": float(benchmark_exit.close),
+            "benchmark_exit_fill": benchmark_ledger.exit_fill if benchmark_ledger is not None else None,
+            "benchmark_shares": benchmark_ledger.shares if benchmark_ledger is not None else None,
             "prior_close": prior_close,
             "gap_return": entry_open / prior_close - 1,
             "mfe": mfe,
             "mae": mae,
-            "fees_return": fee_return,
-            "slippage_return": slippage_return,
             "price_basis": "raw" if decision.get("price_basis") == "raw" else "uncertain",
             "price_basis_source": decision.get("price_basis") or "not_provided",
             "fill_reason": "next_session_open",
@@ -414,6 +453,22 @@ def _quantize_reference_close(value: float) -> Decimal | None:
     return number.quantize(REFERENCE_CLOSE_QUANTUM, rounding=ROUND_HALF_UP)
 
 
+def _close_comparison_quantum(reference_close: float) -> Decimal:
+    """Quantum at which a stored reference is compared with the decision-day close.
+
+    A reference exactly representable in cents is what a feed that quantizes the
+    latest adjusted session to 0.01 stored (verified for Tencent qfq). It is only
+    known to that precision, so comparing it at 0.0001 would turn the later 0.001
+    republish of the same session into a false ``price_basis_conflict``.
+    """
+    number = _quantize_reference_close(reference_close)
+    if number is None:
+        return REFERENCE_CLOSE_QUANTUM
+    if number == number.quantize(SOURCE_PRICE_QUANTUM, rounding=ROUND_HALF_UP):
+        return SOURCE_PRICE_QUANTUM
+    return REFERENCE_CLOSE_QUANTUM
+
+
 def _decision_day_close(code_bars: Sequence[DailyBar], decision_date: dt.date) -> DailyBar | None:
     """Last valid same-symbol bar on the decision date, or None.
 
@@ -448,7 +503,11 @@ def decision_close_matches_reference(
     if selected is None:
         return False
     reference = _quantize_reference_close(reference_close)
-    return reference is not None and reference > 0 and reference == _quantize_reference_close(selected.close)
+    compared = _quantize_reference_close(selected.close)
+    if reference is None or compared is None or reference <= 0:
+        return False
+    quantum = _close_comparison_quantum(reference_close)
+    return reference.quantize(quantum, rounding=ROUND_HALF_UP) == compared.quantize(quantum, rounding=ROUND_HALF_UP)
 
 
 def _price_basis_conflict(
@@ -482,19 +541,40 @@ def _price_basis_conflict(
         compared = float(selected.close)
         reference_q = _quantize_reference_close(reference_value)
         compared_q = _quantize_reference_close(compared)
+        quantum = _close_comparison_quantum(reference_value)
+        effective_rule = (
+            "match iff both prices quantize half-up to the same 0.01 unit; the stored reference "
+            "is a cent-quantized feed value, so a 0.001 republish of the same session does not conflict"
+            if quantum == SOURCE_PRICE_QUANTUM
+            else (
+                "match iff both prices quantize half-up to the same Numeric(18, 4) unit; "
+                "a remainder of 0.00004 matches the lower unit, exactly 0.00005 conflicts"
+            )
+        )
         evidence.update(
             {
                 "reference_close": reference_value,
                 "reference_close_q": None if reference_q is None else str(reference_q),
                 "compared_close": compared,
                 "compared_close_q": None if compared_q is None else str(compared_q),
+                "reference_close_effective_q": (
+                    None if reference_q is None else str(reference_q.quantize(quantum, rounding=ROUND_HALF_UP))
+                ),
+                "compared_close_effective_q": (
+                    None if compared_q is None else str(compared_q.quantize(quantum, rounding=ROUND_HALF_UP))
+                ),
+                "quantum": str(quantum),
+                "tolerance_rule": effective_rule,
                 "compared_bar_date": selected.date.isoformat(),
                 "compared_bar_rule": "decision_date_close",
                 "abs_diff": abs(reference_value - compared),
             }
         )
-        if reference_q is not None and compared_q is not None and reference_q != compared_q:
-            kinds.append("reference_close_mismatch")
+        if reference_q is not None and compared_q is not None:
+            if reference_q.quantize(quantum, rounding=ROUND_HALF_UP) != compared_q.quantize(
+                quantum, rounding=ROUND_HALF_UP
+            ):
+                kinds.append("reference_close_mismatch")
     decision_basis = _explicit_price_basis(decision.get("price_basis"))
     series_basis = _explicit_price_basis(code_price_basis)
     if decision_basis is not None and series_basis is not None and decision_basis.casefold() != series_basis.casefold():
@@ -738,6 +818,8 @@ def evaluate_decision(
     for row in results:
         details = row["details"]
         details["window_basis"] = basis
+        details["return_convention"] = RETURN_CONVENTION_VERSION
+        row.setdefault("return_convention", RETURN_CONVENTION_VERSION)
         if decision_basis is not None:
             details["decision_price_basis"] = decision_basis
         if series_basis is not None:

@@ -7,7 +7,9 @@
     </n-text>
     <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !rows.length"
                 emptyText="暂无规则影子样本（15:37 任务运行后生成）">
-      <n-data-table :columns="columns" :data="rows" :loading="loading" size="small" :scroll-x="960" />
+      <div data-testid="rule-shadow-table">
+        <n-data-table :columns="columns" :data="rows" :loading="loading" :row-props="rowProps" size="small" :scroll-x="960" />
+      </div>
     </AsyncState>
   </n-space>
 </template>
@@ -44,6 +46,9 @@ const columns = [
     render: (r: RuleRow) => horizonCell(r, h),
   })),
 ]
+function rowProps(row: RuleRow) {
+  return { id: `rule-row-${row.id}` }
+}
 onMounted(async () => {
   loading.value = true
   try {
