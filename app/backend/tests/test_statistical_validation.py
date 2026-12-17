@@ -38,7 +38,11 @@ from qp.research.statistics.engine import (  # noqa: E402
     CANDIDATE_MIN_CLUSTERS,
     _analyze_candidate,
     _analyze_portfolio,
+    _bootstrap_robustness,
+    _leave_one_year_out_clusters,
     _portfolio_interval_returns,
+    _portfolio_leave_one_year_out,
+    _rolling_oos_candidate,
     _split_summary,
 )
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION  # noqa: E402
@@ -186,6 +190,10 @@ def test_end_to_end_statistics_report_replays_recomputed_results(recompute_case)
         assert len(entry["walk_forward_yearly"]) == 7
         assert len(entry["rolling_3y"]) == 5
         assert set(entry["splits"]) == {"early_2020_2022", "late_2023_2025"}
+        assert entry["leave_one_year_out"]["folds"]
+        assert entry["rolling_oos"]["label_leakage_check_ok"] is True
+        assert entry["rolling_oos"]["purge_rule"]
+        assert entry["bootstrap_robustness"]["seeds"]
     assert phase4["phase3_t20_cross_check"]["ok"] is True
     assert set(phase4["holm"]["full_sample"]) == {"C1", "C2", "C3", "C4"}
     phase5 = first["results"]["phase5_portfolios"]
@@ -195,10 +203,99 @@ def test_end_to_end_statistics_report_replays_recomputed_results(recompute_case)
         assert entry["yearly_consistency"]["ok"] is True
         assert entry["period_returns"]["available"] is True
         assert entry["period_returns"]["n"] >= 1
+        assert entry["leave_one_year_out"]["base_years"] == [2020, 2021, 2022, 2023, 2024, 2025]
     assert phase5["portfolios"]["benchmark_510300"]["period_returns"]["available"] is False
     assert phase5["paired_comparisons"]
     assert first["summary"]["promotion_allowed"] is False
     assert first["summary"]["independent_unseen_holdout"] is False
+    assert first["summary"]["rolling_oos_label_leakage_checks_ok"] is True
+    audit = first["results"]["dataset_audits"]["survivorship_bias"]
+    assert audit["performed"] is True
+    assert audit["point_in_time_universe_history_available"] is False
+    assert first["summary"]["survivorship_bias_check"]["performed"] is True
+    assert "survivorship_bias_risk_detected_static_current_pool" in first["summary"]["warnings"]
+
+
+def test_leave_one_year_out_rolling_oos_purge_and_bootstrap_robustness():
+    clusters = [
+        {"year": 2020, "net": 0.01, "excess": 0.005, "n_events": 2, "n_matured": 2},
+        {"year": 2021, "net": 0.02, "excess": 0.01, "n_events": 1, "n_matured": 1},
+        {"year": 2022, "net": -0.03, "excess": -0.01, "n_events": 1, "n_matured": 1},
+    ]
+    loyo = _leave_one_year_out_clusters(clusters, min_clusters=1)
+    assert set(loyo["folds"]) == {"2020", "2021", "2022"}
+    assert loyo["folds"]["2020"]["mean_net"] == pytest.approx(-0.005)
+    assert loyo["folds"]["2022"]["positive_mean_net"] is True
+    assert loyo["all_remaining_positive"] is False
+
+    robust = _bootstrap_robustness(clusters, nboot=120)
+    assert robust["seeds"] == [20261210, 20261211, 20261212]
+    assert robust["n_draws_per_seed"] == 120
+    assert len(robust["results"]) == 3
+
+    rows = [
+        {
+            "candidate": "C1",
+            "cost_model": "primary",
+            "status": "matured",
+            "decision_date": "2020-06-01",
+            "exit_date": "2020-06-30",
+            "net_return": 0.01,
+            "excess_return": 0.005,
+        },
+        {
+            "candidate": "C1",
+            "cost_model": "primary",
+            "status": "matured",
+            "decision_date": "2020-12-20",
+            "exit_date": "2021-01-09",
+            "net_return": 0.02,
+            "excess_return": 0.01,
+        },
+        {
+            "candidate": "C1",
+            "cost_model": "primary",
+            "status": "matured",
+            "decision_date": "2021-03-01",
+            "exit_date": "2021-03-30",
+            "net_return": 0.015,
+            "excess_return": 0.004,
+        },
+        {
+            "candidate": "C1",
+            "cost_model": "primary",
+            "status": "matured",
+            "decision_date": "2022-02-01",
+            "exit_date": "2022-03-01",
+            "net_return": -0.01,
+            "excess_return": -0.002,
+        },
+    ]
+    rolling = _rolling_oos_candidate(rows, "C1", "primary", nboot=40, nperm=40, min_clusters=1)
+    assert rolling["label_leakage_check_ok"] is True
+    fold_2021 = next(fold for fold in rolling["folds"] if fold["test_year"] == 2021)
+    assert fold_2021["n_train_events"] == 1
+    assert fold_2021["n_purged_training_label_overlap"] == 1
+    assert fold_2021["n_test_events"] == 1
+    assert fold_2021["test_sample_ok"] is True
+    assert fold_2021["positive_test_mean_net"] is True
+    assert fold_2021["sign_consistent_with_train"] is True
+    assert fold_2021["label_overlap_check_ok"] is True
+    fold_2022 = next(fold for fold in rolling["folds"] if fold["test_year"] == 2022)
+    assert fold_2022["n_test_events"] == 1
+    assert fold_2022["positive_test_mean_net"] is False
+    assert fold_2022["sign_consistent_with_train"] is False
+    assert rolling["pooled_oos"]["n_events"] == 2
+    assert rolling["positive_test_years"] == [2021]
+
+    yearly = {str(year): 0.1 for year in range(2020, 2026)}
+    portfolio_loyo = _portfolio_leave_one_year_out(yearly)
+    assert portfolio_loyo["all_available_folds_positive"] is True
+    assert portfolio_loyo["folds"]["2020"]["remaining_years"] == [2021, 2022, 2023, 2024, 2025]
+    assert portfolio_loyo["folds"]["2020"]["cumulative_return"] == pytest.approx(1.1**5 - 1)
+    incomplete = _portfolio_leave_one_year_out({"2020": 0.1, "2021": 0.2})
+    assert incomplete["all_available_folds_positive"] is False
+    assert incomplete["folds"]["2020"]["available"] is False
 
 
 def test_statistics_validation_blocks_tampered_or_unverified_inputs(recompute_case):

@@ -15,7 +15,7 @@ from qp.signals.return_convention import RETURN_CONVENTION_VERSION
 
 STATISTICS_FORMAT = "qp-research-statistics"
 STATISTICS_SCHEMA_VERSION = "1.0"
-STATISTICS_METHOD_VERSION = "independent-statistical-validation.v1"
+STATISTICS_METHOD_VERSION = "independent-statistical-validation.v2"
 
 BOOTSTRAP_N = 10_000
 BOOTSTRAP_SEED = 20261210
@@ -24,6 +24,13 @@ PERMUTATION_SEED = 20261211
 BLOCK_LENGTH = 4
 ALPHA = 0.05
 MIN_SPLIT_CLUSTERS = 12
+ROLLING_OOS_TEST_YEARS = (2021, 2022, 2023, 2024, 2025)
+ROLLING_OOS_PURGE_RULE = (
+    "expanding walk-forward training rows require exit_date strictly before the test year start; "
+    "training labels crossing the boundary are excluded and counted"
+)
+BOOTSTRAP_ROBUSTNESS_SEEDS = (BOOTSTRAP_SEED, BOOTSTRAP_SEED + 1, BOOTSTRAP_SEED + 2)
+BOOTSTRAP_ROBUSTNESS_MAX_DRAWS = 2_000
 
 FULL_YEARS = (2020, 2021, 2022, 2023, 2024, 2025)
 PARTIAL_YEAR = 2026
@@ -67,6 +74,11 @@ def statistics_parameters(*, bootstrap_n: int, permutation_n: int) -> dict[str, 
         "full_years": list(FULL_YEARS),
         "partial_year": PARTIAL_YEAR,
         "min_split_clusters": MIN_SPLIT_CLUSTERS,
+        "rolling_oos_test_years": list(ROLLING_OOS_TEST_YEARS),
+        "rolling_oos_purge_rule": ROLLING_OOS_PURGE_RULE,
+        "bootstrap_robustness_seeds": list(BOOTSTRAP_ROBUSTNESS_SEEDS),
+        "bootstrap_robustness_max_draws": BOOTSTRAP_ROBUSTNESS_MAX_DRAWS,
+        "survivorship_audit": "single_as_of_pool_check_and_disclosure",
         "same_data_exploration": True,
         "independent_unseen_holdout": False,
         "promotion_allowed": False,
