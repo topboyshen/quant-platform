@@ -26,9 +26,9 @@
     `qp.signals.risk.gate_action`；FRED CSV 哈希写入快照 `meta`）；
   - 周线 MACD 事件：按冻结的 `qp.signals.indicators.weekly_golden_cross` 规则从同一份
     冻结有效价格重算，生成 `weekly_macd_events.csv`；
-  - 有效价格遵循冻结价格口径：有 `adjust_factor` 记录用 `adj_*`，缺失记录回退原始
-    OHLC 并记录 `missing_adjust_record` 警告（例如 2026-12-17 的 159920 腾讯 qfq 端点
-    滞后一日，使用当日原始价并如实记录警告）。
+  - 有效价格遵循冻结价格口径：有 `adjust_factor` 记录用 `adj_*`。2026-12-18 起自然
+    管线对腾讯 qfq 缺失/滞后失败关闭（raw/qfq 日期集合必须完全一致，不再在自然快照中
+    拼接原始价与复权价；见 `NATURAL-QFQ-STRICT-2026-12-18.md`）。
 - **固定窗口**：研究窗口起点固定为 `2025-07-01`，日历起点 `2024-04-30`（可通过
   `QP_NATURAL_WINDOW_START` / `QP_NATURAL_CALENDAR_START` 调整；`QP_DUAL_ENGINE_WINDOW_START`
   只控制连续观察窗口起点，缺省时由最早自然记录推断）；终点等于观察自然日，
@@ -50,7 +50,8 @@
     `manifest_sha256=680c63fea3dd177956e017a5ce96138624e60fe9da090a2a5f2f0427d0a66931`；
   - 表行数：`bars_raw=25468`、`adjust_factors=25467`、`bars_adjusted=25468`、
     `calendar=962`、`events=106`、`decisions=315`、`instruments=40`、`universe=40`、
-    `quality=40`；警告 `missing_adjust_record`（1 行，159920@2026-12-17）；
+    `quality=40`；当时试运行警告 `missing_adjust_record`（1 行，159920@2026-12-17；
+    该原始价回退行为已于 2026-12-18 改为失败关闭，历史试运行记录保留）；
   - C3 对账：212 键全部匹配、0 差异、`accepted=true`；
   - C13 对账：59 键、112 项已登记 `c13_floating_accumulation` 精度差异、0 未解释差异、
     `accepted=true`。
