@@ -297,3 +297,4 @@ def test_freeze_daily_job_registration_and_timer_template():
     assert "Persistent=false" in timer
     env = (deploy / "qp.env.example").read_text(encoding="utf-8")
     assert "research.freeze_daily" in env
+    assert "QP_NATURAL_FREEZE_ROOT" in env

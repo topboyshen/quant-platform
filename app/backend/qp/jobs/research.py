@@ -389,14 +389,14 @@ def freeze_daily_job(ctx: JobContext) -> dict:
             "date": today.isoformat(),
             "calendar": calendar_info,
         }
-    window_start_raw = os.getenv("QP_DUAL_ENGINE_WINDOW_START", "").strip()
+    window_start_raw = os.getenv("QP_NATURAL_WINDOW_START", "").strip()
     if window_start_raw:
         try:
             window_start = dt.date.fromisoformat(window_start_raw)
         except ValueError:
             return {
                 "ok": False,
-                "error": "invalid QP_DUAL_ENGINE_WINDOW_START",
+                "error": "invalid QP_NATURAL_WINDOW_START",
                 "date": today.isoformat(),
                 "calendar": calendar_info,
             }
@@ -415,7 +415,7 @@ def freeze_daily_job(ctx: JobContext) -> dict:
             }
     else:
         calendar_start = DEFAULT_CALENDAR_START
-    root = os.getenv("QP_DUAL_ENGINE_ROOT", "/var/lib/qp/dual-engine").strip() or "/var/lib/qp/dual-engine"
+    root = os.getenv("QP_NATURAL_FREEZE_ROOT", "/var/lib/qp/natural-freeze").strip() or "/var/lib/qp/natural-freeze"
     try:
         with Session(ctx.engine) as session:
             result = build_daily_natural_dataset(
@@ -481,7 +481,10 @@ def dual_engine_job(ctx: JobContext) -> dict:
     root = os.getenv("QP_DUAL_ENGINE_ROOT", "/var/lib/qp/dual-engine").strip() or "/var/lib/qp/dual-engine"
     dataset_path = os.getenv("QP_DUAL_ENGINE_DATASET", "").strip()
     if not dataset_path:
-        candidate = Path(root) / "datasets" / today.isoformat()
+        natural_root = (
+            os.getenv("QP_NATURAL_FREEZE_ROOT", "/var/lib/qp/natural-freeze").strip() or "/var/lib/qp/natural-freeze"
+        )
+        candidate = Path(natural_root) / "datasets" / today.isoformat()
         if candidate.is_dir():
             dataset_path = str(candidate)
     if not dataset_path:

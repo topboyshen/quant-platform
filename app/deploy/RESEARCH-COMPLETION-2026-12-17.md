@@ -30,10 +30,14 @@
     OHLC 并记录 `missing_adjust_record` 警告（例如 2026-12-17 的 159920 腾讯 qfq 端点
     滞后一日，使用当日原始价并如实记录警告）。
 - **固定窗口**：研究窗口起点固定为 `2025-07-01`，日历起点 `2024-04-30`（可通过
-  `QP_DUAL_ENGINE_WINDOW_START` / `QP_NATURAL_CALENDAR_START` 调整）；终点等于观察自然日，
+  `QP_NATURAL_WINDOW_START` / `QP_NATURAL_CALENDAR_START` 调整；`QP_DUAL_ENGINE_WINDOW_START`
+  只控制连续观察窗口起点，缺省时由最早自然记录推断）；终点等于观察自然日，
   从而连续观察窗口的 `dataset_window_changed` 基线保持一致。快照源目录写一次只读，
-  冻结数据集写一次不可变（`<QP_DUAL_ENGINE_ROOT>/sources/<date>/`、
-  `<QP_DUAL_ENGINE_ROOT>/datasets/<date>/`）。
+  冻结数据集写一次不可变（分别位于 `<QP_NATURAL_FREEZE_ROOT>/sources/<date>/`、
+  `<QP_NATURAL_FREEZE_ROOT>/datasets/<date>/`，默认 `/var/lib/qp/natural-freeze`）。
+  该数据根与观察根 `QP_DUAL_ENGINE_ROOT` 必须分离：观察根只允许
+  `experiments/`、`natural_claims/`、`audit.jsonl`，否则 `verify_observations` 会以
+  `observation_root_unexpected` 失败关闭。
 - **失败关闭**：任一标的腾讯原始/前复权数据未更新到观察日（`publication_lag`）、原始/
   前复权内部日期缺口、非开市日、缺失四源数据或日历未覆盖均抛 `NaturalFreezeError`，
   任务返回 `ok=false`，不生成快照、不写自然 claim、不伪造自然观察日。
