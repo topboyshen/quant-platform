@@ -19,6 +19,10 @@ _NATURAL_CLOCK_CODES = {
     "natural_wrong_day",
     "natural_claim_missing",
     "natural_claim_invalid",
+    "natural_schedule_provenance_missing",
+    "natural_schedule_provenance_invalid",
+    "natural_claim_provenance_missing",
+    "natural_claim_provenance_mismatch",
 }
 
 

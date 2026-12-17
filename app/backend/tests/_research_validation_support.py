@@ -331,6 +331,7 @@ def build_c13_dataset(
     dataset_name: str = "validation-c13",
     weekly_events_rows: list[dict[str, str]] | None = None,
     daily_events_rows: list[dict[str, str]] | None = None,
+    code_version: dict | None = None,
 ) -> dict:
     root = tmp_path / subdir
     root.mkdir(parents=True, exist_ok=True)
@@ -479,6 +480,7 @@ def build_c13_dataset(
         research_start=start,
         research_end=end,
         dataset_name=dataset_name,
+        code_version=code_version,
     )
     return {
         "dataset": dataset,

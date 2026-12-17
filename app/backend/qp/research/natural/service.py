@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from qp.signals.universe import TARGETS, Target
 from .builder import (
     DEFAULT_CALENDAR_START,
     DEFAULT_WINDOW_START,
+    NATURAL_BUILD_VERSION,
     fetch_daily_bars,
     fetch_macro_series,
     run_daily_freeze,
@@ -53,10 +54,14 @@ def build_daily_natural_dataset(
     calendar_start: dt.date = DEFAULT_CALENDAR_START,
     targets: tuple[Target, ...] = TARGETS,
     fetch_fn: Callable[..., Any] = http_fetch,
+    schedule_provenance: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Create (or reuse) the immutable natural source bundle and frozen dataset."""
 
     root = Path(root)
+    code_version: dict[str, Any] = {"natural_build": NATURAL_BUILD_VERSION}
+    if schedule_provenance is not None:
+        code_version["schedule_provenance"] = dict(schedule_provenance)
     dataset_dir = root / "datasets" / as_of.isoformat()
     if dataset_dir.exists() or dataset_dir.is_symlink():
         return run_daily_freeze(
@@ -68,6 +73,7 @@ def build_daily_natural_dataset(
             window_start=window_start,
             calendar_start=calendar_start,
             targets=targets,
+            code_version=code_version,
         )
     open_dates = open_calendar_dates(session, start=calendar_start, end=as_of)
     if as_of not in open_dates:
@@ -88,4 +94,5 @@ def build_daily_natural_dataset(
         window_start=window_start,
         calendar_start=calendar_start,
         targets=targets,
+        code_version=code_version,
     )

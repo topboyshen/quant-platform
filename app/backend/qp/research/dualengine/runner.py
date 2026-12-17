@@ -33,6 +33,7 @@ from .common import (
     validate_trigger,
 )
 from .errors import DualEngineError, DualEngineInputError
+from .provenance import schedule_provenance_problems
 from .store import ObservationStore
 
 
@@ -64,13 +65,16 @@ def run_observation(
     observed_on: dt.date | str | None = None,
     calendar: Any | None = None,
     now: dt.datetime | None = None,
+    schedule_provenance: Mapping[str, Any] | None = None,
+    anchor_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Run C3+C13 Python-vs-DuckDB reconciliation and record one observation.
 
-    Natural observations require ``trigger='natural'``, an explicit open session,
-    execution on that session after 15:00 Asia/Shanghai, and a frozen dataset
-    whose research window ends exactly on that session. Natural attempts claim
-    the day exactly once; manual records are archived but never count.
+    Natural observations require verified systemd timer provenance, an explicit
+    open session, execution on that session after 15:00 Asia/Shanghai, and a
+    frozen dataset whose research window ends exactly on that session. Natural
+    attempts claim the day exactly once; manual records are archived but never
+    count.
     """
 
     trigger = validate_trigger(trigger)
@@ -113,14 +117,32 @@ def run_observation(
             raise DualEngineInputError("natural observation must execute on the observed trading day")
         if local_now.time() < MARKET_CLOSE:
             raise DualEngineInputError("natural observation must execute after 15:00 Asia/Shanghai")
+        if schedule_provenance is None:
+            raise DualEngineInputError("natural observation requires verified systemd timer schedule provenance")
+        if not isinstance(schedule_provenance, Mapping):
+            raise DualEngineInputError("schedule provenance must be an object")
+        provenance_errors = schedule_provenance_problems(
+            schedule_provenance,
+            role="dual",
+            business_day=target_day,
+            now=local_now,
+        )
+        if provenance_errors:
+            detail = "; ".join(f"{item['code']}: {item['message']}" for item in provenance_errors)
+            raise DualEngineInputError(f"invalid natural schedule provenance: {detail}")
 
     try:
         ensure_root_dir(Path(root))
     except Exception as exc:
         raise DualEngineInputError(f"invalid observation root: {exc}") from exc
-    store = ObservationStore(root)
+    store = ObservationStore(root, anchor_path=anchor_path)
+    store.ensure_root_identity()
     if trigger == "natural":
-        store.claim_natural_day(target_day, claimed_at=local_now)
+        store.claim_natural_day(
+            target_day,
+            claimed_at=local_now,
+            schedule_provenance=schedule_provenance,
+        )
 
     engine = engine_fingerprint()
     dataset_info = _dataset_info(handle, window_start, window_end)
@@ -188,6 +210,7 @@ def run_observation(
             "status": status_text,
             "errors": errors if not accepted else [],
             "reports": {"c3": infos["c3"], "c13": infos["c13"]},
+            "schedule_provenance": dict(schedule_provenance) if trigger == "natural" else None,
         }
         error_text = None if accepted else "; ".join(errors) or "dual-engine reconciliation failed"
         experiment_id = f"dual-{target_day.strftime('%Y%m%d')}-{trigger}-{uuid.uuid4().hex[:8]}"
