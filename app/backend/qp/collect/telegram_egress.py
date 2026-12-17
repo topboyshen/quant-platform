@@ -90,8 +90,10 @@ def _shared_route() -> str:
     group = groups[SHARED]
     (hk,) = groups[PRIMARY]["all"]
     if (
-        group["type"] != "Fallback" or group["fixed"] != ""
-        or group["all"] != [hk, "jd-telegram"] or group["now"] not in group["all"]
+        group["type"] != "Fallback"
+        or group["fixed"] != ""
+        or group["all"] != [hk, "jd-telegram"]
+        or group["now"] not in group["all"]
         or hk in {"DIRECT", "REJECT", "jd-telegram"}
     ):
         raise ValueError("unexpected shared fallback")
@@ -226,8 +228,13 @@ def probe(previous: dict | None = None) -> dict:
         "effective_route": carrier if selected == SHARED else selected,
         "healthy_routes": len(healthy),
         "independent_ok": INDEPENDENT in healthy if INDEPENDENT in expected else None,
-        "degraded": bool(control_error or selected != default or carrier != PRIMARY
-                         or len(healthy) < len(expected) or not entry["ok"]),
+        "degraded": bool(
+            control_error
+            or selected != default
+            or carrier != PRIMARY
+            or len(healthy) < len(expected)
+            or not entry["ok"]
+        ),
         "control_error": control_error,
         "switched": changed,
         "entry_before_switch": before if targets else None,
