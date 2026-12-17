@@ -88,11 +88,16 @@ def write_recompute_result(payload: Mapping[str, Any], path: Path | str) -> Path
 
 def require_accepted_report(case: str, report: Any) -> dict[str, Any]:
     summary = report.get("summary") if isinstance(report, dict) else None
+    unexplained = summary.get("n_unexplained") if isinstance(summary, dict) else None
+    integrity_errors = summary.get("integrity_errors") if isinstance(summary, dict) else None
     if (
         not isinstance(summary, dict)
         or summary.get("accepted") is not True
-        or summary.get("n_unexplained", 0) != 0
-        or summary.get("integrity_errors")
+        or isinstance(unexplained, bool)
+        or not isinstance(unexplained, int)
+        or unexplained != 0
+        or not isinstance(integrity_errors, list)
+        or bool(integrity_errors)
     ):
         raise RecomputeVerificationError(
             f"{case} independent Python/DuckDB reconciliation is not accepted: {summary!r}"

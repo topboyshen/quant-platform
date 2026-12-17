@@ -32,7 +32,7 @@ from qp.research.recompute import (  # noqa: E402
     write_recompute_result,
 )
 from qp.research.recompute import cli as recompute_cli  # noqa: E402
-from qp.research.recompute.common import values_close  # noqa: E402
+from qp.research.recompute.common import require_accepted_report, values_close  # noqa: E402
 from qp.research.validation import run_c3_reconciliation, run_c13_reconciliation  # noqa: E402
 from qp.research.validation.common import ValidationInputError  # noqa: E402
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION, compute_ledger  # noqa: E402
@@ -513,3 +513,49 @@ def test_phase_functions_require_accepted_reports_and_cli_catches_validation_err
     code = recompute_cli.main(["run", "--dataset", str(fixture["out_dir"]), "--out", str(out)])
     assert code == 1
     assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {"accepted": True, "n_unexplained": False, "integrity_errors": []},
+        {"accepted": True, "n_unexplained": 0.0, "integrity_errors": []},
+        {"accepted": True, "integrity_errors": []},
+        {"accepted": True, "n_unexplained": 0},
+        {"accepted": True, "n_unexplained": 0, "integrity_errors": "bad"},
+        {"accepted": True, "n_unexplained": "0", "integrity_errors": []},
+    ],
+)
+def test_require_accepted_report_enforces_strict_zero_and_integrity_list(summary):
+    with pytest.raises(RecomputeVerificationError):
+        require_accepted_report("c3", {"summary": summary})
+    accepted = require_accepted_report(
+        "c3", {"summary": {"accepted": True, "n_unexplained": 0, "integrity_errors": []}}
+    )
+    assert accepted["accepted"] is True
+
+
+def test_recompute_phase3_requires_accepted_validation_report():
+    from qp.research.recompute.phase3 import recompute_phase3
+
+    rejected = {"summary": {"accepted": False, "n_unexplained": 1, "integrity_errors": []}, "events": []}
+    with pytest.raises(RecomputeVerificationError):
+        recompute_phase3(None, None, validation_phase3_report=rejected)
+
+
+def test_recompute_phase3_rejects_validation_report_missing_frozen_events(tmp_path):
+    from qp.research.recompute.phase3 import recompute_phase3
+    from qp.research.validation.common import as_dataset, research_modules
+    from qp.research.validation.runner_phase3 import run_phase3_reconciliation
+
+    fixture = _build_recompute_fixture(tmp_path, subdir="phase3-coverage")
+    report = run_phase3_reconciliation(fixture["out_dir"])
+    assert report["summary"]["accepted"] is True
+    assert report["events"]
+    report["events"] = report["events"][:-1]
+    with pytest.raises(RecomputeVerificationError, match="do not cover"):
+        recompute_phase3(
+            as_dataset(fixture["out_dir"]),
+            research_modules(),
+            validation_phase3_report=report,
+        )

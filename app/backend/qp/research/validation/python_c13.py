@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
 
@@ -65,6 +66,41 @@ C13_REBALANCE_KEYS = (
 )
 
 
+def _load_c13_bars(connection: Any, rotation: Any, window_end: dt.date) -> dict[str, list[dict[str, Any]]]:
+    """Frozen C13 loader with the upper bar bound extended to the dataset window."""
+
+    qa = rotation.qa
+    codes = sorted({target.code for target in qa.TARGETS} | {rotation.BENCHMARK})
+    placeholders = ",".join("?" for _ in codes)
+    upper = max("2026-12-31", window_end.isoformat())
+    query = f"""
+        select b.code, b.date,
+               case when a.code is null then b.open else a.adj_open end as open,
+               case when a.code is null then b.close else a.adj_close end as close,
+               b.volume, b.amount
+        from bar b
+        left join adjust_factor a on a.code = b.code and a.date = b.date
+        where b.code in ({placeholders}) and b.date between ? and ?
+        order by b.code, b.date
+    """
+    rows = connection.execute(query, (*codes, "2013-01-01", upper)).fetchall()
+    bars: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for code, day, open_, close, volume, amount in rows:
+        if open_ is None or not rotation.valid_price(float(open_)):
+            continue
+        close_value = float(close) if close is not None else None
+        bars[str(code)].append(
+            {
+                "date": qa.parse_date(day),
+                "open": float(open_),
+                "close": close_value if rotation.valid_price(close_value) else None,
+                "volume": float(volume or 0),
+                "amount": float(amount or 0),
+            }
+        )
+    return dict(bars)
+
+
 def run_c13_python(
     dataset: FrozenDataset | Any,
     *,
@@ -91,7 +127,7 @@ def run_c13_python(
             qa.BAR_END = end_date.isoformat()
         calendar, calendar_source = rotation.build_calendar(connection, start_date, end_date)
         history, _ = rotation.build_calendar(connection, dt.date(2013, 1, 1), start_date - dt.timedelta(days=1))
-        bars = rotation.load_bars(connection)
+        bars = _load_c13_bars(connection, rotation, end_date)
     finally:
         qa.END = original_end
         qa.BAR_END = original_bar_end

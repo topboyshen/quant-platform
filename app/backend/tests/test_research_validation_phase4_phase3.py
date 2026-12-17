@@ -16,6 +16,7 @@ from _research_validation_support import (  # noqa: E402
 )
 
 from qp.research.validation import (  # noqa: E402
+    run_c13_reconciliation,
     run_phase3_reconciliation,
     run_phase4_reconciliation,
 )
@@ -131,3 +132,61 @@ def test_phase3_horizon_reconciliation_matches_with_pending_horizon(tmp_path):
     ]
     assert len(short) == 1 and short[0]["status"] == "matured"
     assert short[0]["shares"] is not None and short[0]["shares"] > 0
+
+
+def test_c13_reconciliation_supports_manifest_window_into_2027(tmp_path):
+    fixture = build_c13_dataset(
+        tmp_path,
+        subdir="c13-2027",
+        start=dt.date(2027, 1, 4),
+        end=dt.date(2027, 3, 31),
+        prehistory_start=dt.date(2025, 6, 2),
+    )
+    report = run_c13_reconciliation(fixture["out_dir"])
+    assert report["summary"]["accepted"] is True
+    assert report["summary"]["n_unexplained"] == 0
+    assert report["summary"]["n_keys"] > 0
+
+
+def test_phase3_reconciliation_uses_frozen_price_basis_for_null_adjusted_fields(tmp_path):
+    start = dt.date(2020, 1, 2)
+    end = dt.date(2020, 3, 31)
+    days = [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
+    days = [day for day in days if day.weekday() < 5]
+    event = make_weekly_event(TARGET_CODES[1], days[0], allowed_first=True, allowed_dates=[days[0]])
+    fixture = build_validation_dataset(
+        tmp_path,
+        subdir="phase3-null-adjust",
+        start=start,
+        end=end,
+        events=[event],
+        adjust_overrides={(TARGET_CODES[1], days[1]): {"adj_open": None}},
+    )
+    report = run_phase3_reconciliation(fixture["out_dir"])
+    assert report["summary"]["accepted"] is True
+    assert report["summary"]["n_unexplained"] == 0
+    rows = [
+        entry
+        for entry in report["events"]
+        if entry["python"]["code"] == TARGET_CODES[1]
+        and entry["python"]["horizon"] == 20
+        and entry["python"]["cost_model"] == "primary"
+    ]
+    assert len(rows) == 1
+    assert rows[0]["python"]["status"] == "missing_price"
+    assert rows[0]["sql"]["status"] == "missing_price"
+
+
+def test_reconcile_results_rejects_empty_results():
+    from qp.research.validation.compare import reconcile_results
+
+    report = reconcile_results(
+        "c3_t20",
+        left_rows=[],
+        right_rows=[],
+        key_fields=("event_id", "cost_model"),
+        compare_fields=("status",),
+    )
+    assert report["summary"]["n_keys"] == 0
+    assert report["summary"]["accepted"] is False
+    assert any(item["code"] == "empty_results" for item in report["summary"]["integrity_errors"])

@@ -203,6 +203,16 @@ def reconcile_results(
     left_index, _ = index_rows(left_name, left_rows)
     right_index, _ = index_rows(right_name, right_rows)
     all_keys = sorted(set(left_index) | set(right_index), key=_key_sort_value)
+    if not all_keys:
+        integrity_errors.append(
+            {
+                "code": "empty_results",
+                "severity": "error",
+                "table": case,
+                "message": "reconciliation has no output keys to compare; empty evidence cannot be accepted",
+                "details": {"left_rows": len(left_rows), "right_rows": len(right_rows)},
+            }
+        )
 
     events: list[dict[str, Any]] = []
     differences: list[dict[str, Any]] = []

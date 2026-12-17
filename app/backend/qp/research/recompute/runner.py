@@ -117,7 +117,11 @@ def run_historical_recomputation(
     results: dict[str, Any] = {}
     for phase in phases:
         if phase == "phase3":
-            results[phase] = recompute_phase3(handle, modules)
+            results[phase] = recompute_phase3(
+                handle,
+                modules,
+                validation_phase3_report=phase3_report,
+            )
         elif phase == "phase4":
             results[phase] = recompute_phase4(
                 handle,

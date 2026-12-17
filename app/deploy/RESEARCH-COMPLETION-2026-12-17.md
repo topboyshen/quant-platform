@@ -100,8 +100,8 @@
   `phase4_full_replication_ok=true`、`phase3_t20_cross_check_ok=true`、
   `phase5_yearly_consistency_ok=true`、`rolling_oos_label_leakage_checks_ok=true`、
   `promotion_allowed=false`。四候选合并 OOS 置换 p 分别为 C1 0.151、C2 0.270、C3 0.381、
-  C4 0.647，均不显著；逐年剔除 C1/C3/C4 均有负均值年份，仅 C2 各折均正但每折聚类数均低于
-  12 的样本门槛。
+  C4 0.647，均不显著；逐年剔除 C1/C3/C4 均有负均值年份，仅 C2 各折均正，但其中 1 折聚类数
+  为 11，低于 12 的样本门槛（其余四折为 18/17/15/15）。
 
 ## 4. 六项收益指标契约
 

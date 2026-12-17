@@ -637,3 +637,20 @@ def test_statistics_cli_failure_paths_leave_no_output_and_audit_failures(recompu
     )
     assert code == 1
     assert not nul_out.exists()
+
+
+@pytest.mark.parametrize("case", ["phase4", "phase3"])
+def test_statistics_gate_requires_all_four_verification_reports(recompute_case, case):
+    fixture, recomputed, _ = recompute_case
+    missing = copy.deepcopy(recomputed)
+    del missing["verification"][case]
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(fixture["out_dir"], missing, bootstrap_n=20, permutation_n=20)
+    rejected = copy.deepcopy(recomputed)
+    rejected["verification"][case]["accepted"] = False
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(fixture["out_dir"], rejected, bootstrap_n=20, permutation_n=20)
+    bad_count = copy.deepcopy(recomputed)
+    bad_count["verification"][case]["n_unexplained"] = False
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(fixture["out_dir"], bad_count, bootstrap_n=20, permutation_n=20)

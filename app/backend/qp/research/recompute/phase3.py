@@ -10,9 +10,11 @@ from typing import Any
 
 from qp.research.freeze import FrozenDataset
 from qp.research.validation.python_engine import frozen_sqlite_connection
+from qp.research.validation.python_phase3 import load_phase3_bars
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION, compute_ledger
 
-from .errors import RecomputeInputError
+from .common import require_accepted_report
+from .errors import RecomputeInputError, RecomputeVerificationError
 
 PHASE3_NOTIONAL = 1_000_000.0
 PHASE3_LOT = 100
@@ -96,15 +98,50 @@ def build_phase3_events(handle: FrozenDataset, qa: Any) -> list[Any]:
     return events
 
 
-def recompute_phase3(handle: FrozenDataset, modules: dict[str, Any]) -> dict[str, Any]:
+def recompute_phase3(
+    handle: FrozenDataset,
+    modules: dict[str, Any],
+    *,
+    validation_phase3_report: dict[str, Any],
+) -> dict[str, Any]:
+    require_accepted_report("phase3", validation_phase3_report)
     qa = modules["quality_analysis"]
     if abs(float(qa.NOTIONAL) - PHASE3_NOTIONAL) > 1e-9 or int(qa.LOT) != PHASE3_LOT:
         raise RecomputeInputError("frozen phase-3 notional/lot differ from the recompute protocol")
     events = build_phase3_events(handle, qa)
+    expected_keys = {
+        (int(horizon), cost_name, str(event.code), event.data_date.isoformat())
+        for event in events
+        for cost_name in ("primary", "double")
+        for horizon in qa.HORIZONS
+    }
+    actual_keys = set()
+    for entry in validation_phase3_report.get("events", []):
+        row = entry.get("python") if isinstance(entry, dict) else None
+        if not isinstance(row, dict):
+            raise RecomputeVerificationError("phase3 validation report lacks python event rows")
+        try:
+            key = (
+                int(row["horizon"]),
+                str(row["cost_model"]),
+                str(row["code"]),
+                str(row["data_date"]),
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RecomputeVerificationError(f"phase3 validation row is malformed: {exc}") from exc
+        actual_keys.add(key)
+    if actual_keys != expected_keys:
+        missing = sorted(expected_keys - actual_keys)[:5]
+        extra = sorted(actual_keys - expected_keys)[:5]
+        raise RecomputeVerificationError(
+            f"phase3 validation rows do not cover frozen events: missing={missing} extra={extra}"
+        )
+    window = handle.manifest["parameters"]["research_window"]
+    window_end = dt.date.fromisoformat(str(window["end"]))
     connection = frozen_sqlite_connection(handle)
     try:
         calendar = qa.load_calendar(connection)
-        bars = qa.load_bars(connection)
+        bars = load_phase3_bars(connection, qa, window_end)
     finally:
         connection.close()
     if not calendar:
