@@ -14,6 +14,7 @@ from qp.signals.return_convention import (
     compute_benchmark_return,
     compute_excess,
     compute_ledger,
+    return_metrics,
 )
 
 DAY = dt.date(2027, 3, 1)
@@ -154,6 +155,35 @@ def test_benchmark_uses_the_same_cost_model_and_excess_is_net_minus_net():
     assert benchmark.ledger.sell_amount == pytest.approx(90404.775)
     assert compute_excess(0.01820016297, benchmark.net_return) == pytest.approx(0.01820016297 - benchmark.net_return)
     assert compute_excess(0.01, None) is None
+    metrics = return_metrics(
+        gross_return=0.02,
+        net_return=0.01820016297,
+        benchmark_gross_return=benchmark.gross_return,
+        benchmark_net_return=benchmark.net_return,
+    )
+    assert metrics == {
+        "gross_return": 0.02,
+        "net_return": 0.01820016297,
+        "benchmark_gross_return": benchmark.gross_return,
+        "benchmark_net_return": benchmark.net_return,
+        "excess_vs_gross_benchmark": pytest.approx(0.01820016297 - benchmark.gross_return),
+        "excess_vs_net_benchmark": pytest.approx(0.01820016297 - benchmark.net_return),
+    }
+    empty = return_metrics(
+        gross_return=None,
+        net_return=None,
+        benchmark_gross_return=None,
+        benchmark_net_return=None,
+    )
+    assert all(value is None for value in empty.values())
+    assert set(empty) == {
+        "gross_return",
+        "net_return",
+        "benchmark_gross_return",
+        "benchmark_net_return",
+        "excess_vs_gross_benchmark",
+        "excess_vs_net_benchmark",
+    }
 
 
 def test_benchmark_unaffordable_leaves_benchmark_and_excess_empty():
@@ -203,6 +233,10 @@ def test_kernel_outcome_emits_canonical_convention_fields():
     assert one["excess_return"] == pytest.approx(ledger.net_return - benchmark.net_return)
     assert one["excess_return"] != pytest.approx(ledger.net_return - benchmark.gross_return)
     details = one["details"]
+    assert details["benchmark_net_return"] == pytest.approx(benchmark.net_return)
+    assert details["benchmark_gross_return"] == pytest.approx(benchmark.gross_return)
+    assert details["excess_vs_net_benchmark"] == pytest.approx(ledger.net_return - benchmark.net_return)
+    assert details["excess_vs_gross_benchmark"] == pytest.approx(ledger.net_return - benchmark.gross_return)
     assert details["shares"] == ledger.shares
     assert details["entry_fill"] == pytest.approx(ledger.entry_fill)
     assert details["exit_fill"] == pytest.approx(ledger.exit_fill)
