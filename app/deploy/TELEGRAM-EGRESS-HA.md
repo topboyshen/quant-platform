@@ -163,10 +163,14 @@ systemctl is-active qp-telegram-egress.timer
    即使另外三条均可用，运维页的 `telegram.egress.routes` 也会标红。
    需要回退时恢复三条线路的配置及对应开关，再核对一次生产采样。
 
-本次生产应用仍为 `0.3.150-telegram-ha-218c9ae1`。仅 `qp-job@ops.telegram_egress.service` 和
-`qp-telegram-routes.service` 通过 `20-jd-independent.conf` 只读挂载
-`/usr/local/lib/qp-telegram-jd-0.3.150` 中的四路模块与校验器。独立开关位于探针的同名配置中。
-`qp-telegram-routes.path` 的同名配置监控新增节点文件。未替换共享虚拟环境或重启应用 API。
+当前生产应用为 `0.3.155-research-r10-0a519fff`，尚未包含本分支的原生四路校验器。`qp-job@ops.telegram_egress.service`
+通过 `20-jd-independent.conf` 只读挂载 `/usr/local/lib/qp-telegram-jd-0.3.150` 中的四路模块；
+`qp-telegram-routes.service` 的 `20-jd-independent.conf` 覆盖 `ExecStart`，直接执行
+`/usr/local/lib/qp-telegram-jd-0.3.150/qp-telegram-routes`，不绑定具体 release 路径，
+避免 `/opt/qp/current` 升级后回落执行旧版三路校验器（2026-12-17 故障：0.3.155 激活后
+drop-in 仍绑定旧 `0.3.150` release 路径，校验器与四路配置不一致）。独立开关位于探针的
+同名配置中。`qp-telegram-routes.path` 的同名配置监控新增节点文件。未替换共享虚拟环境或
+重启应用 API。
 
 升级到原生四路版本后，先确认新发布包含四路模块、校验器和路径监控，保留探针环境开关，
 再移除旧版只读挂载及冗余的路径配置，重新加载 systemd 并核对自然分钟样本。清理旧发布前完成迁移。
