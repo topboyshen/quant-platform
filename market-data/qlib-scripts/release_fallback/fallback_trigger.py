@@ -172,6 +172,23 @@ def _attempt(document: dict, phase: str, result: str, rc: int | None,
     return document
 
 
+# Download/transport failures happen before any tree mutation and are
+# transient (for example a GitHub release-asset connection reset at 22:12).
+# They are safe to retry once at 06:30 with the persisted target.
+TRANSIENT_RELEASE_ERRORS = frozenset({
+    "release_transport_failed",
+    "release_transport_response_invalid",
+    "release_api_http_rejected",
+    "release_api_invalid_json",
+    "release_manifest_http_rejected",
+    "release_manifest_invalid_json",
+    "release_manifest_size_mismatch",
+    "release_archive_http_rejected",
+    "release_archive_size_mismatch",
+    "release_archive_hash_mismatch",
+})
+
+
 def _classify(rc: int, result: dict) -> str:
     if rc == 0:
         status = result.get("status")
@@ -182,8 +199,11 @@ def _classify(rc: int, result: dict) -> str:
         return "failed"
     if rc == 75:
         return "locked"
-    if rc == 3 and result.get("error") == "release_not_published":
+    error = result.get("error")
+    if rc == 3 and error == "release_not_published":
         return "not_published"
+    if rc == 1 and error in TRANSIENT_RELEASE_ERRORS:
+        return "transport_failed"
     return "failed"
 
 
@@ -262,11 +282,13 @@ def nightly(*, now: datetime, run_started_at: datetime | None, run_rc: int,
     state["status"] = {
         "completed": "completed", "already_current": "completed",
         "not_published": "pending_retry", "locked": "pending_retry",
+        "transport_failed": "pending_retry",
     }.get(outcome, "failed")
     _attempt(state, "nightly", outcome, rc, result.get("error") if isinstance(result.get("error"), str) else None, now)
     write_state(state_path, state)
     return {**base, "result": outcome, "target": target,
-            "exitCode": rc, "error": result.get("error") if outcome == "failed" else None,
+            "exitCode": rc,
+            "error": result.get("error") if outcome in ("failed", "transport_failed") else None,
             "state": state["status"]}
 
 
