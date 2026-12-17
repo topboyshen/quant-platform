@@ -279,6 +279,7 @@ def test_timer_partial_benchmark_gap_pages_once_and_recovers_without_duplicates(
     with Session(engine) as session:
         assert key in evaluate_alerts(session, 0, now=NOW)["enqueued"]
         assert key not in evaluate_alerts(session, 0, now=NOW)["enqueued"]
+        assert key not in evaluate_alerts(session, 0, now=NOW + dt.timedelta(days=2))["enqueued"]
         rows = list(session.scalars(select(Outbox).where(Outbox.dedup_key.like(f"ops.rule:{key}:%"))))
         assert len(rows) == 1 and rows[0].mode == "shadow"
         assert "missing=1" in rows[0].body
@@ -288,7 +289,53 @@ def test_timer_partial_benchmark_gap_pages_once_and_recovers_without_duplicates(
     assert recovered.result["coverage"]["missing"] == 0
     with Session(engine) as session:
         assert session.scalar(select(func.count()).select_from(ShadowOutcome)) == 3
-        assert key not in evaluate_alerts(session, 0, now=NOW + dt.timedelta(hours=1))["enqueued"]
+        assert key not in evaluate_alerts(session, 0, now=NOW + dt.timedelta(days=3))["enqueued"]
+
+
+def test_shadow_alert_recognizes_legacy_hourly_delivery_and_pages_for_new_pair(engine, sample, monkeypatch):
+    key = f"job_consecutive:{JOB}"
+    monkeypatch.setenv("QP_NOTIFY_MODE", "live")
+    with Session(engine) as session:
+        first, second, manual = [
+            JobRun(
+                job_name=JOB,
+                trigger=trigger,
+                status="succeeded",
+                result={"ok": True, "benchmark_ok": True, "failed": failed},
+            )
+            for trigger, failed in (("timer", 4), ("timer", 4), ("manual", 0))
+        ]
+        session.add_all([first, second, manual])
+        session.flush()
+        legacy = Outbox(
+            channel="telegram",
+            recipient="ops",
+            mode="live",
+            status="sent",
+            dedup_key=f"ops.rule:{key}:{NOW:%Y%m%dT%H}",
+            body=(
+                f"{JOB} failed twice consecutively: {first.id}/succeeded then {second.id}/succeeded"
+                " failed=4 missing=None oldest_missing_date=None calendar=None"
+            ),
+        )
+        session.add(legacy)
+        later = NOW + dt.timedelta(days=2)
+        assert key not in evaluate_alerts(session, 0, now=later)["enqueued"]
+        third = JobRun(job_name=JOB, trigger="timer", status="failed", result={"failed": 4})
+        session.add(third)
+        assert key in evaluate_alerts(session, 0, now=later)["enqueued"]
+        fourth = JobRun(job_name=JOB, trigger="timer", status="blocked")
+        session.add(fourth)
+        assert key in evaluate_alerts(session, 0, now=later)["enqueued"]
+        assert key not in evaluate_alerts(session, 0, now=later + dt.timedelta(hours=1))["enqueued"]
+        keys = session.scalars(
+            select(Outbox.dedup_key).where(Outbox.dedup_key.startswith(f"ops.rule:{key}:")).order_by(Outbox.id)
+        )
+        assert list(keys) == [
+            legacy.dedup_key,
+            f"ops.rule:{key}:runs-{second.id}-{third.id}-live",
+            f"ops.rule:{key}:runs-{third.id}-{fourth.id}-live",
+        ]
 
 
 @pytest.mark.parametrize("failure", ["target", "partial", "calendar"])
@@ -368,7 +415,7 @@ def test_as_of_coverage_ignores_future_horizons_and_future_samples(engine, sampl
         assert before["coverage"]["expected"] == 0 and before["ok"] is True
 
 
-def test_manual_success_cannot_hide_consecutive_timer_failures(engine, sample):
+def test_manual_success_cannot_hide_consecutive_timer_failures(engine, sample, monkeypatch):
     with Session(engine) as session:
         for trigger, failed in (("timer", 4), ("timer", 4), ("manual", 0)):
             session.add(
@@ -383,6 +430,9 @@ def test_manual_success_cannot_hide_consecutive_timer_failures(engine, sample):
             )
         session.flush()
         assert f"job_consecutive:{JOB}" in evaluate_alerts(session, 0, now=NOW)["enqueued"]
+        monkeypatch.setenv("QP_NOTIFY_MODE", "live")
+        assert f"job_consecutive:{JOB}" in evaluate_alerts(session, 0, now=NOW)["enqueued"]
+        assert f"job_consecutive:{JOB}" not in evaluate_alerts(session, 0, now=NOW + dt.timedelta(hours=1))["enqueued"]
         assert not any(item["job_name"] == JOB for item in overview._same_day_failures(session, NOW.date()))
 
 

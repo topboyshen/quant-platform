@@ -13,9 +13,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from qp.config import get_settings
 from qp.jobs.telegram_egress import JOB as TELEGRAM_JOB
 from qp.jobs.telegram_egress import check_heartbeat
 from qp.models.base import utcnow
+from qp.models.notify import Outbox
 from qp.models.ops import JobRun
 from qp.signals.pipeline_alerts import evaluate as evaluate_pipeline_alerts
 
@@ -45,6 +47,16 @@ def _job_runs(session: Session, job_name: str, limit: int) -> list[JobRun]:
 BUCKET_FORMATS = {"hour": "%Y%m%dT%H", "day": "%Y%m%d", "week": "%G-W%V"}
 
 
+def _shadow_pair_queued(session: Session, key: str, mode: str, headline: str) -> bool:
+    # Hourly keys from before the upgrade only identify the timer pair in the body.
+    existing = select(Outbox.id).where(
+        Outbox.dedup_key.startswith(f"ops.rule:{key}:", autoescape=True),
+        Outbox.mode == mode,
+        Outbox.body.startswith(f"{headline} ", autoescape=True),
+    )
+    return session.scalar(existing.limit(1)) is not None
+
+
 def _enqueue(
     session: Session,
     *,
@@ -54,10 +66,12 @@ def _enqueue(
     run_id: int,
     now: dt.datetime,
     bucket: str = "hour",
+    stamp: str | None = None,
 ) -> bool:
     from qp.jobs.builtin import enqueue
 
-    stamp = "once" if bucket == "once" else now.strftime(BUCKET_FORMATS.get(bucket, BUCKET_FORMATS["hour"]))
+    if stamp is None:
+        stamp = "once" if bucket == "once" else now.strftime(BUCKET_FORMATS.get(bucket, BUCKET_FORMATS["hour"]))
     return enqueue(
         session,
         channel="telegram",
@@ -70,7 +84,7 @@ def _enqueue(
 
 
 def evaluate_alerts(session: Session, run_id: int, *, now: dt.datetime | None = None) -> dict[str, Any]:
-    """Evaluate the P1 rules and enqueue at most one row per key/hour."""
+    """Deduplicate shadow collector failures by timer pair and other rules by their configured buckets."""
     from qp.jobs.registry import JOBS
 
     current = now or utcnow()
@@ -86,7 +100,12 @@ def evaluate_alerts(session: Session, run_id: int, *, now: dt.datetime | None = 
             body = (
                 f"{name} failed twice consecutively: {runs[1].id}/{runs[1].status} then {runs[0].id}/{runs[0].status}"
             )
+            stamp = None
             if name == SHADOW_JOB:
+                mode = "live" if get_settings().notify_mode.strip().lower() == "live" else "shadow"
+                if _shadow_pair_queued(session, key, mode, body):
+                    continue
+                stamp = f"runs-{runs[1].id}-{runs[0].id}-{mode}"
                 latest = runs[0].result if isinstance(runs[0].result, dict) else {}
                 coverage = latest.get("coverage")
                 if not isinstance(coverage, dict):
@@ -95,7 +114,7 @@ def evaluate_alerts(session: Session, run_id: int, *, now: dt.datetime | None = 
                     f" failed={latest.get('failed')} missing={coverage.get('missing')}"
                     f" oldest_missing_date={coverage.get('oldest_missing_date')} calendar={coverage.get('calendar')}"
                 )
-            if _enqueue(session, key=key, subject=key, body=body, run_id=run_id, now=current):
+            if _enqueue(session, key=key, subject=key, body=body, run_id=run_id, now=current, stamp=stamp):
                 enqueued.append(key)
 
     backup_runs = _job_runs(session, "ops.backup", 1)
