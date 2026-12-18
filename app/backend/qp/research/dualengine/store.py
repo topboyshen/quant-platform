@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
+import secrets
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -33,6 +35,18 @@ from .common import (
     validate_trigger,
 )
 from .errors import DualEngineInputError, ObservationConflictError, ObservationIntegrityError
+from .provenance import schedule_provenance_problems
+
+ROOT_IDENTITY_FILE = "root_identity.json"
+ROOT_IDENTITY_FORMAT = "qp-research-observation-root-identity"
+ROOT_IDENTITY_SCHEMA_VERSION = "1.0"
+ANCHOR_FORMAT = "qp-research-observation-root-anchor"
+ANCHOR_SCHEMA_VERSION = "1.0"
+ALLOWED_ROOT_ENTRIES = {"experiments", "audit.jsonl", "natural_claims", ROOT_IDENTITY_FILE}
+# Pre-provenance deployment-validation day from 0.3.157. Its accepted record and
+# schema-1.0 claim are preserved unchanged and reported as legacy warnings, but
+# never count toward the formal strict window that starts 2026-12-18.
+LEGACY_PROVENANCE_DAY = dt.date(2026, 12, 17)
 
 
 def _is_int(value: Any) -> bool:
@@ -81,15 +95,206 @@ class ObservationStore:
     trading date atomically so a natural day cannot be silently retried later.
     """
 
-    def __init__(self, root: Path | str) -> None:
+    def __init__(self, root: Path | str, *, anchor_path: Path | str | None = None) -> None:
         self.root = Path(root)
         self.store = ExperimentStore(self.root)
+        self.anchor_path = Path(anchor_path) if anchor_path is not None else Path(f"{self.root}.anchor.json")
 
     @property
     def claims_dir(self) -> Path:
         return self.root / "natural_claims"
 
-    def claim_natural_day(self, day: dt.date, *, claimed_at: dt.datetime) -> Path:
+    @property
+    def identity_path(self) -> Path:
+        return self.root / ROOT_IDENTITY_FILE
+
+    def _parse_identity(self, raw: bytes, *, expected_format: str, field: str) -> dict[str, Any]:
+        try:
+            payload = strict_json_loads(raw)
+        except Exception as exc:
+            raise ObservationIntegrityError(f"{field} is invalid JSON: {exc}") from exc
+        if (
+            not isinstance(payload, Mapping)
+            or payload.get("format") != expected_format
+            or payload.get("schema_version") != "1.0"
+            or not isinstance(payload.get("root_id"), str)
+            or not payload["root_id"]
+        ):
+            raise ObservationIntegrityError(f"{field} has invalid metadata")
+        try:
+            parse_aware_timestamp(payload.get("created_at"), field=f"{field}.created_at")
+        except DualEngineInputError as exc:
+            raise ObservationIntegrityError(str(exc)) from exc
+        return dict(payload)
+
+    def _identity_errors(self) -> list[dict[str, str]]:
+        errors: list[dict[str, str]] = []
+        marker = self.identity_path
+        anchor = self.anchor_path
+        marker_data: dict[str, Any] | None = None
+        anchor_data: dict[str, Any] | None = None
+        if marker.is_symlink() or (marker.exists() and not marker.is_file()):
+            errors.append(_error("observation_root_identity_invalid", "root identity marker is not a regular file"))
+        elif marker.is_file():
+            try:
+                marker_data = self._parse_identity(
+                    marker.read_bytes(),
+                    expected_format=ROOT_IDENTITY_FORMAT,
+                    field="root identity",
+                )
+            except (OSError, ObservationIntegrityError) as exc:
+                errors.append(_error("observation_root_identity_invalid", str(exc)))
+        if anchor.is_symlink() or (anchor.exists() and not anchor.is_file()):
+            errors.append(_error("observation_anchor_invalid", "observation root anchor is not a regular file"))
+        elif anchor.is_file():
+            try:
+                anchor_data = self._parse_identity(
+                    anchor.read_bytes(),
+                    expected_format=ANCHOR_FORMAT,
+                    field="observation anchor",
+                )
+            except (OSError, ObservationIntegrityError) as exc:
+                errors.append(_error("observation_anchor_invalid", str(exc)))
+        if marker_data is not None and anchor_data is not None:
+            if marker_data["root_id"] != anchor_data["root_id"]:
+                errors.append(
+                    _error(
+                        "observation_root_changed",
+                        "observation root identity differs from the durable anchor: root was replaced or swapped",
+                    )
+                )
+        elif (
+            marker_data is not None
+            and anchor_data is None
+            and not any(item["code"] in {"observation_anchor_invalid"} for item in errors)
+        ):
+            errors.append(
+                _error(
+                    "observation_anchor_missing",
+                    "observation root has an identity marker but its durable anchor is missing",
+                )
+            )
+        elif (
+            marker_data is None
+            and anchor_data is not None
+            and not any(item["code"] in {"observation_root_identity_invalid"} for item in errors)
+        ):
+            errors.append(
+                _error(
+                    "observation_root_changed",
+                    "durable anchor exists for a previous root but the current root has no matching identity",
+                )
+            )
+        return errors
+
+    def ensure_root_identity(self) -> dict[str, Any]:
+        """Create or verify the immutable root identity + sibling durable anchor."""
+
+        root = ensure_root_dir(self.root)
+        if root.is_symlink():
+            raise ObservationIntegrityError(f"observation root must not be a symlink: {root}")
+        existing_errors = self._identity_errors_for_write()
+        if existing_errors:
+            raise ObservationIntegrityError("; ".join(existing_errors))
+        marker = self.identity_path
+        if marker.is_file():
+            return self._parse_identity(
+                marker.read_bytes(), expected_format=ROOT_IDENTITY_FORMAT, field="root identity"
+            )
+        root_id = secrets.token_hex(16)
+        created = dt.datetime.now(CST).isoformat()
+        payload = (
+            strict_json_dumps(
+                {
+                    "format": ROOT_IDENTITY_FORMAT,
+                    "schema_version": ROOT_IDENTITY_SCHEMA_VERSION,
+                    "root_id": root_id,
+                    "created_at": created,
+                },
+                indent=2,
+            )
+            + "\n"
+        ).encode("utf-8")
+        write_immutable_bytes(marker, payload, root=root)
+        anchor_payload = (
+            strict_json_dumps(
+                {
+                    "format": ANCHOR_FORMAT,
+                    "schema_version": ANCHOR_SCHEMA_VERSION,
+                    "root_id": root_id,
+                    "root_path": str(root),
+                    "created_at": created,
+                },
+                indent=2,
+            )
+            + "\n"
+        ).encode("utf-8")
+        anchors_parent = self.anchor_path.parent
+        if anchors_parent.is_symlink():
+            raise ObservationIntegrityError("observation anchor parent must not be a symlink")
+        anchors_parent.mkdir(parents=True, exist_ok=True)
+        try:
+            descriptor = os.open(self.anchor_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError as exc:
+            raise ObservationIntegrityError(
+                "observation root changed: durable anchor already exists for another root"
+            ) from exc
+        except OSError as exc:
+            raise ObservationIntegrityError(f"cannot create observation root anchor: {exc}") from exc
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(anchor_payload)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except Exception:
+            try:
+                self.anchor_path.unlink()
+            except OSError:
+                pass
+            raise
+        return {"root_id": root_id, "created_at": created}
+
+    def _identity_errors_for_write(self) -> list[str]:
+        """Stricter write-time identity check: never create an anchor over a prior one."""
+
+        errors: list[str] = []
+        marker = self.identity_path
+        anchor = self.anchor_path
+        marker_data: dict[str, Any] | None = None
+        anchor_data: dict[str, Any] | None = None
+        if marker.is_symlink() or (marker.exists() and not marker.is_file()):
+            errors.append("observation root identity marker is not a regular file")
+        elif marker.is_file():
+            try:
+                marker_data = self._parse_identity(
+                    marker.read_bytes(), expected_format=ROOT_IDENTITY_FORMAT, field="root identity"
+                )
+            except (OSError, ObservationIntegrityError) as exc:
+                errors.append(str(exc))
+        if anchor.is_symlink() or (anchor.exists() and not anchor.is_file()):
+            errors.append("observation root anchor is not a regular file")
+        elif anchor.is_file():
+            try:
+                anchor_data = self._parse_identity(
+                    anchor.read_bytes(), expected_format=ANCHOR_FORMAT, field="observation anchor"
+                )
+            except (OSError, ObservationIntegrityError) as exc:
+                errors.append(str(exc))
+        if marker_data is not None and anchor_data is None and not errors:
+            errors.append("observation anchor is missing for an identified root")
+        elif marker_data is None and anchor_data is not None:
+            errors.append("observation root changed: durable anchor exists but current root identity is missing")
+        elif marker_data is not None and anchor_data is not None and marker_data["root_id"] != anchor_data["root_id"]:
+            errors.append("observation root changed: root identity differs from durable anchor")
+        return errors
+
+    def claim_natural_day(
+        self,
+        day: dt.date,
+        *,
+        claimed_at: dt.datetime,
+        schedule_provenance: Mapping[str, Any] | None = None,
+    ) -> Path:
         root = ensure_root_dir(self.root)
         day = parse_date_text(day)
         if self.claims_dir.is_symlink():
@@ -97,19 +302,17 @@ class ObservationStore:
         if self.claims_dir.exists() and not self.claims_dir.is_dir():
             raise DualEngineInputError(f"natural claims path is not a directory: {self.claims_dir}")
         ensure_no_symlink_components(root, self.claims_dir)
+        self.ensure_root_identity()
         local = claimed_at.astimezone(CST)
-        payload = (
-            strict_json_dumps(
-                {
-                    "format": "qp-research-dual-engine-natural-claim",
-                    "schema_version": "1.0",
-                    "observed_on": day.isoformat(),
-                    "claimed_at": local.isoformat(),
-                },
-                indent=2,
-            )
-            + "\n"
-        ).encode("utf-8")
+        claim_payload: dict[str, Any] = {
+            "format": "qp-research-dual-engine-natural-claim",
+            "schema_version": "1.1" if schedule_provenance is not None else "1.0",
+            "observed_on": day.isoformat(),
+            "claimed_at": local.isoformat(),
+        }
+        if schedule_provenance is not None:
+            claim_payload["schedule_provenance"] = dict(schedule_provenance)
+        payload = (strict_json_dumps(claim_payload, indent=2) + "\n").encode("utf-8")
         path = self.claims_dir / f"{day.isoformat()}.json"
         try:
             write_immutable_bytes(path, payload, root=root)
@@ -157,10 +360,13 @@ class ObservationStore:
             if (
                 not isinstance(payload, Mapping)
                 or payload.get("format") != "qp-research-dual-engine-natural-claim"
-                or payload.get("schema_version") != "1.0"
+                or payload.get("schema_version") not in {"1.0", "1.1"}
                 or payload.get("observed_on") != day.isoformat()
             ):
                 errors.append(_error("natural_claim_invalid", f"invalid natural claim metadata: {path.name}"))
+                continue
+            if payload.get("schema_version") == "1.1" and not isinstance(payload.get("schedule_provenance"), Mapping):
+                errors.append(_error("natural_claim_invalid", f"natural claim lacks schedule provenance: {path.name}"))
                 continue
             try:
                 parse_aware_timestamp(payload.get("claimed_at"), field="claimed_at")
@@ -172,13 +378,20 @@ class ObservationStore:
 
     def verify_observation(self, record_id: str, metadata: Mapping[str, Any]) -> dict[str, Any]:
         errors: list[dict[str, str]] = []
+        legacy_warnings: list[dict[str, str]] = []
         base = self.store.verify_experiment(record_id)
         for item in base.get("errors", []):
             errors.append(_error(str(item.get("code") or "snapshot_invalid"), str(item.get("message") or "")))
         params = metadata.get("parameters")
         if not isinstance(params, Mapping):
             errors.append(_error("observation_invalid", "observation parameters must be an object"))
-            return {"ok": False, "errors": errors, "record_id": record_id}
+            return {
+                "ok": False,
+                "errors": errors,
+                "warnings": legacy_warnings,
+                "legacy_unverified": False,
+                "record_id": record_id,
+            }
         if params.get("observation_format") != OBSERVATION_FORMAT:
             errors.append(_error("observation_invalid", "unexpected observation_format"))
         if params.get("observation_schema_version") != OBSERVATION_SCHEMA_VERSION:
@@ -238,10 +451,34 @@ class ObservationStore:
 
         if trigger == "natural" and executed_at is not None and observed_on is not None:
             local = executed_at.astimezone(CST)
+            legacy_day = observed_on == LEGACY_PROVENANCE_DAY
             if local.date() != observed_on:
                 errors.append(_error("natural_wrong_day", "natural observation must execute on observed_on"))
             if local.time() < MARKET_CLOSE:
                 errors.append(_error("natural_after_close_required", "natural observation must run after 15:00 CST"))
+            provenance = params.get("schedule_provenance")
+            if provenance is None:
+                (legacy_warnings if legacy_day else errors).append(
+                    _error(
+                        "natural_schedule_provenance_missing",
+                        "natural observation lacks verified systemd timer schedule provenance",
+                    )
+                )
+            elif not isinstance(provenance, Mapping):
+                errors.append(_error("natural_schedule_provenance_invalid", "schedule provenance must be an object"))
+            else:
+                for problem in schedule_provenance_problems(
+                    provenance,
+                    role="dual",
+                    business_day=observed_on,
+                    now=executed_at,
+                ):
+                    errors.append(
+                        _error(
+                            "natural_schedule_provenance_invalid",
+                            f"{problem['code']}: {problem['message']}",
+                        )
+                    )
             if self.claims_dir.is_symlink() or not self.claims_dir.is_dir():
                 errors.append(_error("natural_claim_missing", "natural observation lacks a natural day claim"))
             else:
@@ -254,13 +491,33 @@ class ObservationStore:
                         if (
                             not isinstance(claim, Mapping)
                             or claim.get("format") != "qp-research-dual-engine-natural-claim"
-                            or claim.get("schema_version") != "1.0"
+                            or claim.get("schema_version") not in {"1.0", "1.1"}
                             or claim.get("observed_on") != observed_on.isoformat()
                         ):
                             raise ValueError("unexpected claim metadata")
                         claimed_at = parse_aware_timestamp(claim.get("claimed_at"), field="claimed_at")
                         if claimed_at.astimezone(CST) > local:
                             raise ValueError("claim timestamp is after observation execution")
+                        if claim.get("schema_version") == "1.0":
+                            (legacy_warnings if legacy_day else errors).append(
+                                _error(
+                                    "natural_claim_provenance_missing",
+                                    "natural day claim lacks schedule provenance",
+                                )
+                            )
+                        else:
+                            claim_provenance = claim.get("schedule_provenance")
+                            if not isinstance(claim_provenance, Mapping):
+                                raise ValueError("claim schedule provenance missing")
+                            if isinstance(provenance, Mapping) and canonical_json_bytes(
+                                claim_provenance
+                            ) != canonical_json_bytes(provenance):
+                                errors.append(
+                                    _error(
+                                        "natural_claim_provenance_mismatch",
+                                        "claim and observation schedule provenance differ",
+                                    )
+                                )
                     except Exception as exc:
                         errors.append(_error("natural_claim_invalid", f"natural day claim is invalid: {exc}"))
 
@@ -390,7 +647,13 @@ class ObservationStore:
             errors.append(_error("report_not_accepted", "accepted observation contains rejected report"))
         if status == "failed" and not raw_errors and not errors:
             errors.append(_error("observation_invalid", "failed observation must record an error"))
-        return {"ok": not errors, "errors": errors, "record_id": record_id}
+        return {
+            "ok": not errors,
+            "errors": errors,
+            "warnings": legacy_warnings,
+            "legacy_unverified": bool(legacy_warnings),
+            "record_id": record_id,
+        }
 
     def _load_metadata_safe(self, record_id: str) -> dict[str, Any]:
         try:
@@ -409,9 +672,18 @@ class ObservationStore:
         if self.root.is_symlink():
             return [], [_error("root_symlink", f"observation root must not be a symlink: {self.root}")]
         if not self.root.exists():
-            return [], [_error("observation_root_missing", f"observation root does not exist: {self.root}")]
+            missing_errors = [_error("observation_root_missing", f"observation root does not exist: {self.root}")]
+            if self.anchor_path.exists() or self.anchor_path.is_symlink():
+                missing_errors.append(
+                    _error(
+                        "observation_root_changed",
+                        "durable anchor exists for a previous root but the current root is missing",
+                    )
+                )
+            return [], missing_errors
         if not self.root.is_dir():
             return [], [_error("observation_root_invalid", f"observation root is not a directory: {self.root}")]
+        load_errors.extend(self._identity_errors())
         try:
             audit_entries = self.store._audit_entries()
         except Exception as exc:
@@ -448,7 +720,7 @@ class ObservationStore:
             )
         if self.root.is_dir():
             for path in sorted(self.root.iterdir()):
-                if path.name in {"experiments", "audit.jsonl", "natural_claims"}:
+                if path.name in ALLOWED_ROOT_ENTRIES:
                     continue
                 load_errors.append(
                     _error("observation_root_unexpected", f"unexpected entry in observation root: {path.name}")
@@ -471,8 +743,11 @@ class ObservationStore:
     def verify_all(self) -> dict[str, Any]:
         records, errors = self.load_records()
         reports: list[dict[str, Any]] = []
+        warnings: list[dict[str, Any]] = []
+        legacy_records: list[dict[str, Any]] = []
         for record in records:
             params = record["parameters"]
+            warning_items = record["verification"].get("warnings", [])
             report = {
                 "experiment_id": record["record_id"],
                 "ok": record["verification"]["ok"],
@@ -480,6 +755,8 @@ class ObservationStore:
                 "trigger": params.get("trigger"),
                 "status": params.get("status"),
                 "errors": record["verification"]["errors"],
+                "warnings": warning_items,
+                "legacy_unverified": bool(record["verification"].get("legacy_unverified")),
             }
             reports.append(report)
             for item in record["verification"]["errors"]:
@@ -488,6 +765,23 @@ class ObservationStore:
                         "code": item["code"],
                         "message": item["message"],
                         "experiment_id": record["record_id"],
+                    }
+                )
+            for item in warning_items:
+                warnings.append(
+                    {
+                        "code": item["code"],
+                        "message": item["message"],
+                        "experiment_id": record["record_id"],
+                    }
+                )
+            if report["legacy_unverified"]:
+                legacy_records.append(
+                    {
+                        "experiment_id": record["record_id"],
+                        "observed_on": params.get("observed_on"),
+                        "trigger": params.get("trigger"),
+                        "reason": "pre_provenance_deployment_validation",
                     }
                 )
         claims, claim_errors = self.natural_claims()
@@ -506,13 +800,17 @@ class ObservationStore:
                         f"natural claim has no recorded observation: {day.isoformat()}",
                     )
                 )
+        strict_ok = not errors and all(item["ok"] for item in reports)
         return {
-            "ok": not errors and all(item["ok"] for item in reports),
+            "ok": strict_ok,
+            "strict_ok": strict_ok,
             "count": len(records),
             "records": reports,
             "errors": errors,
+            "warnings": warnings,
+            "legacy_unverified_records": legacy_records,
         }
 
 
-def verify_observations(root: Path | str) -> dict[str, Any]:
-    return ObservationStore(root).verify_all()
+def verify_observations(root: Path | str, *, anchor_path: Path | str | None = None) -> dict[str, Any]:
+    return ObservationStore(root, anchor_path=anchor_path).verify_all()

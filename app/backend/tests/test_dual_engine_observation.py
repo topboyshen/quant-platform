@@ -14,6 +14,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _dual_engine_provenance_support import make_provenance  # noqa: E402
 from _research_validation_support import build_c13_dataset  # noqa: E402
 
 from qp.research.dualengine import (  # noqa: E402
@@ -109,10 +110,15 @@ def write_observation(
     c3_ok = accepted if c3_accepted is None else c3_accepted
     c13_ok = accepted if c13_accepted is None else c13_accepted
     engine = engine or engine_fingerprint()
-    executed = executed_at or dt.datetime.combine(day, dt.time(16, 0), tzinfo=CST)
+    executed = executed_at or dt.datetime.combine(day, dt.time(18, 30, 30), tzinfo=CST)
+    provenance = make_provenance(day) if trigger == "natural" else None
     if trigger == "natural":
         try:
-            ObservationStore(root).claim_natural_day(day, claimed_at=executed)
+            ObservationStore(root).claim_natural_day(
+                day,
+                claimed_at=executed,
+                schedule_provenance=provenance,
+            )
         except ObservationConflictError:
             pass
     store = ExperimentStore(root)
@@ -165,6 +171,7 @@ def write_observation(
         "status": record_status,
         "errors": errors,
         "reports": reports,
+        "schedule_provenance": provenance,
     }
     return store.record(
         experiment_id=experiment_id,
@@ -196,13 +203,14 @@ def test_runner_writes_accepted_observation_with_real_engines(tmp_path):
     dataset = open_frozen_dataset(fixture["out_dir"])
     observed_on = dt.date.fromisoformat(dataset.manifest["parameters"]["research_window"]["end"])
     root = tmp_path / "observations"
-    now = dt.datetime.combine(observed_on, dt.time(16, 5), tzinfo=CST)
+    now = dt.datetime.combine(observed_on, dt.time(18, 30, 30), tzinfo=CST)
     recorded = run_observation(
         dataset,
         root=root,
         trigger="natural",
         calendar=calendar_from_dataset(dataset),
         now=now,
+        schedule_provenance=make_provenance(observed_on),
     )
     params = recorded["parameters"]
     assert recorded["status"] == "succeeded"
@@ -268,11 +276,26 @@ def test_runner_natural_gate_rejects_before_close_next_day_unknown_and_duplicate
     with pytest.raises(DualEngineInputError):
         run_observation(dataset, root=root, trigger="backfill", calendar=cal)
 
-    ok_now = dt.datetime.combine(observed_on, dt.time(16, 0), tzinfo=CST)
-    first = run_observation(dataset, root=root, trigger="natural", calendar=cal, now=ok_now)
+    ok_now = dt.datetime.combine(observed_on, dt.time(18, 30, 30), tzinfo=CST)
+    provenance = make_provenance(observed_on)
+    first = run_observation(
+        dataset,
+        root=root,
+        trigger="natural",
+        calendar=cal,
+        now=ok_now,
+        schedule_provenance=provenance,
+    )
     assert first["parameters"]["status"] == "accepted"
     with pytest.raises(ObservationConflictError):
-        run_observation(dataset, root=root, trigger="natural", calendar=cal, now=ok_now)
+        run_observation(
+            dataset,
+            root=root,
+            trigger="natural",
+            calendar=cal,
+            now=ok_now,
+            schedule_provenance=provenance,
+        )
     assert verify_observations(root)["count"] == 1
     # Manual observation is allowed on the same day but is not natural evidence.
     manual = run_observation(dataset, root=root, trigger="manual", calendar=cal, now=ok_now)
@@ -294,8 +317,15 @@ def test_failed_reconciliation_is_archived_and_blocks_window(tmp_path, monkeypat
         raise ValidationError("synthetic engine failure")
 
     monkeypatch.setattr("qp.research.dualengine.runner.run_c3_reconciliation", boom)
-    now = dt.datetime.combine(observed_on, dt.time(16, 0), tzinfo=CST)
-    failed = run_observation(dataset, root=root, trigger="natural", calendar=cal, now=now)
+    now = dt.datetime.combine(observed_on, dt.time(18, 30, 30), tzinfo=CST)
+    failed = run_observation(
+        dataset,
+        root=root,
+        trigger="natural",
+        calendar=cal,
+        now=now,
+        schedule_provenance=make_provenance(observed_on),
+    )
     assert failed["status"] == "failed"
     params = failed["parameters"]
     assert params["status"] == "failed"

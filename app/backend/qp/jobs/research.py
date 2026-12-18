@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -368,6 +369,8 @@ def freeze_daily_job(ctx: JobContext) -> dict:
     import datetime as dt
 
     from qp.market.trading_calendar import calendar_status_dict, day_status
+    from qp.research.dualengine.provenance import verify_natural_dataset_provenance, verify_systemd_schedule
+    from qp.research.freeze import open_frozen_dataset
     from qp.research.natural import (
         DEFAULT_CALENDAR_START,
         DEFAULT_WINDOW_START,
@@ -386,6 +389,15 @@ def freeze_daily_job(ctx: JobContext) -> dict:
         return {
             "ok": False,
             "error": "calendar_unknown",
+            "date": today.isoformat(),
+            "calendar": calendar_info,
+        }
+    schedule_evidence = verify_systemd_schedule("freeze", now=now)
+    if schedule_evidence.get("verified") is not True:
+        return {
+            "ok": False,
+            "error": "schedule_provenance_failed",
+            "schedule_provenance": schedule_evidence,
             "date": today.isoformat(),
             "calendar": calendar_info,
         }
@@ -424,6 +436,7 @@ def freeze_daily_job(ctx: JobContext) -> dict:
                 root=root,
                 window_start=window_start,
                 calendar_start=calendar_start,
+                schedule_provenance=schedule_evidence,
             )
     except NaturalFreezeError as exc:
         return {
@@ -433,7 +446,37 @@ def freeze_daily_job(ctx: JobContext) -> dict:
             "date": today.isoformat(),
             "calendar": calendar_info,
         }
-    return {"ok": True, "date": today.isoformat(), "calendar": calendar_info, **result}
+    try:
+        handle = open_frozen_dataset(Path(result["path"]))
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": f"built frozen dataset is unreadable: {exc}",
+            "date": today.isoformat(),
+            "calendar": calendar_info,
+        }
+    dataset_provenance = verify_natural_dataset_provenance(
+        handle,
+        business_day=today,
+        now=now,
+        freeze_evidence=schedule_evidence,
+    )
+    if dataset_provenance.get("ok") is not True:
+        return {
+            "ok": False,
+            "error": "dataset_provenance_failed",
+            "errors": dataset_provenance.get("errors", []),
+            "date": today.isoformat(),
+            "calendar": calendar_info,
+        }
+    return {
+        "ok": True,
+        "date": today.isoformat(),
+        "calendar": calendar_info,
+        "schedule_provenance": schedule_evidence,
+        "dataset_provenance": dataset_provenance,
+        **result,
+    }
 
 
 @job(
@@ -451,6 +494,8 @@ def dual_engine_job(ctx: JobContext) -> dict:
         evaluate_window,
         run_observation,
     )
+    from qp.research.dualengine.provenance import verify_natural_dataset_provenance, verify_systemd_schedule
+    from qp.research.freeze import open_frozen_dataset
 
     now = now_cst()
     today = now.date()
@@ -478,6 +523,7 @@ def dual_engine_job(ctx: JobContext) -> dict:
                 "date": today.isoformat(),
                 "calendar": calendar_info,
             }
+    trigger = "natural" if ctx.trigger == "timer" else "manual"
     root = os.getenv("QP_DUAL_ENGINE_ROOT", "/var/lib/qp/dual-engine").strip() or "/var/lib/qp/dual-engine"
     dataset_path = os.getenv("QP_DUAL_ENGINE_DATASET", "").strip()
     if not dataset_path:
@@ -494,16 +540,62 @@ def dual_engine_job(ctx: JobContext) -> dict:
             "date": today.isoformat(),
             "calendar": calendar_info,
         }
-    trigger = "natural" if ctx.trigger == "timer" else "manual"
+    schedule_evidence = None
+    if trigger == "natural":
+        schedule_evidence = verify_systemd_schedule("dual", now=now)
+        if schedule_evidence.get("verified") is not True:
+            return {
+                "ok": False,
+                "error": "schedule_provenance_failed",
+                "schedule_provenance": schedule_evidence,
+                "date": today.isoformat(),
+                "calendar": calendar_info,
+            }
+    dataset_input: Any = Path(dataset_path)
+    dataset_provenance: dict[str, Any] | None = None
+    if trigger == "natural":
+        try:
+            handle = open_frozen_dataset(Path(dataset_path))
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": f"invalid natural frozen dataset: {exc}",
+                "date": today.isoformat(),
+                "calendar": calendar_info,
+            }
+        freeze_evidence = verify_systemd_schedule(
+            "freeze",
+            now=now,
+            require_recent=False,
+            require_process_invocation=False,
+            require_service_active=False,
+        )
+        dataset_provenance = verify_natural_dataset_provenance(
+            handle,
+            business_day=today,
+            now=now,
+            freeze_evidence=freeze_evidence,
+        )
+        if dataset_provenance.get("ok") is not True or freeze_evidence.get("verified") is not True:
+            return {
+                "ok": False,
+                "error": "dataset_provenance_failed",
+                "errors": dataset_provenance.get("errors", []),
+                "freeze_timer": freeze_evidence,
+                "date": today.isoformat(),
+                "calendar": calendar_info,
+            }
+        dataset_input = handle
     try:
         with Session(ctx.engine) as session:
             recorded = run_observation(
-                Path(dataset_path),
+                dataset_input,
                 root=root,
                 trigger=trigger,
                 observed_on=today,
                 calendar=SessionCalendar(session, origin="qp"),
                 now=now,
+                schedule_provenance=schedule_evidence,
             )
     except DualEngineError as exc:
         return {

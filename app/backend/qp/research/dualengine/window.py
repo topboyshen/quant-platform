@@ -12,13 +12,17 @@ from .common import (
     validate_trigger,
 )
 from .errors import DualEngineInputError
-from .store import ObservationStore
+from .store import LEGACY_PROVENANCE_DAY, ObservationStore
 
 _NATURAL_CLOCK_CODES = {
     "natural_after_close_required",
     "natural_wrong_day",
     "natural_claim_missing",
     "natural_claim_invalid",
+    "natural_schedule_provenance_missing",
+    "natural_schedule_provenance_invalid",
+    "natural_claim_provenance_missing",
+    "natural_claim_provenance_mismatch",
 }
 
 
@@ -49,6 +53,7 @@ def evaluate_window(
 
     natural_records: dict[dt.date, list[dict[str, Any]]] = {}
     manual_records: list[dict[str, Any]] = []
+    legacy_days_ignored: set[dt.date] = set()
     for record in records:
         params = record["parameters"]
         try:
@@ -58,9 +63,26 @@ def evaluate_window(
             errors.append(_error("observation_invalid", f"{record['record_id']}: {exc}"))
             continue
         if trigger == "natural":
+            if (
+                day == LEGACY_PROVENANCE_DAY
+                and record["verification"].get("legacy_unverified") is True
+                and record["verification"].get("ok") is True
+            ):
+                legacy_days_ignored.add(day)
+                continue
             natural_records.setdefault(day, []).append(record)
         else:
             manual_records.append(record)
+
+    # The 2026-12-17 deployment-validation claim is preserved untouched but is
+    # excluded from the strict observation window that starts 2026-12-18.
+    legacy_claim_days = {
+        day
+        for day, payload in claims.items()
+        if day == LEGACY_PROVENANCE_DAY and (payload.get("schema_version") == "1.0" or day in legacy_days_ignored)
+    }
+    legacy_days_ignored.update(legacy_claim_days)
+    strict_claims = {day: payload for day, payload in claims.items() if day not in legacy_claim_days}
 
     try:
         start_day = parse_date_text(start, field="start") if start is not None else None
@@ -74,10 +96,16 @@ def evaluate_window(
         )
     inferred_start = False
     if start_day is None:
-        candidates = sorted(set(natural_records) | set(claims))
+        candidates = sorted(set(natural_records) | set(strict_claims))
         if not candidates:
             status = "failed" if errors else "pending"
-            return _result(status, errors=errors, window_start=None, as_of=as_of_day)
+            return _result(
+                status,
+                errors=errors,
+                window_start=None,
+                as_of=as_of_day,
+                legacy_days_ignored=sorted(legacy_days_ignored),
+            )
         start_day = candidates[0]
         inferred_start = True
     if start_day > as_of_day:
@@ -88,6 +116,7 @@ def evaluate_window(
             window_start=start_day,
             as_of=as_of_day,
             inferred_start=inferred_start,
+            legacy_days_ignored=sorted(legacy_days_ignored),
             _early=True,
         )
 
@@ -139,7 +168,7 @@ def evaluate_window(
             )
             continue
         if not natural:
-            if day in claims:
+            if day in strict_claims:
                 failed_days.append(
                     {
                         "date": day.isoformat(),
@@ -217,7 +246,7 @@ def evaluate_window(
     # Claims without any terminal record anywhere inside the evaluated range fail
     # closed, including claims on closed days or before the inferred window start.
     record_days = set(natural_records)
-    for day in sorted(claims):
+    for day in sorted(strict_claims):
         if start_day <= day <= horizon_end and day not in record_days:
             errors.append(
                 _error(
@@ -269,6 +298,7 @@ def evaluate_window(
         engine_fingerprint_sha256=engine_fp,
         dataset_window_start=dataset_start,
         window_end=open_days[-1].isoformat() if status == "complete" else None,
+        legacy_days_ignored=sorted(legacy_days_ignored),
     )
     return result
 
@@ -290,6 +320,7 @@ def _result(
     engine_fingerprint_sha256: str | None = None,
     dataset_window_start: str | None = None,
     window_end: str | None = None,
+    legacy_days_ignored: list[dt.date] | None = None,
     _early: bool = False,
 ) -> dict[str, Any]:
     complete = status == "complete"
@@ -312,4 +343,5 @@ def _result(
         "engine_fingerprint_sha256": engine_fingerprint_sha256,
         "dataset_window_start": dataset_window_start,
         "errors": errors,
+        "legacy_days_ignored": [day.isoformat() for day in legacy_days_ignored or []],
     }

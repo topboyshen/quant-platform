@@ -48,6 +48,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "reconcile":
+            if args.trigger == "natural":
+                raise DualEngineError(
+                    "natural observations require verified systemd timer provenance; "
+                    "offline CLI reconcile supports --trigger manual only"
+                )
             recorded = run_observation(
                 args.dataset,
                 root=args.root,

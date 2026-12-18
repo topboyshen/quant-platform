@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _dual_engine_provenance_support import make_provenance  # noqa: E402
 from _research_validation_support import build_c13_dataset  # noqa: E402
 
 from qp.jobs.registry import JOBS, JobContext  # noqa: E402
@@ -26,6 +27,24 @@ from qp.research.dualengine.cli import main as dual_cli  # noqa: E402
 
 CST = ZoneInfo("Asia/Shanghai")
 DAY = dt.date(2020, 3, 31)
+
+
+def _scheduled_fixture(tmp_path: Path, subdir: str) -> dict:
+    return build_c13_dataset(
+        tmp_path,
+        subdir=subdir,
+        code_version={
+            "natural_build": "natural-daily-freeze.v1",
+            "schedule_provenance": make_provenance(DAY, role="freeze"),
+        },
+    )
+
+
+def _patch_systemd(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "qp.research.dualengine.provenance.verify_systemd_schedule",
+        lambda role, **kwargs: make_provenance(DAY, role=role),
+    )
 
 
 def _seed(engine, day: dt.date, is_open: bool) -> None:
@@ -44,7 +63,8 @@ def _cleanup(engine) -> None:
 def test_dual_engine_job_records_natural_observation_with_db_calendar(tmp_path, engine, monkeypatch):
     from qp.jobs.research import dual_engine_job
 
-    fixture = build_c13_dataset(tmp_path, subdir="job-real")
+    fixture = _scheduled_fixture(tmp_path, "job-real")
+    _patch_systemd(monkeypatch)
     root = tmp_path / "dual-engine"
     monkeypatch.setenv("QP_DUAL_ENGINE_DATASET", str(fixture["out_dir"]))
     monkeypatch.setenv("QP_DUAL_ENGINE_ROOT", str(root))
@@ -205,7 +225,8 @@ def test_dual_engine_timer_job_registration_and_env_example():
 def test_dual_engine_job_fails_when_window_failed(tmp_path, engine, monkeypatch):
     from qp.jobs.research import dual_engine_job
 
-    fixture = build_c13_dataset(tmp_path, subdir="job-window-fail")
+    fixture = _scheduled_fixture(tmp_path, "job-window-fail")
+    _patch_systemd(monkeypatch)
     root = tmp_path / "dual-engine"
     previous = dt.date(2020, 3, 30)
     monkeypatch.setenv("QP_DUAL_ENGINE_DATASET", str(fixture["out_dir"]))
@@ -224,5 +245,131 @@ def test_dual_engine_job_fails_when_window_failed(tmp_path, engine, monkeypatch)
         assert result["window"]["status"] == "failed"
         assert previous.isoformat() in result["window"]["missing_days"]
         assert "window failed" in result["error"]
+    finally:
+        _cleanup(engine)
+
+
+def test_dual_engine_job_rejects_manual_start_and_unverified_freeze_dataset(tmp_path, engine, monkeypatch):
+    from qp.jobs.research import dual_engine_job
+    from qp.research.dualengine import provenance as provenance_module
+
+    monkeypatch.setattr(
+        "qp.jobs.research.now_cst",
+        lambda: dt.datetime.combine(DAY, dt.time(18, 30), tzinfo=CST),
+    )
+    _seed(engine, DAY, True)
+    try:
+        # A dataset built without verified freeze schedule provenance is never natural evidence.
+        fixture = build_c13_dataset(tmp_path, subdir="job-unverified-freeze")
+        root = tmp_path / "dual-engine-unverified"
+        monkeypatch.setenv("QP_DUAL_ENGINE_DATASET", str(fixture["out_dir"]))
+        monkeypatch.setenv("QP_DUAL_ENGINE_ROOT", str(root))
+        _patch_systemd(monkeypatch)
+        rejected = dual_engine_job(JobContext(engine, 10, "research.dual_engine", trigger="timer"))
+        assert rejected["ok"] is False
+        assert rejected["error"] == "dataset_provenance_failed"
+        assert not (root / "natural_claims").exists()
+        assert not (root / "experiments").exists()
+
+        # A manual `systemctl start` whose timer never fired is rejected before any claim.
+        scheduled = _scheduled_fixture(tmp_path, "job-manual-start")
+        root_manual = tmp_path / "dual-engine-manual-start"
+        monkeypatch.setenv("QP_DUAL_ENGINE_DATASET", str(scheduled["out_dir"]))
+        monkeypatch.setenv("QP_DUAL_ENGINE_ROOT", str(root_manual))
+        failed_evidence = {
+            **make_provenance(DAY, role="dual"),
+            "verified": False,
+            "errors": [{"code": "timer_never_triggered", "message": "timer LastTriggerUSec is empty"}],
+        }
+        monkeypatch.setattr(
+            provenance_module,
+            "verify_systemd_schedule",
+            lambda role, **kwargs: failed_evidence if role == "dual" else make_provenance(DAY, role="freeze"),
+        )
+        manual_start = dual_engine_job(JobContext(engine, 11, "research.dual_engine", trigger="timer"))
+        assert manual_start["ok"] is False
+        assert manual_start["error"] == "schedule_provenance_failed"
+        assert not (root_manual / "natural_claims").exists()
+        assert not (root_manual / "experiments").exists()
+
+        # Dataset provenance for a different business day is rejected as well.
+        wrong_day_fixture = build_c13_dataset(
+            tmp_path,
+            subdir="job-wrong-day-freeze",
+            code_version={
+                "natural_build": "natural-daily-freeze.v1",
+                "schedule_provenance": make_provenance(DAY - dt.timedelta(days=1), role="freeze"),
+            },
+        )
+        root_wrong = tmp_path / "dual-engine-wrong-day"
+        monkeypatch.setenv("QP_DUAL_ENGINE_DATASET", str(wrong_day_fixture["out_dir"]))
+        monkeypatch.setenv("QP_DUAL_ENGINE_ROOT", str(root_wrong))
+        _patch_systemd(monkeypatch)
+        wrong_day = dual_engine_job(JobContext(engine, 12, "research.dual_engine", trigger="timer"))
+        assert wrong_day["ok"] is False
+        assert wrong_day["error"] == "dataset_provenance_failed"
+        assert not (root_wrong / "natural_claims").exists()
+    finally:
+        _cleanup(engine)
+
+
+def test_freeze_daily_job_requires_schedule_provenance_and_embeds_dataset_evidence(tmp_path, engine, monkeypatch):
+    from qp.jobs.research import freeze_daily_job
+    from qp.research.dualengine import provenance as provenance_module
+
+    _seed(engine, DAY, True)
+    natural_root = tmp_path / "natural-freeze"
+    monkeypatch.setenv("QP_NATURAL_FREEZE_ROOT", str(natural_root))
+    monkeypatch.setattr(
+        "qp.jobs.research.now_cst",
+        lambda: dt.datetime.combine(DAY, dt.time(18, 16), tzinfo=CST),
+    )
+    failed_evidence = {
+        **make_provenance(DAY, role="freeze"),
+        "verified": False,
+        "errors": [{"code": "timer_never_triggered", "message": "timer LastTriggerUSec is empty"}],
+    }
+    monkeypatch.setattr(
+        provenance_module,
+        "verify_systemd_schedule",
+        lambda role, **kwargs: failed_evidence,
+    )
+    try:
+        rejected = freeze_daily_job(JobContext(engine, 20, "research.freeze_daily", trigger="timer"))
+        assert rejected["ok"] is False
+        assert rejected["error"] == "schedule_provenance_failed"
+        assert not (natural_root / "datasets").exists()
+
+        fixture = _scheduled_fixture(tmp_path, "freeze-job-ok")
+        calls: dict = {}
+
+        def fake_build(**kwargs):
+            calls.update(kwargs)
+            return {
+                "ok": True,
+                "reused": False,
+                "path": str(fixture["out_dir"]),
+                "dataset_id": "fixture",
+                "content_sha256": "0" * 64,
+                "manifest_sha256": "1" * 64,
+                "as_of": DAY.isoformat(),
+                "window_start": "2020-01-02",
+                "tables": {},
+                "events": 0,
+                "warnings": [],
+            }
+
+        monkeypatch.setattr("qp.research.natural.build_daily_natural_dataset", fake_build)
+        verified_evidence = make_provenance(DAY, role="freeze")
+        monkeypatch.setattr(
+            provenance_module,
+            "verify_systemd_schedule",
+            lambda role, **kwargs: verified_evidence,
+        )
+        accepted = freeze_daily_job(JobContext(engine, 21, "research.freeze_daily", trigger="timer"))
+        assert accepted["ok"] is True
+        assert calls["schedule_provenance"] == verified_evidence
+        assert accepted["schedule_provenance"] == verified_evidence
+        assert accepted["dataset_provenance"]["ok"] is True
     finally:
         _cleanup(engine)

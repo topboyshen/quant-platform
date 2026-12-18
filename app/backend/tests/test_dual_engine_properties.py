@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from _dual_engine_provenance_support import make_provenance
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -89,9 +90,14 @@ def _record(root: Path, day: dt.date, trigger: str) -> None:
             "summary": _summary(),
         }
         artifacts[name] = path
-    executed = dt.datetime.combine(day, dt.time(16, 0), tzinfo=CST)
+    executed = dt.datetime.combine(day, dt.time(18, 30, 30), tzinfo=CST)
+    provenance = make_provenance(day) if trigger == "natural" else None
     if trigger == "natural":
-        ObservationStore(root).claim_natural_day(day, claimed_at=executed)
+        ObservationStore(root).claim_natural_day(
+            day,
+            claimed_at=executed,
+            schedule_provenance=provenance,
+        )
     parameters = {
         "observation_format": OBSERVATION_FORMAT,
         "observation_schema_version": OBSERVATION_SCHEMA_VERSION,
@@ -110,6 +116,7 @@ def _record(root: Path, day: dt.date, trigger: str) -> None:
         "status": "accepted",
         "errors": [],
         "reports": reports,
+        "schedule_provenance": provenance,
     }
     ExperimentStore(root).record(
         name="dual-engine-c3-c13-reconciliation",
