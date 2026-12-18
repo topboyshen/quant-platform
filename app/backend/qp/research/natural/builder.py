@@ -52,6 +52,7 @@ DEFAULT_WINDOW_START = dt.date(2025, 7, 1)
 DEFAULT_CALENDAR_START = dt.date(2024, 4, 30)
 WINDOW_BARS = 280
 MIN_DAILY_BARS = 65
+MACRO_OBSERVATION_MAX_AGE_SEC = 7 * 86400
 CST = dt.timezone(dt.timedelta(hours=8))
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
 
@@ -351,6 +352,10 @@ def decision_epoch(day: dt.date) -> float:
     return dt.datetime.combine(day, dt.time(15, 30), tzinfo=CST).timestamp()
 
 
+def _macro_timestamp(day: dt.date) -> float:
+    return dt.datetime.combine(day, dt.time.min, tzinfo=dt.UTC).timestamp()
+
+
 def build_risk_days(
     decision_dates: Sequence[dt.date],
     macro: Mapping[str, MacroSeries],
@@ -372,22 +377,35 @@ def build_risk_days(
         oil_prior = oil.closes[io] if io is not None else None
         oil_open = _value_on(oil.dates, oil.opens, day)
         oil_value = oil_open if oil_proxy == "day_open" and oil_open is not None else oil_prior
+        source_timestamps: dict[str, float] = {}
+        if vix_value is not None and iv is not None:
+            source_timestamps["vix"] = _macro_timestamp(vix.dates[iv])
+        if us10y_value is not None and iu is not None:
+            source_timestamps["us_10y"] = _macro_timestamp(us10y.dates[iu])
+        if oil_value is not None:
+            if oil_proxy == "day_open" and oil_open is not None:
+                source_timestamps["crude_oil"] = _macro_timestamp(day)
+            elif io is not None:
+                source_timestamps["crude_oil"] = _macro_timestamp(oil.dates[io])
         state = evaluate_risk(
             {"vix": vix_value, "us_10y": us10y_value, "crude_oil": oil_value},
             now=decision_epoch(day),
+            source_timestamps=source_timestamps,
+            max_source_age=MACRO_OBSERVATION_MAX_AGE_SEC,
         )
         ambiguous = (
-            oil_prior is not None
+            state["crude_oil"] is not None
+            and oil_prior is not None
             and oil_open is not None
             and (oil_prior > CRUDE_OIL_BLOCK) != (oil_open > CRUDE_OIL_BLOCK)
         )
         out[day] = {
             "date": day,
-            "vix": vix_value,
-            "us_10y": us10y_value,
+            "vix": state["vix"],
+            "us_10y": state["us_10y"],
             "crude_oil_prior": oil_prior,
             "crude_oil_open": oil_open,
-            "crude_oil": oil_value,
+            "crude_oil": state["crude_oil"],
             "oil_ambiguous": ambiguous,
             "level": state["level"],
             "missing": ",".join(state.get("missing_fields") or []),
@@ -677,11 +695,88 @@ def _cleanup(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
-def _dataset_summary(path: Path) -> dict[str, Any]:
+def _read_source_meta(source_dir: Path) -> dict[str, str]:
+    snapshot = source_dir / "etf_master.sqlite"
+    try:
+        connection = sqlite3.connect(snapshot.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            rows = connection.execute("SELECT key, value FROM meta").fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        raise NaturalBuildError(f"existing natural source bundle metadata unreadable: {source_dir}: {exc}") from exc
+    return {str(key): str(value) for key, value in rows}
+
+
+def _validate_source_meta(
+    meta: Mapping[str, str], *, as_of: dt.date, window_start: dt.date, calendar_start: dt.date
+) -> None:
+    expected = {
+        "snapshot_id": f"natural-etf-{as_of.isoformat()}",
+        "window_start": window_start.isoformat(),
+        "calendar_start": calendar_start.isoformat(),
+        "data_cutoff": as_of.isoformat(),
+    }
+    mismatches = [
+        f"{key}: found {meta.get(key)!r}, expected {value!r}"
+        for key, value in expected.items()
+        if str(meta.get(key) or "") != value
+    ]
+    if mismatches:
+        raise NaturalBuildError("existing natural source bundle parameters mismatch: " + "; ".join(mismatches))
+
+
+def _source_events_count(source_dir: Path, meta: Mapping[str, str] | None = None) -> int:
+    meta = _read_source_meta(source_dir) if meta is None else meta
+    raw = str(meta.get("events_count") or "").strip()
+    if raw.isdigit():
+        return int(raw)
+    events_path = source_dir / "weekly_macd_events.csv"
+    try:
+        with events_path.open(encoding="utf-8-sig", newline="") as handle:
+            rows = sum(1 for _ in csv.reader(handle))
+    except OSError as exc:
+        raise NaturalBuildError(f"existing natural source bundle events unreadable: {source_dir}: {exc}") from exc
+    return max(0, rows - 1)
+
+
+def _dataset_summary(
+    path: Path,
+    *,
+    as_of: dt.date,
+    window_start: dt.date,
+    calendar_start: dt.date,
+) -> dict[str, Any]:
     report = verify_frozen_dataset(path)
     if not report.get("ok"):
         raise NaturalBuildError(f"existing natural frozen dataset failed verification: {report.get('errors')}")
     manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+    window = (manifest.get("parameters") or {}).get("research_window") or {}
+    mismatches: list[str] = []
+    for key, expected in (("start", window_start.isoformat()), ("end", as_of.isoformat())):
+        if str(window.get(key) or "") != expected:
+            mismatches.append(f"research_window.{key}: found {window.get(key)!r}, expected {expected!r}")
+    snapshot_meta = ((manifest.get("source") or {}).get("snapshot") or {}).get("meta")
+    if not isinstance(snapshot_meta, dict):
+        mismatches.append("source.snapshot.meta: missing")
+    else:
+        for key, expected in (
+            ("window_start", window_start.isoformat()),
+            ("calendar_start", calendar_start.isoformat()),
+            ("data_cutoff", as_of.isoformat()),
+        ):
+            if str(snapshot_meta.get(key) or "") != expected:
+                mismatches.append(
+                    f"source.snapshot.meta.{key}: found {snapshot_meta.get(key)!r}, expected {expected!r}"
+                )
+    if mismatches:
+        raise NaturalBuildError("existing natural frozen dataset parameters mismatch: " + "; ".join(mismatches))
+    events = int(((manifest.get("tables") or {}).get("events") or {}).get("rows") or 0)
+    source_dir = path.parent.parent / "sources" / as_of.isoformat()
+    if source_dir.is_dir():
+        source_meta = _read_source_meta(source_dir)
+        _validate_source_meta(source_meta, as_of=as_of, window_start=window_start, calendar_start=calendar_start)
+        events = _source_events_count(source_dir, source_meta)
     return {
         "ok": True,
         "reused": True,
@@ -690,6 +785,7 @@ def _dataset_summary(path: Path) -> dict[str, Any]:
         "manifest_sha256": report["manifest_sha256"],
         "path": str(path),
         "tables": {name: info["rows"] for name, info in manifest["tables"].items()},
+        "events": events,
         "warnings": [item["code"] for item in manifest["checks"]["warnings"]],
     }
 
@@ -721,7 +817,7 @@ def run_daily_freeze(
 
     dataset_dir = root / "datasets" / as_of.isoformat()
     if dataset_dir.exists() or dataset_dir.is_symlink():
-        return _dataset_summary(dataset_dir)
+        return _dataset_summary(dataset_dir, as_of=as_of, window_start=window_start, calendar_start=calendar_start)
 
     open_set = {day for day in open_dates if calendar_start <= day <= as_of}
     if as_of not in open_set:
@@ -735,6 +831,9 @@ def run_daily_freeze(
     if source_dir.exists() or source_dir.is_symlink():
         if not (source_dir / "etf_master.sqlite").is_file() or not (source_dir / "weekly_macd_events.csv").is_file():
             raise NaturalBuildError(f"existing natural source bundle is incomplete: {source_dir}")
+        source_meta = _read_source_meta(source_dir)
+        _validate_source_meta(source_meta, as_of=as_of, window_start=window_start, calendar_start=calendar_start)
+        events_count = _source_events_count(source_dir, source_meta)
     else:
         temporary = source_dir.parent / f".{source_dir.name}.tmp-{uuid.uuid4().hex}"
         try:

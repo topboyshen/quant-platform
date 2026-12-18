@@ -343,3 +343,95 @@ def test_freeze_daily_job_registration_and_timer_template():
     env = (deploy / "qp.env.example").read_text(encoding="utf-8")
     assert "research.freeze_daily" in env
     assert "QP_NATURAL_FREEZE_ROOT" in env
+
+
+def test_build_risk_days_treats_month_old_macro_as_missing():
+    decision_days = [dt.date(2026, 12, 21), dt.date(2026, 12, 22)]
+    risk = build_risk_days(decision_days, _macro([dt.date(2026, 11, 20)]))
+    for day in decision_days:
+        entry = risk[day]
+        assert entry["level"] == "warning"
+        assert entry["vix"] is None and entry["us_10y"] is None and entry["crude_oil"] is None
+        assert sorted(entry["missing"].split(",")) == ["crude_oil", "us_10y", "vix"]
+
+
+def test_build_risk_days_still_accepts_holiday_gap():
+    decision_day = dt.date(2021, 11, 29)
+    risk = build_risk_days([decision_day], _macro([dt.date(2021, 11, 24)]))
+    assert risk[decision_day]["level"] == "ok"
+
+
+def _small_natural_fixture(tmp_path, name):
+    codes = ("510300", "510500", "159915")
+    days = _weekdays(dt.date(2020, 1, 2), dt.date(2021, 6, 30))
+    bars = _synthetic_bars(codes, days)
+    macro = _macro(_weekdays(dt.date(2019, 1, 2), days[-1]))
+    targets = tuple(target for target in TARGETS if target.code in codes)
+    root = tmp_path / name
+    kwargs = {
+        "as_of": days[-1],
+        "root": root,
+        "open_dates": days,
+        "bars_by_code": bars,
+        "macro": macro,
+        "window_start": dt.date(2021, 1, 4),
+        "calendar_start": days[0],
+        "targets": targets,
+    }
+    return days, root, kwargs
+
+
+def test_reused_source_bundle_reports_events_count_after_interrupted_retry(tmp_path):
+    _days, _root, kwargs = _small_natural_fixture(tmp_path, "natural-retry")
+    first = run_daily_freeze(**kwargs)
+    assert first["events"] > 0
+    from qp.research.natural import builder as builder_module
+
+    builder_module._cleanup(Path(first["path"]))
+    retry = run_daily_freeze(
+        as_of=kwargs["as_of"],
+        root=kwargs["root"],
+        open_dates=kwargs["open_dates"],
+        bars_by_code={},
+        macro={},
+        window_start=kwargs["window_start"],
+        calendar_start=kwargs["calendar_start"],
+        targets=kwargs["targets"],
+    )
+    assert retry["reused"] is False
+    assert retry["events"] == first["events"]
+
+
+def test_reused_dataset_rejects_changed_research_window(tmp_path):
+    _days, root, kwargs = _small_natural_fixture(tmp_path, "natural-window-mismatch")
+    run_daily_freeze(**kwargs)
+    with pytest.raises(NaturalBuildError, match="parameters mismatch"):
+        run_daily_freeze(
+            as_of=kwargs["as_of"],
+            root=root,
+            open_dates=[],
+            bars_by_code={},
+            macro={},
+            window_start=dt.date(2021, 2, 1),
+            calendar_start=kwargs["calendar_start"],
+            targets=kwargs["targets"],
+        )
+
+
+def test_reused_source_bundle_rejects_changed_research_window(tmp_path):
+    _days, root, kwargs = _small_natural_fixture(tmp_path, "natural-source-mismatch")
+    first = run_daily_freeze(**kwargs)
+    from qp.research.natural import builder as builder_module
+
+    builder_module._cleanup(Path(first["path"]))
+    with pytest.raises(NaturalBuildError, match="source bundle parameters mismatch"):
+        run_daily_freeze(
+            as_of=kwargs["as_of"],
+            root=root,
+            open_dates=kwargs["open_dates"],
+            bars_by_code={},
+            macro={},
+            window_start=dt.date(2021, 2, 1),
+            calendar_start=kwargs["calendar_start"],
+            targets=kwargs["targets"],
+        )

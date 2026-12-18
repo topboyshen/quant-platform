@@ -19,7 +19,7 @@ import math
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote as urlquote
@@ -45,6 +45,7 @@ CRUDE_OIL_BLOCK = 88.5
 RISK_STATE_MAX_AGE_SEC = 300
 RISK_OBSERVATION_TTL_SEC = 900
 FRED_MAX_AGE_SEC = 5 * 86400
+RISK_SOURCE_MAX_AGE_SEC = 5 * 86400
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
@@ -467,15 +468,28 @@ def fetch_yahoo_value(symbol: str, fetch_fn: Callable[..., Any] = http.fetch) ->
         timeout=8,
     ).json()
     result = payload["chart"]["result"][0]
-    price = (result.get("meta") or {}).get("regularMarketPrice")
+    meta = result.get("meta") or {}
+    price = meta.get("regularMarketPrice")
     if price is not None and _finite(price, strict=True):
-        source_ts = float((result.get("meta") or {}).get("regularMarketTime") or time.time())
+        raw_ts = meta.get("regularMarketTime")
+        if raw_ts is None or isinstance(raw_ts, bool):
+            raise ValueError("missing_source_timestamp")
+        try:
+            source_ts = float(raw_ts)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("invalid_source_timestamp") from exc
         return float(price), _risk_meta(source_ts, "yahoo_chart_regular_market")
     closes = ((result.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
     timestamps = result.get("timestamp") or []
     for index, close in enumerate(reversed(closes)):
         if close is not None and _finite(close, strict=True):
-            source_ts = float(timestamps[-(index + 1)]) if index < len(timestamps) else time.time()
+            ts_index = len(timestamps) - (index + 1)
+            if ts_index < 0:
+                raise ValueError("missing_source_timestamp")
+            try:
+                source_ts = float(timestamps[ts_index])
+            except (TypeError, ValueError) as exc:
+                raise ValueError("invalid_source_timestamp") from exc
             return float(close), _risk_meta(source_ts, "yahoo_chart_daily_close")
     raise ValueError("no_price")
 
@@ -562,12 +576,23 @@ def fetch_risk_values(fetch_fn: Callable[..., Any] = http.fetch, *, now: float |
         for _name, attempt in attempts:
             try:
                 value, meta = attempt()
+                source_ts = float(meta["source_timestamp"])
+                available = float(meta.get("available_at", source_ts))
             except Exception:
+                continue
+            age = now - source_ts
+            if (
+                not math.isfinite(age)
+                or not math.isfinite(available)
+                or available > now + 5
+                or source_ts > now + 300
+                or age > RISK_SOURCE_MAX_AGE_SEC
+            ):
                 continue
             values[field] = value
             sources[field] = meta["source"]
-            source_timestamps[field] = meta["source_timestamp"]
-            available_at[field] = meta["available_at"]
+            source_timestamps[field] = source_ts
+            available_at[field] = available
             observed_at[field] = now
             break
     missing = [field for field, value in values.items() if value is None]
@@ -588,20 +613,34 @@ def evaluate_risk(
     previous_state: dict[str, Any] | None = None,
     now: float | None = None,
     ttl: float = RISK_OBSERVATION_TTL_SEC,
+    source_timestamps: Mapping[str, float] | None = None,
+    max_source_age: float = RISK_SOURCE_MAX_AGE_SEC,
 ) -> dict[str, Any]:
     """Apply the legacy ordering and reuse a previous observation for up to ``ttl``.
 
     Cache substitution happens before threshold checks, exactly like
     ``MacroRiskControl.check``; ``missing_fields`` therefore excludes reused fields.
+    When ``source_timestamps`` is supplied, stale/future provider observations are
+    treated as missing so an old quote can never produce ``SYSTEM_OK``.
     """
     now = time.time() if now is None else now
     previous = previous_state or {}
     previous_observed = previous.get("observed_at") or {}
+    previous_sources_ok = risk_state_sources_fresh(previous, now=now, max_age=max_source_age)
     effective: dict[str, float | None] = {}
     cached_fields: list[str] = []
     missing: list[str] = []
     for name in ("vix", "us_10y", "crude_oil"):
         value = values.get(name)
+        if value is not None and source_timestamps is not None:
+            raw_ts = source_timestamps.get(name)
+            try:
+                source_ts = float(raw_ts) if raw_ts is not None else math.nan
+            except (TypeError, ValueError):
+                source_ts = math.nan
+            age = now - source_ts
+            if not math.isfinite(age) or age < -300 or age > max_source_age:
+                value = None
         if value is not None:
             effective[name] = float(value)
             continue
@@ -611,7 +650,7 @@ def evaluate_risk(
             age = now - float(observed) if observed is not None else math.inf
         except (TypeError, ValueError):
             age = math.inf
-        if cached is not None and math.isfinite(age) and 0 <= age <= ttl:
+        if cached is not None and previous_sources_ok and math.isfinite(age) and 0 <= age <= ttl:
             effective[name] = float(cached)
             cached_fields.append(name)
         else:
@@ -658,9 +697,15 @@ def evaluate_risk(
 
 
 def merge_risk_metadata(state: dict[str, Any], fetched: dict[str, Any]) -> dict[str, Any]:
-    """Copy fresh provider metadata for fields that were fetched (not cached)."""
+    """Copy fresh provider metadata for fields actually used from this fetch."""
+    cached = set(state.get("cached_fields") or [])
     for name in ("vix", "us_10y", "crude_oil"):
-        if name in fetched["values"] and fetched["values"][name] is not None:
+        if (
+            name in fetched["values"]
+            and fetched["values"][name] is not None
+            and state.get(name) is not None
+            and name not in cached
+        ):
             state["sources"][name] = fetched["sources"][name]
             state["source_timestamps"][name] = fetched["source_timestamps"][name]
             state["available_at"][name] = fetched["available_at"][name]
@@ -679,3 +724,28 @@ def risk_state_is_fresh(
     except (TypeError, ValueError):
         return False
     return -1 <= age <= max_age
+
+
+def risk_state_sources_fresh(
+    state: Mapping[str, Any] | None, *, now: float, max_age: float = RISK_SOURCE_MAX_AGE_SEC
+) -> bool:
+    """Fail closed when a persisted state carries stale provider timestamps."""
+    if not isinstance(state, Mapping):
+        return False
+    timestamps = state.get("source_timestamps")
+    if not isinstance(timestamps, Mapping) or not timestamps:
+        return True  # legacy rows without per-field provider timestamps
+    for name in ("vix", "us_10y", "crude_oil"):
+        if state.get(name) is None:
+            continue
+        raw_ts = timestamps.get(name)
+        if raw_ts is None:
+            continue
+        try:
+            source_ts = float(raw_ts)
+        except (TypeError, ValueError):
+            return False
+        age = now - source_ts
+        if not math.isfinite(age) or age < -300 or age > max_age:
+            return False
+    return True

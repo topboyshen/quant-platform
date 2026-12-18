@@ -57,13 +57,18 @@ def _lock_key(name: str) -> int:
 
 def sync_job_defs(engine: Engine) -> None:
     with Session(engine, expire_on_commit=False) as s:
+        existing = {d.name: d for d in s.scalars(select(JobDef))}
+        changed = False
         for spec in JOBS.values():
-            d = s.get(JobDef, spec.name)
+            d = existing.get(spec.name)
             if d is None:
                 s.add(JobDef(name=spec.name, description=spec.description, schedule_hint=spec.schedule_hint))
-            else:
+                changed = True
+            elif d.description != spec.description or d.schedule_hint != spec.schedule_hint:
                 d.description, d.schedule_hint, d.updated_at = spec.description, spec.schedule_hint, utcnow()
-        s.commit()
+                changed = True
+        if changed:
+            s.commit()
 
 
 def run_job(engine: Engine, name: str, trigger: str = "manual", dedup_key: str | None = None) -> JobRun:
