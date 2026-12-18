@@ -65,24 +65,28 @@
   `observation_anchor_missing`；归档根可用 `anchor_path` 参数保留可验证性。允许根条目
   增加 `root_identity.json`。
 - 运行模式边界：systemd 模板 `QP_TRIGGER=timer` 仍保留，但不再足以取得 natural 资格；
-  timer 证据是必要条件。现有 2026-12-17 旧格式记录（无 provenance/claim 1.0）在新代码下
-  会明确报 `natural_schedule_provenance_missing` / `natural_claim_provenance_missing`，
-  不被删除或改写触发身份；历史证据归档保留。
+  timer 证据是必要条件。现有 2026-12-17 旧格式记录（无 provenance/claim 1.0）不被删除或
+  改写触发身份：`verify_observations` 将其列入 `warnings` 与
+  `legacy_unverified_records`（`legacy_unverified=true`，错误码仍为
+  `natural_schedule_provenance_missing` / `natural_claim_provenance_missing`），不阻塞同一
+  观察根内新记录的验证；`evaluate_window` 将其排除并在 `legacy_days_ignored` 中展示，
+  正式严格窗口从 2026-12-18 开始推断/计数。仅此 2026-12-17 遗留日适用该豁免；
+  2026-12-18 及之后任何缺失或不匹配 provenance 的记录仍使 verify 与窗口失败关闭。
 
 ## 测试
 
-- 新增 `tests/test_natural_observation_provenance.py`（8 项）与
+- 新增 `tests/test_natural_observation_provenance.py`（10 项，含 legacy 兼容与缺失 provenance 回归）与
   `tests/test_dual_engine_job.py` 新用例；更新 `_dual_engine_provenance_support.py`、
   `test_dual_engine_observation.py`、`test_dual_engine_properties.py`、
   `_research_validation_support.py` 以使用合法调度证据夹具。
 - 定向套件：`test_natural_observation_provenance.py`、`test_dual_engine_job.py`、
-  `test_dual_engine_observation.py`、`test_dual_engine_properties.py`、
-  `test_natural_freeze.py` 全部通过（36+项，见 PR 回执）。
+  `test_dual_engine_observation.py`、`test_dual_engine_properties.py` 共 32 项通过；`test_natural_freeze.py` 9 项通过。
 
-## 未部署与生产现状声明
+## 部署兼容与生产现状
 
-- 本修复仅在开发分支，未合并 main、未重新部署生产、未修改生产数据库/服务配置/
-  观察记录。生产 0.3.157 仍运行旧代码；2026-12-17 手工部署验证记录与事故根保留。
+- 合并部署前本修复仅在开发分支；实际发布版本、内容哈希与观察回执由独立发布记录保存。
+- 生产 0.3.157 旧代码运行的 2026-12-17 手工验证记录与事故根保留；新版本在现有观察根上
+  创建根身份/锚点，不改写旧记录，并按 legacy 警告处理 2026-12-17 遗留日。
 - 正式独立自动调度验收从 2026-12-18 开始，由只读独立跟踪器按系统 systemd timer
   `LastTriggerUSec`、journal、数据集哈希、claim/audit 与记录三方一致性独立计数，
-  与生产 `evaluate_window` 的现有系统计数分开展示。
+  与生产 `evaluate_window` 的严格系统计数分开展示。

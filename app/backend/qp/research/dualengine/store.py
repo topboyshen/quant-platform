@@ -43,6 +43,10 @@ ROOT_IDENTITY_SCHEMA_VERSION = "1.0"
 ANCHOR_FORMAT = "qp-research-observation-root-anchor"
 ANCHOR_SCHEMA_VERSION = "1.0"
 ALLOWED_ROOT_ENTRIES = {"experiments", "audit.jsonl", "natural_claims", ROOT_IDENTITY_FILE}
+# Pre-provenance deployment-validation day from 0.3.157. Its accepted record and
+# schema-1.0 claim are preserved unchanged and reported as legacy warnings, but
+# never count toward the formal strict window that starts 2026-12-18.
+LEGACY_PROVENANCE_DAY = dt.date(2026, 12, 17)
 
 
 def _is_int(value: Any) -> bool:
@@ -374,13 +378,20 @@ class ObservationStore:
 
     def verify_observation(self, record_id: str, metadata: Mapping[str, Any]) -> dict[str, Any]:
         errors: list[dict[str, str]] = []
+        legacy_warnings: list[dict[str, str]] = []
         base = self.store.verify_experiment(record_id)
         for item in base.get("errors", []):
             errors.append(_error(str(item.get("code") or "snapshot_invalid"), str(item.get("message") or "")))
         params = metadata.get("parameters")
         if not isinstance(params, Mapping):
             errors.append(_error("observation_invalid", "observation parameters must be an object"))
-            return {"ok": False, "errors": errors, "record_id": record_id}
+            return {
+                "ok": False,
+                "errors": errors,
+                "warnings": legacy_warnings,
+                "legacy_unverified": False,
+                "record_id": record_id,
+            }
         if params.get("observation_format") != OBSERVATION_FORMAT:
             errors.append(_error("observation_invalid", "unexpected observation_format"))
         if params.get("observation_schema_version") != OBSERVATION_SCHEMA_VERSION:
@@ -440,13 +451,14 @@ class ObservationStore:
 
         if trigger == "natural" and executed_at is not None and observed_on is not None:
             local = executed_at.astimezone(CST)
+            legacy_day = observed_on == LEGACY_PROVENANCE_DAY
             if local.date() != observed_on:
                 errors.append(_error("natural_wrong_day", "natural observation must execute on observed_on"))
             if local.time() < MARKET_CLOSE:
                 errors.append(_error("natural_after_close_required", "natural observation must run after 15:00 CST"))
             provenance = params.get("schedule_provenance")
             if provenance is None:
-                errors.append(
+                (legacy_warnings if legacy_day else errors).append(
                     _error(
                         "natural_schedule_provenance_missing",
                         "natural observation lacks verified systemd timer schedule provenance",
@@ -487,7 +499,7 @@ class ObservationStore:
                         if claimed_at.astimezone(CST) > local:
                             raise ValueError("claim timestamp is after observation execution")
                         if claim.get("schema_version") == "1.0":
-                            errors.append(
+                            (legacy_warnings if legacy_day else errors).append(
                                 _error(
                                     "natural_claim_provenance_missing",
                                     "natural day claim lacks schedule provenance",
@@ -635,7 +647,13 @@ class ObservationStore:
             errors.append(_error("report_not_accepted", "accepted observation contains rejected report"))
         if status == "failed" and not raw_errors and not errors:
             errors.append(_error("observation_invalid", "failed observation must record an error"))
-        return {"ok": not errors, "errors": errors, "record_id": record_id}
+        return {
+            "ok": not errors,
+            "errors": errors,
+            "warnings": legacy_warnings,
+            "legacy_unverified": bool(legacy_warnings),
+            "record_id": record_id,
+        }
 
     def _load_metadata_safe(self, record_id: str) -> dict[str, Any]:
         try:
@@ -725,8 +743,11 @@ class ObservationStore:
     def verify_all(self) -> dict[str, Any]:
         records, errors = self.load_records()
         reports: list[dict[str, Any]] = []
+        warnings: list[dict[str, Any]] = []
+        legacy_records: list[dict[str, Any]] = []
         for record in records:
             params = record["parameters"]
+            warning_items = record["verification"].get("warnings", [])
             report = {
                 "experiment_id": record["record_id"],
                 "ok": record["verification"]["ok"],
@@ -734,6 +755,8 @@ class ObservationStore:
                 "trigger": params.get("trigger"),
                 "status": params.get("status"),
                 "errors": record["verification"]["errors"],
+                "warnings": warning_items,
+                "legacy_unverified": bool(record["verification"].get("legacy_unverified")),
             }
             reports.append(report)
             for item in record["verification"]["errors"]:
@@ -742,6 +765,23 @@ class ObservationStore:
                         "code": item["code"],
                         "message": item["message"],
                         "experiment_id": record["record_id"],
+                    }
+                )
+            for item in warning_items:
+                warnings.append(
+                    {
+                        "code": item["code"],
+                        "message": item["message"],
+                        "experiment_id": record["record_id"],
+                    }
+                )
+            if report["legacy_unverified"]:
+                legacy_records.append(
+                    {
+                        "experiment_id": record["record_id"],
+                        "observed_on": params.get("observed_on"),
+                        "trigger": params.get("trigger"),
+                        "reason": "pre_provenance_deployment_validation",
                     }
                 )
         claims, claim_errors = self.natural_claims()
@@ -760,11 +800,15 @@ class ObservationStore:
                         f"natural claim has no recorded observation: {day.isoformat()}",
                     )
                 )
+        strict_ok = not errors and all(item["ok"] for item in reports)
         return {
-            "ok": not errors and all(item["ok"] for item in reports),
+            "ok": strict_ok,
+            "strict_ok": strict_ok,
             "count": len(records),
             "records": reports,
             "errors": errors,
+            "warnings": warnings,
+            "legacy_unverified_records": legacy_records,
         }
 
 
