@@ -15,6 +15,19 @@ Definitions (``RETURN_CONVENTION_VERSION``):
   lot it is ``None`` and ``excess_return`` is ``None``.
 * ``excess_return`` = ``net_return - benchmark_return`` (both net of the same costs).
 
+The explicit six-metric output contract (``return_metrics``) names both excess
+comparisons unambiguously:
+
+* ``gross_return`` — asset price return without costs;
+* ``net_return`` — account equity return after costs on the initial notional;
+* ``benchmark_gross_return`` — benchmark price return without costs;
+* ``benchmark_net_return`` — benchmark return under the same costs and lot rules;
+* ``excess_vs_gross_benchmark`` — ``net_return - benchmark_gross_return``;
+* ``excess_vs_net_benchmark`` — ``net_return - benchmark_net_return``.
+
+For backward compatibility ``benchmark_return`` aliases ``benchmark_net_return``
+and ``excess_return`` aliases ``excess_vs_net_benchmark``.
+
 ``LEGACY_RETURN_CONVENTION`` marks rows written before this convention: net return
 on deployed cash and benchmark gross return.  Legacy rows are kept immutable and are
 not silently recomputed by the default reconciliation path.
@@ -201,3 +214,22 @@ def compute_excess(net_return: float | None, benchmark_net_return: float | None)
     if net_return is None or benchmark_net_return is None:
         return None
     return float(net_return) - float(benchmark_net_return)
+
+
+def return_metrics(
+    *,
+    gross_return: float | None,
+    net_return: float | None,
+    benchmark_gross_return: float | None,
+    benchmark_net_return: float | None,
+) -> dict[str, float | None]:
+    """Return the canonical six-metric contract with explicit benchmark naming."""
+
+    return {
+        "gross_return": None if gross_return is None else float(gross_return),
+        "net_return": None if net_return is None else float(net_return),
+        "benchmark_gross_return": None if benchmark_gross_return is None else float(benchmark_gross_return),
+        "benchmark_net_return": None if benchmark_net_return is None else float(benchmark_net_return),
+        "excess_vs_gross_benchmark": compute_excess(net_return, benchmark_gross_return),
+        "excess_vs_net_benchmark": compute_excess(net_return, benchmark_net_return),
+    }

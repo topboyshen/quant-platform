@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,74 @@ def _dataset_info(handle: FrozenDataset) -> dict[str, Any]:
     }
 
 
+def _parse_optional_date(value: Any) -> dt.date | None:
+    if value is None:
+        return None
+    return dt.date.fromisoformat(str(value)[:10])
+
+
+def _survivorship_audit(handle: FrozenDataset) -> dict[str, Any]:
+    window = handle.manifest.get("parameters", {}).get("research_window", {})
+    start = dt.date.fromisoformat(str(window.get("start"))[:10])
+    end = dt.date.fromisoformat(str(window.get("end"))[:10])
+    universe = handle.read_table("universe").to_pylist()
+    instruments = handle.read_table("instruments").to_pylist()
+    as_of_dates = sorted({str(row["as_of"])[:10] for row in universe if row.get("as_of") is not None})
+    first_bars = [parsed for row in universe if (parsed := _parse_optional_date(row.get("first_bar"))) is not None]
+    last_bars = [parsed for row in universe if (parsed := _parse_optional_date(row.get("last_bar"))) is not None]
+    single_as_of = len(as_of_dates) == 1
+    as_of_equals_end = as_of_dates == [end.isoformat()]
+    all_active_at_end = bool(universe) and len(last_bars) == len(universe) and all(last >= end for last in last_bars)
+    delisted = sum(1 for last in last_bars if last < end)
+    listed_on_or_before_start = sum(1 for first in first_bars if first <= start)
+    listed_after_start = sum(1 for first in first_bars if first > start)
+    static_current_pool = bool(single_as_of and as_of_equals_end)
+    risk_detected = bool(static_current_pool and all_active_at_end)
+    if not universe:
+        status = "insufficient_universe_metadata"
+        passed = False
+    elif risk_detected:
+        status = "risk_detected_static_current_pool"
+        passed = False
+    elif single_as_of:
+        status = "limited_no_point_in_time_universe"
+        passed = False
+    else:
+        status = "no_static_current_pool_detected"
+        passed = True
+    return {
+        "performed": True,
+        "passed": passed,
+        "status": status,
+        "risk_detected": risk_detected,
+        "point_in_time_universe_history_available": len(as_of_dates) > 1,
+        "universe_as_of_dates": as_of_dates,
+        "single_as_of_snapshot": single_as_of,
+        "universe_as_of_equals_window_end": as_of_equals_end,
+        "window_start": start.isoformat(),
+        "window_end": end.isoformat(),
+        "n_universe_codes": len(universe),
+        "n_instruments": len(instruments),
+        "all_universe_codes_have_bars_through_window_end": all_active_at_end,
+        "delisted_or_missing_at_window_end_count": delisted,
+        "listed_on_or_before_window_start": listed_on_or_before_start,
+        "listed_after_window_start": listed_after_start,
+        "checks": {
+            "universe_rows_present": bool(universe),
+            "single_as_of_snapshot": single_as_of,
+            "universe_as_of_equals_window_end": as_of_equals_end,
+            "point_in_time_universe_history_available": len(as_of_dates) > 1,
+            "all_universe_codes_have_bars_through_window_end": all_active_at_end,
+            "no_delisted_codes_in_pool": delisted == 0,
+        },
+        "limitation": (
+            "A single current-pool as_of snapshot cannot rule out survivorship bias: historical "
+            "constituent changes, delistings and point-in-time eligibility are absent, so the "
+            "pool is a survivor-selected static universe. Promotion remains disallowed."
+        ),
+    }
+
+
 def run_statistical_validation(
     dataset: FrozenDataset | Path | str,
     recompute_report: dict[str, Any],
@@ -60,6 +129,21 @@ def run_statistical_validation(
         bootstrap_n=bootstrap_n,
         permutation_n=permutation_n,
     )
+    survivorship = _survivorship_audit(handle)
+    analysis["results"]["dataset_audits"] = {"survivorship_bias": survivorship}
+    analysis["summary"]["survivorship_bias_check"] = {
+        "performed": True,
+        "passed": survivorship["passed"],
+        "status": survivorship["status"],
+        "risk_detected": survivorship["risk_detected"],
+        "point_in_time_universe_history_available": survivorship["point_in_time_universe_history_available"],
+    }
+    analysis["summary"]["rolling_oos_label_leakage_checks_ok"] = all(
+        entry.get("rolling_oos", {}).get("label_leakage_check_ok") is True
+        for entry in analysis["results"]["phase4_candidates"]["candidates"].values()
+    )
+    if not survivorship["passed"]:
+        analysis["summary"]["warnings"].append("survivorship_bias_risk_detected_static_current_pool")
     recompute_input: dict[str, Any] = {
         "content_sha256": canonical_report_sha256(recompute_report),
         "dataset_id": recompute_report["dataset"]["dataset_id"],
@@ -71,7 +155,8 @@ def run_statistical_validation(
                 "n_unexplained": recompute_report["verification"][case].get("n_unexplained"),
                 "report_sha256": recompute_report["verification"][case].get("report_sha256"),
             }
-            for case in ("c3", "c13")
+            for case in ("c3", "c13", "phase4", "phase3")
+            if case in recompute_report["verification"]
         },
     }
     if recompute_report_path is not None:

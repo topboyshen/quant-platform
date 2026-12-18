@@ -132,7 +132,12 @@ def main(argv: list[str] | None = None) -> int:
         if store is not None:
             artifacts: dict[str, Path] = {"result.json": args.out}
             if args.verification_dir is not None:
-                for name in ("c3-reconciliation.json", "c13-reconciliation.json"):
+                for name in (
+                    "c3-reconciliation.json",
+                    "c13-reconciliation.json",
+                    "phase4-reconciliation.json",
+                    "phase3-reconciliation.json",
+                ):
                     candidate = args.verification_dir / name
                     if candidate.is_file():
                         artifacts[name] = candidate
@@ -170,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
         "ok": True,
         "out": str(args.out),
         "phases": list(phases),
-        "verification": {case: report["verification"][case]["summary"] for case in ("c3", "c13")},
+        "verification": {case: report["verification"][case]["summary"] for case in ("c3", "c13", "phase4", "phase3")},
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True))
     return 0

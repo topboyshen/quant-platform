@@ -1,0 +1,11 @@
+[Unit]
+Description=quant-platform natural daily research freeze snapshot (Mon-Fri 18:15 CST, before 18:30 dual-engine reconciliation)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:15:00 Asia/Shanghai
+AccuracySec=30s
+Persistent=false
+Unit=qp-job@research.freeze_daily.service
+
+[Install]
+WantedBy=timers.target

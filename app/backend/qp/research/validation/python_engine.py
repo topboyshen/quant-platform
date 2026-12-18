@@ -7,6 +7,7 @@ CSV-shaped dictionaries) from the frozen dataset and unpacks their results.
 
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -230,6 +231,20 @@ def _ledger_after_entry(
     return ledger
 
 
+def manifest_window(handle: FrozenDataset) -> tuple[dt.date, dt.date]:
+    window = handle.manifest.get("parameters", {}).get("research_window")
+    if not isinstance(window, Mapping):
+        raise ValidationInputError("frozen dataset lacks parameters.research_window")
+    try:
+        start = dt.date.fromisoformat(str(window["start"]))
+        end = dt.date.fromisoformat(str(window["end"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValidationInputError(f"invalid frozen research_window: {window!r}") from exc
+    if start > end:
+        raise ValidationInputError("frozen research_window start is after end")
+    return start, end
+
+
 def run_c3_python(
     dataset: FrozenDataset | Any,
     *,
@@ -245,11 +260,21 @@ def run_c3_python(
     csv_rows = [_weekly_csv_row(row) for row in source_rows]
     candidates = weekly.build_candidates(csv_rows)
     c3_events = {(event.code, event.data_date.isoformat()): event for event in candidates["C3"]}
+    window_start, window_end = manifest_window(handle)
     connection = frozen_sqlite_connection(handle)
+    original_end = qa.END
+    original_bar_end = qa.BAR_END
     try:
-        calendar = qa.load_calendar(connection)
+        # The frozen phase-3/4 scripts pin END to the original archive window; validate
+        # the caller's verified dataset window without editing the frozen scripts.
+        qa.END = window_end
+        if window_end.isoformat() > str(qa.BAR_END):
+            qa.BAR_END = window_end.isoformat()
+        calendar = [day for day in qa.load_calendar(connection) if window_start <= day <= window_end]
         bars = weekly.load_bars(connection)
     finally:
+        qa.END = original_end
+        qa.BAR_END = original_bar_end
         connection.close()
 
     models = COST_MODELS if cost_models is None else cost_models

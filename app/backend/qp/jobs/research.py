@@ -360,6 +360,83 @@ def compare_job(ctx: JobContext) -> dict:
 
 
 @job(
+    "research.freeze_daily",
+    "Build the immutable natural research freeze snapshot for today (fail closed)",
+    schedule_hint="Mon-Fri 18:15 CST (qp-research-freeze-daily.timer)",
+)
+def freeze_daily_job(ctx: JobContext) -> dict:
+    import datetime as dt
+
+    from qp.market.trading_calendar import calendar_status_dict, day_status
+    from qp.research.natural import (
+        DEFAULT_CALENDAR_START,
+        DEFAULT_WINDOW_START,
+        NaturalFreezeError,
+        build_daily_natural_dataset,
+    )
+
+    now = now_cst()
+    today = now.date()
+    with Session(ctx.engine) as session:
+        status = day_status(session, today, origin="qp")
+    calendar_info = calendar_status_dict(status)
+    if status.state == "closed":
+        return {"ok": True, "skipped": "market_closed", "date": today.isoformat(), "calendar": calendar_info}
+    if status.state != "open":
+        return {
+            "ok": False,
+            "error": "calendar_unknown",
+            "date": today.isoformat(),
+            "calendar": calendar_info,
+        }
+    window_start_raw = os.getenv("QP_NATURAL_WINDOW_START", "").strip()
+    if window_start_raw:
+        try:
+            window_start = dt.date.fromisoformat(window_start_raw)
+        except ValueError:
+            return {
+                "ok": False,
+                "error": "invalid QP_NATURAL_WINDOW_START",
+                "date": today.isoformat(),
+                "calendar": calendar_info,
+            }
+    else:
+        window_start = DEFAULT_WINDOW_START
+    calendar_start_raw = os.getenv("QP_NATURAL_CALENDAR_START", "").strip()
+    if calendar_start_raw:
+        try:
+            calendar_start = dt.date.fromisoformat(calendar_start_raw)
+        except ValueError:
+            return {
+                "ok": False,
+                "error": "invalid QP_NATURAL_CALENDAR_START",
+                "date": today.isoformat(),
+                "calendar": calendar_info,
+            }
+    else:
+        calendar_start = DEFAULT_CALENDAR_START
+    root = os.getenv("QP_NATURAL_FREEZE_ROOT", "/var/lib/qp/natural-freeze").strip() or "/var/lib/qp/natural-freeze"
+    try:
+        with Session(ctx.engine) as session:
+            result = build_daily_natural_dataset(
+                session=session,
+                as_of=today,
+                root=root,
+                window_start=window_start,
+                calendar_start=calendar_start,
+            )
+    except NaturalFreezeError as exc:
+        return {
+            "ok": False,
+            "error": str(exc),
+            "error_type": type(exc).__name__,
+            "date": today.isoformat(),
+            "calendar": calendar_info,
+        }
+    return {"ok": True, "date": today.isoformat(), "calendar": calendar_info, **result}
+
+
+@job(
     "research.dual_engine",
     "Daily Python-vs-DuckDB C3/C13 reconciliation on a verified natural frozen snapshot",
     schedule_hint="daily 18:30 CST (qp-research-dual-engine.timer)",
@@ -401,7 +478,15 @@ def dual_engine_job(ctx: JobContext) -> dict:
                 "date": today.isoformat(),
                 "calendar": calendar_info,
             }
+    root = os.getenv("QP_DUAL_ENGINE_ROOT", "/var/lib/qp/dual-engine").strip() or "/var/lib/qp/dual-engine"
     dataset_path = os.getenv("QP_DUAL_ENGINE_DATASET", "").strip()
+    if not dataset_path:
+        natural_root = (
+            os.getenv("QP_NATURAL_FREEZE_ROOT", "/var/lib/qp/natural-freeze").strip() or "/var/lib/qp/natural-freeze"
+        )
+        candidate = Path(natural_root) / "datasets" / today.isoformat()
+        if candidate.is_dir():
+            dataset_path = str(candidate)
     if not dataset_path:
         return {
             "ok": False,
@@ -409,7 +494,6 @@ def dual_engine_job(ctx: JobContext) -> dict:
             "date": today.isoformat(),
             "calendar": calendar_info,
         }
-    root = os.getenv("QP_DUAL_ENGINE_ROOT", "/var/lib/qp/dual-engine").strip() or "/var/lib/qp/dual-engine"
     trigger = "natural" if ctx.trigger == "timer" else "manual"
     try:
         with Session(ctx.engine) as session:

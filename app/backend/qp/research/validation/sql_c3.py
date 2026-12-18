@@ -20,13 +20,12 @@ from qp.research.freeze import FrozenDataset, Issue
 from .common import ValidationInputError, as_dataset
 from .parameters import (
     BENCHMARK_CODE,
-    C3_CALENDAR_END,
-    C3_CALENDAR_START,
     C3_HORIZON,
     COST_MODELS,
     LOT,
     NOTIONAL,
 )
+from .python_engine import manifest_window
 
 
 def _escape(text: str) -> str:
@@ -115,6 +114,7 @@ def _core_sql(
     benchmark_code: str,
     window_start: str,
     window_end: str,
+    events_cte: str | None = None,
 ) -> str:
     rate = float(cost["commission_rate"])
     min_commission = float(cost["min_commission"])
@@ -131,6 +131,17 @@ def _core_sql(
     rate_d = _double(rate)
     slip_d = _double(slippage)
     lot_d = str(int(lot))
+    source_cte = (
+        events_cte
+        or """
+    SELECT event_id, code, data_date, first_decision_date AS decision_date,
+           allowed_any, allowed_first, allowed_dates,
+           CASE WHEN allowed_first = FALSE THEN TRUE ELSE FALSE END AS selected,
+           CASE WHEN allowed_first = FALSE THEN NULL ELSE 'allowed_first_true' END AS exclusion_reason
+    FROM events
+    WHERE event_set = 'weekly_macd'
+"""
+    )
     return f"""
 WITH
 cal AS (
@@ -139,15 +150,11 @@ cal AS (
     WHERE is_open = TRUE AND date >= DATE '{window_start}' AND date <= DATE '{window_end}'
 ),
 weekly AS (
-    SELECT event_id, code, data_date, first_decision_date, allowed_any, allowed_first, allowed_dates,
-           CASE WHEN allowed_first = FALSE THEN TRUE ELSE FALSE END AS selected,
-           CASE WHEN allowed_first = FALSE THEN NULL ELSE 'allowed_first_true' END AS exclusion_reason
-    FROM events
-    WHERE event_set = 'weekly_macd'
+{source_cte}
 ),
 with_cal AS (
     SELECT w.*,
-           (SELECT MIN(idx) FROM cal WHERE cal.date > w.first_decision_date) AS entry_idx
+           (SELECT MIN(idx) FROM cal WHERE cal.date > w.decision_date) AS entry_idx
     FROM weekly w
 ),
 dated AS (
@@ -454,7 +461,7 @@ SELECT
     event_id,
     code,
     data_date,
-    first_decision_date AS decision_date,
+    decision_date,
     '{cost_literal}' AS cost_model,
     selected,
     exclusion_reason,
@@ -585,8 +592,7 @@ def run_c3_sql(
 ) -> dict[str, Any]:
     handle = as_dataset(dataset)
     models = COST_MODELS if cost_models is None else cost_models
-    window_start = C3_CALENDAR_START
-    window_end = C3_CALENDAR_END
+    window_start, window_end = (value.isoformat() for value in manifest_window(handle))
     output_rows: list[dict[str, Any]] = []
     query_hashes: dict[str, str] = {}
     counts: dict[str, int] = {}

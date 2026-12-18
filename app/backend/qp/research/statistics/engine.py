@@ -24,6 +24,8 @@ from .common import (
     ALPHA,
     BLOCK_LENGTH,
     BOOTSTRAP_N,
+    BOOTSTRAP_ROBUSTNESS_MAX_DRAWS,
+    BOOTSTRAP_ROBUSTNESS_SEEDS,
     BOOTSTRAP_SEED,
     FULL_YEARS,
     MIN_SPLIT_CLUSTERS,
@@ -31,8 +33,11 @@ from .common import (
     PARTIAL_YEAR,
     PERMUTATION_N,
     PERMUTATION_SEED,
+    ROLLING_OOS_PURGE_RULE,
+    ROLLING_OOS_TEST_YEARS,
     ROLLING_WINDOWS,
     SPLITS,
+    STATISTICS_METHOD_VERSION,
     WALK_YEARS,
 )
 from .errors import StatisticsInputError, StatisticsVerificationError
@@ -459,6 +464,241 @@ def _split_summary(
     }
 
 
+def _leave_one_year_out_clusters(
+    usable: Sequence[Mapping[str, Any]],
+    *,
+    min_clusters: int,
+) -> dict[str, Any]:
+    years = sorted({int(cluster["year"]) for cluster in usable if cluster.get("net") is not None})
+    folds: dict[str, dict[str, Any]] = {}
+    for year in years:
+        rest = [cluster for cluster in usable if int(cluster["year"]) != year and cluster.get("net") is not None]
+        net_values = [float(cluster["net"]) for cluster in rest]
+        excess_values = [float(cluster["excess"]) for cluster in rest if cluster.get("excess") is not None]
+        mean_net = statistics.mean(net_values) if net_values else None
+        mean_excess = statistics.mean(excess_values) if excess_values else None
+        folds[str(year)] = {
+            "dropped_year": year,
+            "partial_dropped": year == PARTIAL_YEAR,
+            "n_clusters": len(net_values),
+            "n_events": sum(int(cluster["n_events"]) for cluster in rest),
+            "n_matured": sum(int(cluster["n_matured"]) for cluster in rest),
+            "mean_net": mean_net,
+            "median_net": statistics.median(net_values) if net_values else None,
+            "mean_excess": mean_excess,
+            "median_excess": statistics.median(excess_values) if excess_values else None,
+            "positive_mean_net": bool(mean_net is not None and mean_net > 0),
+            "sample_ok": len(net_values) >= int(min_clusters),
+        }
+    evaluable = [item for item in folds.values() if item["n_clusters"] > 0]
+    return {
+        "years": years,
+        "folds": folds,
+        "all_remaining_positive": bool(evaluable) and all(item["positive_mean_net"] for item in evaluable),
+        "all_sample_ok": bool(evaluable) and all(item["sample_ok"] for item in evaluable),
+    }
+
+
+def _bootstrap_robustness(usable: Sequence[Mapping[str, Any]], *, nboot: int) -> dict[str, Any]:
+    net_values = [float(cluster["net"]) for cluster in usable if cluster.get("net") is not None]
+    draws = max(0, min(int(nboot), BOOTSTRAP_ROBUSTNESS_MAX_DRAWS))
+    results = []
+    for seed in BOOTSTRAP_ROBUSTNESS_SEEDS:
+        result = bootstrap_stat(net_values, "mean", n=draws, seed=seed)
+        results.append(
+            {
+                "seed": seed,
+                "value": result["value"],
+                "ci_low": result["ci_low"],
+                "ci_high": result["ci_high"],
+                "p_two_sided": result["p_two_sided"],
+            }
+        )
+    ci_lows = [item["ci_low"] for item in results if item["ci_low"] is not None]
+    ci_highs = [item["ci_high"] for item in results if item["ci_high"] is not None]
+    pvalues = [item["p_two_sided"] for item in results if item["p_two_sided"] is not None]
+    return {
+        "n_clusters": len(net_values),
+        "n_draws_per_seed": draws,
+        "seeds": list(BOOTSTRAP_ROBUSTNESS_SEEDS),
+        "results": results,
+        "ci_low_range": [min(ci_lows), max(ci_lows)] if ci_lows else None,
+        "ci_high_range": [min(ci_highs), max(ci_highs)] if ci_highs else None,
+        "p_two_sided_range": [min(pvalues), max(pvalues)] if pvalues else None,
+        "ci_excludes_zero_all_seeds": bool(ci_lows and ci_highs)
+        and all(low > 0 or high < 0 for low, high in zip(ci_lows, ci_highs, strict=True)),
+        "p_below_0_05_all_seeds": bool(pvalues) and all(value < 0.05 for value in pvalues),
+        "p_below_0_05_any_seed": any(value < 0.05 for value in pvalues),
+    }
+
+
+def _parse_event_date(row: Mapping[str, Any], field: str) -> dt.date | None:
+    value = row.get(field)
+    if value is None:
+        return None
+    try:
+        return dt.date.fromisoformat(str(value)[:10])
+    except ValueError as exc:
+        raise StatisticsInputError(f"invalid {field} in recomputation event row: {value!r}") from exc
+
+
+def _simple_metrics(usable: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    net_values = [float(cluster["net"]) for cluster in usable if cluster.get("net") is not None]
+    excess_values = [float(cluster["excess"]) for cluster in usable if cluster.get("excess") is not None]
+    mean_net = statistics.mean(net_values) if net_values else None
+    mean_excess = statistics.mean(excess_values) if excess_values else None
+    return {
+        "n_clusters": len(net_values),
+        "n_events": sum(int(cluster["n_events"]) for cluster in usable),
+        "n_matured": sum(int(cluster["n_matured"]) for cluster in usable),
+        "mean_net": mean_net,
+        "median_net": statistics.median(net_values) if net_values else None,
+        "mean_excess": mean_excess,
+        "median_excess": statistics.median(excess_values) if excess_values else None,
+        "positive_mean_net": bool(mean_net is not None and mean_net > 0),
+    }
+
+
+def _rolling_oos_candidate(
+    events: Sequence[Mapping[str, Any]],
+    candidate: str,
+    cost_model: str,
+    *,
+    nboot: int,
+    nperm: int,
+    min_clusters: int,
+) -> dict[str, Any]:
+    rows = [row for row in events if row.get("candidate") == candidate and row.get("cost_model") == cost_model]
+    folds: list[dict[str, Any]] = []
+    leakage_checks_ok = True
+    pooled_test_rows: list[Mapping[str, Any]] = []
+    for year in ROLLING_OOS_TEST_YEARS:
+        start = dt.date(year, 1, 1)
+        end = dt.date(year, 12, 31)
+        train_rows: list[Mapping[str, Any]] = []
+        test_rows: list[Mapping[str, Any]] = []
+        purged = 0
+        undated = 0
+        for row in rows:
+            decision = _parse_event_date(row, "decision_date")
+            if decision is None:
+                raise StatisticsInputError(f"recomputation event row lacks decision_date for {candidate}")
+            if start <= decision <= end:
+                test_rows.append(row)
+                continue
+            if decision >= start:
+                continue
+            if row.get("status") != "matured" or row.get("net_return") is None:
+                continue
+            exit_date = _parse_event_date(row, "exit_date")
+            if exit_date is None:
+                undated += 1
+                continue
+            if exit_date < start:
+                train_rows.append(row)
+            else:
+                purged += 1
+        leaked = [
+            row
+            for row in train_rows
+            if (row_exit := _parse_event_date(row, "exit_date")) is not None and row_exit >= start
+        ]
+        if leaked or any(
+            (row_decision := _parse_event_date(row, "decision_date")) is not None and row_decision >= start
+            for row in train_rows
+        ):
+            leakage_checks_ok = False
+        train_clusters = build_event_clusters(train_rows, candidate, cost_model)
+        test_clusters = build_event_clusters(test_rows, candidate, cost_model)
+        usable_train = [cluster for cluster in train_clusters if cluster.get("net") is not None]
+        usable_test = [cluster for cluster in test_clusters if cluster.get("net") is not None]
+        train_metrics = _simple_metrics(usable_train)
+        test_metrics = _window_metrics(usable_test, nboot=nboot, nperm=nperm, min_clusters=min_clusters)
+        sign_consistent = (
+            train_metrics["mean_net"] is not None
+            and test_metrics["mean_net"] is not None
+            and (train_metrics["mean_net"] > 0) == (test_metrics["mean_net"] > 0)
+        )
+        folds.append(
+            {
+                "test_year": year,
+                "purge_boundary": start.isoformat(),
+                "n_train_events": len(train_rows),
+                "n_train_clusters": train_metrics["n_clusters"],
+                "train": train_metrics,
+                "n_purged_training_label_overlap": purged,
+                "n_undated_training_rows": undated,
+                "n_test_events": len(test_rows),
+                "test_clusters": len(usable_test),
+                "test_sample_ok": test_metrics["sample_ok"],
+                "test": test_metrics,
+                "positive_test_mean_net": bool(test_metrics["mean_net"] is not None and test_metrics["mean_net"] > 0),
+                "sign_consistent_with_train": bool(sign_consistent),
+                "label_overlap_check_ok": not leaked
+                and all(
+                    (row_exit := _parse_event_date(row, "exit_date")) is not None and row_exit < start
+                    for row in train_rows
+                ),
+            }
+        )
+        pooled_test_rows.extend(test_rows)
+    pooled_clusters = build_event_clusters(pooled_test_rows, candidate, cost_model)
+    usable_pooled = [cluster for cluster in pooled_clusters if cluster.get("net") is not None]
+    pooled_metrics = _window_metrics(usable_pooled, nboot=nboot, nperm=nperm, min_clusters=min_clusters)
+    positive_years = [fold["test_year"] for fold in folds if fold["positive_test_mean_net"]]
+    sample_ok_years = [fold["test_year"] for fold in folds if fold["test_sample_ok"]]
+    return {
+        "method": "purged_expanding_walk_forward_diagnostic",
+        "purge_rule": ROLLING_OOS_PURGE_RULE,
+        "test_years": list(ROLLING_OOS_TEST_YEARS),
+        "excluded_partial_year": PARTIAL_YEAR,
+        "folds": folds,
+        "pooled_oos": {
+            "years": list(ROLLING_OOS_TEST_YEARS),
+            "n_events": len(pooled_test_rows),
+            "n_clusters": len(usable_pooled),
+            "primary": pooled_metrics,
+        },
+        "positive_test_years": positive_years,
+        "positive_test_year_count": len(positive_years),
+        "test_sample_ok_years": sample_ok_years,
+        "sign_consistent_years": [fold["test_year"] for fold in folds if fold["sign_consistent_with_train"]],
+        "label_leakage_check_ok": bool(leakage_checks_ok),
+        "note": "Expanding walk-forward diagnostic on fixed pre-registered candidates; not an unseen holdout.",
+    }
+
+
+def _portfolio_leave_one_year_out(yearly_values: Mapping[str, float]) -> dict[str, Any]:
+    folds: dict[str, dict[str, Any]] = {}
+    for dropped in FULL_YEARS:
+        remaining = [year for year in FULL_YEARS if year != dropped]
+        missing = [year for year in remaining if str(year) not in yearly_values]
+        if missing:
+            folds[str(dropped)] = {
+                "dropped_year": dropped,
+                "available": False,
+                "missing_years": missing,
+            }
+            continue
+        product = math.prod(1.0 + float(yearly_values[str(year)]) for year in remaining)
+        cumulative = product - 1.0
+        folds[str(dropped)] = {
+            "dropped_year": dropped,
+            "available": True,
+            "remaining_years": remaining,
+            "cumulative_return": cumulative,
+            "annualized": _annualize(cumulative, len(remaining)),
+            "positive": cumulative > 0,
+        }
+    available = [item for item in folds.values() if item["available"]]
+    return {
+        "base_years": list(FULL_YEARS),
+        "partial_year_excluded": PARTIAL_YEAR,
+        "folds": folds,
+        "all_available_folds_positive": bool(available) and all(item["positive"] for item in available),
+    }
+
+
 def _analyze_candidate(
     events: Sequence[Mapping[str, Any]],
     candidate: str,
@@ -562,6 +802,17 @@ def _analyze_candidate(
         "rolling_3y": rolling,
         "splits": splits,
         "stability": stability,
+        "leave_one_year_out": _leave_one_year_out_clusters(usable_primary, min_clusters=min_clusters),
+        "leave_one_year_out_double_cost": _leave_one_year_out_clusters(usable_double, min_clusters=min_clusters),
+        "rolling_oos": _rolling_oos_candidate(
+            events,
+            candidate,
+            "primary",
+            nboot=nboot,
+            nperm=nperm,
+            min_clusters=min_clusters,
+        ),
+        "bootstrap_robustness": _bootstrap_robustness(usable_primary, nboot=nboot),
     }
     errors = [] if consistency["ok"] else [{"scope": f"phase4.{candidate}.full_sample", **consistency}]
     return entry, errors
@@ -795,6 +1046,7 @@ def _analyze_portfolio(
         "rolling_3y_calendar": rolling_3y,
         "splits": split_results,
         "period_returns": period_returns,
+        "leave_one_year_out": _portfolio_leave_one_year_out(yearly_values),
     }
     errors = [] if yearly_ok else [{"scope": f"phase5.{name}.yearly_consistency", **yearly_consistency}]
     return entry, errors
@@ -989,10 +1241,13 @@ def analyze_recomputation_report(
     }
     candidate_verdicts = {}
     for candidate in CANDIDATES:
+        rolling_oos = candidates_result[candidate]["rolling_oos"]
         candidate_verdicts[candidate] = {
             "full_sample_permutation_holm_reject": holm["full_sample"][candidate]["reject"],
             "early_split_permutation_holm_reject": holm["splits"]["early_2020_2022"][candidate]["reject"],
             "late_split_permutation_holm_reject": holm["splits"]["late_2023_2025"][candidate]["reject"],
+            "rolling_oos_positive_test_years": rolling_oos["positive_test_year_count"],
+            "rolling_oos_pooled_permutation_p": rolling_oos["pooled_oos"]["primary"]["permutation"]["p_two_sided"],
             "confirmed_v2": False,
             "confirmation_status": "unconfirmed_no_unseen_holdout",
         }
@@ -1056,11 +1311,13 @@ def analyze_recomputation_report(
             "portfolio_period_returns_are_rebalance_close_to_close_intervals_not_daily_nav",
             "period_returns_exclude_initial_stub_and_final_segment_after_last_rebalance",
             "paired_comparisons_use_common_rebalance_intervals_and_dependent_family_holm_is_exploratory",
+            "rolling_oos_is_purged_expanding_diagnostic_not_unseen_holdout",
+            "survivorship_audit_uses_single_current_pool_as_of_snapshot",
         ],
     }
     return {
         "parameters": {
-            "method_version": "independent-statistical-validation.v1",
+            "method_version": STATISTICS_METHOD_VERSION,
             "return_convention": RETURN_CONVENTION_VERSION,
             "bootstrap_n": int(bootstrap_n),
             "bootstrap_seed": BOOTSTRAP_SEED,
@@ -1074,6 +1331,11 @@ def analyze_recomputation_report(
             "full_years": list(FULL_YEARS),
             "partial_year": PARTIAL_YEAR,
             "min_split_clusters": MIN_SPLIT_CLUSTERS,
+            "rolling_oos_test_years": list(ROLLING_OOS_TEST_YEARS),
+            "rolling_oos_purge_rule": ROLLING_OOS_PURGE_RULE,
+            "bootstrap_robustness_seeds": list(BOOTSTRAP_ROBUSTNESS_SEEDS),
+            "bootstrap_robustness_max_draws": BOOTSTRAP_ROBUSTNESS_MAX_DRAWS,
+            "survivorship_audit": "single_as_of_pool_check_and_disclosure",
             "same_data_exploration": True,
             "independent_unseen_holdout": False,
             "promotion_allowed": False,

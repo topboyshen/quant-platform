@@ -1,0 +1,813 @@
+"""Build an immutable natural research freeze snapshot for one trading day.
+
+The continuous dual-engine job needs a verified frozen dataset whose
+``research_window.end`` equals the observed natural session.  This module
+assembles that dataset from the production data sources only:
+
+* raw ETF daily bars and forward-adjusted (qfq) bars from Tencent's public
+  kline endpoints for the immutable 40-ETF pool (``qp.signals.universe.TARGETS``);
+* the production ``market.trading_day`` calendar (``origin="qp"``);
+* daily macro closes from Yahoo Finance (^VIX, ^TNX, CL=F) used by the frozen
+  weekly-MACD risk gate (same upstream symbols and alignment as phase-2 replay);
+* weekly MACD golden-cross events recomputed from the frozen adjusted bars and
+  the frozen ``qp.signals.indicators`` / ``qp.signals.risk`` rules.
+
+The research window starts at a fixed date so the continuous observation window
+can compare datasets across days; the end date is the observed session.  Data
+that does not reach the observed session fails closed (no snapshot, no claim).
+"""
+
+from __future__ import annotations
+
+import bisect
+import csv
+import datetime as dt
+import json
+import math
+import os
+import shutil
+import sqlite3
+import time
+import uuid
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from qp.market.http import fetch as http_fetch
+from qp.market.kline import exchange_prefixed_code
+from qp.research.freeze import build_frozen_dataset
+from qp.research.freeze.reader import verify_frozen_dataset
+from qp.research.freeze.source import sha256_file
+from qp.signals.indicators import Bar, weekly_golden_cross
+from qp.signals.macro import CRUDE_OIL_BLOCK, evaluate_risk
+from qp.signals.risk import gate_action
+from qp.signals.universe import TARGETS, Target
+
+from .errors import NaturalBuildError, NaturalSourceError
+
+NATURAL_BUILD_VERSION = "natural-daily-freeze.v1"
+DEFAULT_WINDOW_START = dt.date(2025, 7, 1)
+DEFAULT_CALENDAR_START = dt.date(2024, 4, 30)
+WINDOW_BARS = 280
+MIN_DAILY_BARS = 65
+CST = dt.timezone(dt.timedelta(hours=8))
+UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
+
+TENCENT_RAW_URL = "https://web.ifzq.gtimg.cn/appstock/app/kline/kline"
+TENCENT_QFQ_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
+FRED_SERIES = {"vix": "VIXCLS", "us_10y": "DGS10", "crude_oil": "DCOILWTICO"}
+FRED_START = "2019-01-01"
+
+WEEKLY_COLUMNS = [
+    "code",
+    "name",
+    "sector",
+    "data_date",
+    "first_decision_date",
+    "last_decision_date",
+    "days_triggered",
+    "signal_type",
+    "period",
+    "dif",
+    "dea",
+    "weekly_close",
+    "first_level",
+    "levels",
+    "gates",
+    "allowed_any",
+    "allowed_first",
+    "allowed_dates",
+    "oil_ambiguous",
+]
+
+SNAPSHOT_SCHEMA_SQL = """
+CREATE TABLE instrument(code text primary key,name text,exchange text,asset_class text,first_bar text,last_bar text,bars integer,status text);
+CREATE TABLE calendar(date text primary key,is_open integer,source text);
+CREATE TABLE bar(code text,date text,open real,high real,low real,close real,volume real,amount real,source text,primary key(code,date));
+CREATE TABLE corporate_action(code text,ex_date text,type text,price_ratio real,dividend real,cumulative_delta real,source text,confidence text,primary key(code,ex_date,type));
+CREATE TABLE adjust_factor(code text,date text,split_factor real,adj_close real,adj_open real,adj_high real,adj_low real,total_return_factor real,method text,primary key(code,date));
+CREATE TABLE universe(as_of text,code text,in_universe integer,first_bar text,last_bar text,eligible_from text,primary key(as_of,code));
+CREATE TABLE quality(code text primary key,bars integer,expected_sessions integer,missing_sessions integer,missing_pct real,dividends integer,splits integer,unmatched_raw_jumps integer,max_adj_jump real,status text,gate_blockers text);
+CREATE TABLE meta(key text primary key,value text);
+"""
+
+
+@dataclass(frozen=True)
+class BarValues:
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+
+@dataclass(frozen=True)
+class MacroSeries:
+    dates: list[dt.date]
+    opens: list[float | None]
+    closes: list[float]
+
+
+def _response_json(response: Any) -> Any:
+    json_method = getattr(response, "json", None)
+    if callable(json_method):
+        return json_method()
+    if isinstance(response, (bytes, bytearray)):
+        return json.loads(response.decode("utf-8"))
+    if isinstance(response, str):
+        return json.loads(response)
+    return response
+
+
+def _response_text(response: Any) -> str:
+    body = getattr(response, "body", None)
+    if isinstance(body, (bytes, bytearray)):
+        return body.decode("utf-8")
+    if isinstance(body, str):
+        return body
+    text_method = getattr(response, "text", None)
+    if callable(text_method):
+        return text_method()
+    if isinstance(response, (bytes, bytearray)):
+        return response.decode("utf-8")
+    if isinstance(response, str):
+        return response
+    raise NaturalSourceError(f"unsupported FRED response type: {type(response).__name__}")
+
+
+def _fetch_with_retry(
+    fetch_fn: Callable[..., Any],
+    url: str,
+    *,
+    source: str,
+    attempts: int = 3,
+    **kwargs: Any,
+) -> Any:
+    last_error: Exception | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            return fetch_fn(url, **kwargs)
+        except Exception as exc:  # network/HTTP failures are source failures
+            last_error = exc
+            if attempt < attempts:
+                time.sleep(2.0 * attempt)
+    raise NaturalSourceError(f"{source} fetch failed: {type(last_error).__name__}: {last_error}") from last_error
+
+
+def _parse_kline_rows(
+    payload: Any,
+    *,
+    symbol: str,
+    key: str,
+    start: dt.date,
+    end: dt.date,
+) -> dict[dt.date, BarValues]:
+    if not isinstance(payload, Mapping):
+        raise NaturalSourceError(f"tencent response is not an object for {symbol}")
+    data = payload.get("data")
+    entry = data.get(symbol) if isinstance(data, Mapping) else None
+    rows = entry.get(key) if isinstance(entry, Mapping) else None
+    if not isinstance(rows, list) or not rows:
+        raise NaturalSourceError(f"tencent {key} rows missing for {symbol}")
+    out: dict[dt.date, BarValues] = {}
+    for raw in rows:
+        if not isinstance(raw, (list, tuple)) or len(raw) < 6:
+            raise NaturalSourceError(f"tencent {key} malformed row for {symbol}")
+        try:
+            day = dt.date.fromisoformat(str(raw[0])[:10])
+            open_, close, high, low, volume = (float(raw[index]) for index in (1, 2, 3, 4, 5))
+        except (TypeError, ValueError) as exc:
+            raise NaturalSourceError(f"tencent {key} invalid values for {symbol}: {raw!r}") from exc
+        if day < start or day > end:
+            continue
+        if (
+            not all(math.isfinite(value) for value in (open_, close, high, low, volume))
+            or min(open_, close, high, low) <= 0
+            or volume < 0
+            or high < max(open_, close)
+            or low > min(open_, close)
+        ):
+            raise NaturalSourceError(f"tencent {key} invalid OHLCV for {symbol}@{day}: {raw!r}")
+        out[day] = BarValues(open=open_, high=high, low=low, close=close, volume=volume)
+    if not out:
+        raise NaturalSourceError(f"tencent {key} has no rows in range for {symbol}")
+    return out
+
+
+def fetch_tencent_bars(
+    code: str,
+    start: dt.date,
+    end: dt.date,
+    *,
+    fetch_fn: Callable[..., Any] = http_fetch,
+) -> tuple[dict[dt.date, BarValues], dict[dt.date, BarValues]]:
+    """Fetch raw and qfq daily bars for one ETF; require identical date keys."""
+
+    symbol = exchange_prefixed_code(code)
+    headers = {"User-Agent": UA, "Referer": "https://gu.qq.com/"}
+    raw_params = {"param": f"{symbol},day,{start.isoformat()},{end.isoformat()},2000"}
+    qfq_params = {"param": f"{symbol},day,{start.isoformat()},{end.isoformat()},2000,qfq"}
+    raw_response = _fetch_with_retry(
+        fetch_fn,
+        TENCENT_RAW_URL,
+        source=f"tencent raw {code}",
+        params=raw_params,
+        headers=headers,
+        proxy=False,
+        timeout=20,
+    )
+    qfq_response = _fetch_with_retry(
+        fetch_fn,
+        TENCENT_QFQ_URL,
+        source=f"tencent qfq {code}",
+        params=qfq_params,
+        headers=headers,
+        proxy=False,
+        timeout=20,
+    )
+    raw = _parse_kline_rows(_response_json(raw_response), symbol=symbol, key="day", start=start, end=end)
+    qfq_payload = _response_json(qfq_response)
+    data = qfq_payload.get("data") if isinstance(qfq_payload, Mapping) else None
+    entry = data.get(symbol) if isinstance(data, Mapping) else None
+    qfq_key = "qfqday" if isinstance(entry, Mapping) and entry.get("qfqday") else "day"
+    qfq = _parse_kline_rows(qfq_payload, symbol=symbol, key=qfq_key, start=start, end=end)
+    if not set(qfq) <= set(raw):
+        extra = sorted(set(qfq) - set(raw))[:3]
+        raise NaturalSourceError(f"tencent qfq has dates absent from raw for {code}: {extra}")
+    raw_only = set(raw) - set(qfq)
+    if raw_only and min(raw_only) <= max(qfq):
+        raise NaturalSourceError(f"tencent raw/qfq has interior date gaps for {code}: {sorted(raw_only)[:3]}")
+    return raw, qfq
+
+
+def effective_bars(
+    raw: Mapping[dt.date, BarValues],
+    qfq: Mapping[dt.date, BarValues],
+) -> dict[dt.date, BarValues]:
+    """Effective prices under the frozen price-basis rule: adj_* when present else raw."""
+
+    out: dict[dt.date, BarValues] = {}
+    for day, values in raw.items():
+        adjusted = qfq.get(day)
+        if adjusted is None:
+            out[day] = values
+        else:
+            out[day] = BarValues(
+                open=adjusted.open,
+                high=adjusted.high,
+                low=adjusted.low,
+                close=adjusted.close,
+                volume=values.volume,
+            )
+    return out
+
+
+def fetch_daily_bars(
+    codes: Sequence[str],
+    start: dt.date,
+    end: dt.date,
+    *,
+    fetch_fn: Callable[..., Any] = http_fetch,
+) -> dict[str, tuple[dict[dt.date, BarValues], dict[dt.date, BarValues]]]:
+    """Fetch all target bars; require every code to have a bar on ``end`` (fail closed)."""
+
+    out: dict[str, tuple[dict[dt.date, BarValues], dict[dt.date, BarValues]]] = {}
+    for code in codes:
+        raw, qfq = fetch_tencent_bars(code, start, end, fetch_fn=fetch_fn)
+        latest = max(raw)
+        if latest != end:
+            raise NaturalSourceError(
+                f"publication lag for {code}: latest bar {latest.isoformat()} != {end.isoformat()}"
+            )
+        out[code] = (raw, qfq)
+    return out
+
+
+def fetch_macro_series(*, fetch_fn: Callable[..., Any] = http_fetch) -> dict[str, MacroSeries]:
+    """Fetch FRED daily closes for VIX / US 10Y / WTI (prior-close risk alignment)."""
+
+    out: dict[str, MacroSeries] = {}
+    for name, series_id in FRED_SERIES.items():
+        response = _fetch_with_retry(
+            fetch_fn,
+            FRED_URL,
+            source=f"fred {series_id}",
+            params={"id": series_id, "cosd": FRED_START},
+            # FRED hangs on the Chrome-like UA from nnG8 (phase-2 replay uses curl/default UA).
+            headers={"User-Agent": "Mozilla/5.0"},
+            proxy=True,
+            timeout=30,
+        )
+        text = _response_text(response)
+        reader = csv.reader(text.splitlines())
+        rows: dict[dt.date, float] = {}
+        try:
+            header = next(reader)
+        except StopIteration as exc:
+            raise NaturalSourceError(f"fred {series_id} response empty") from exc
+        if len(header) < 2:
+            raise NaturalSourceError(f"fred {series_id} header malformed: {header!r}")
+        for raw in reader:
+            if len(raw) < 2:
+                continue
+            value_text = raw[1].strip()
+            if not value_text or value_text == ".":
+                continue
+            try:
+                day = dt.date.fromisoformat(raw[0].strip()[:10])
+                close = float(value_text)
+            except ValueError as exc:
+                raise NaturalSourceError(f"fred {series_id} invalid row: {raw!r}") from exc
+            if not math.isfinite(close):
+                continue
+            rows[day] = close
+        if not rows:
+            raise NaturalSourceError(f"fred {series_id} series empty")
+        ordered = sorted(rows)
+        out[name] = MacroSeries(
+            dates=ordered,
+            opens=[None for _ in ordered],
+            closes=[rows[day] for day in ordered],
+        )
+    return out
+
+
+def _last_before(dates: Sequence[dt.date], day: dt.date) -> int | None:
+    index = bisect.bisect_left(dates, day) - 1
+    return index if index >= 0 else None
+
+
+def _value_on(dates: Sequence[dt.date], values: Sequence[Any], day: dt.date) -> Any:
+    index = bisect.bisect_left(dates, day)
+    if index < len(dates) and dates[index] == day:
+        return values[index]
+    return None
+
+
+def decision_epoch(day: dt.date) -> float:
+    return dt.datetime.combine(day, dt.time(15, 30), tzinfo=CST).timestamp()
+
+
+def build_risk_days(
+    decision_dates: Sequence[dt.date],
+    macro: Mapping[str, MacroSeries],
+    *,
+    oil_proxy: str = "prior_close",
+) -> dict[dt.date, dict[str, Any]]:
+    """Frozen risk gate alignment: prior US close before each decision day."""
+
+    vix = macro["vix"]
+    us10y = macro["us_10y"]
+    oil = macro["crude_oil"]
+    out: dict[dt.date, dict[str, Any]] = {}
+    for day in decision_dates:
+        iv = _last_before(vix.dates, day)
+        iu = _last_before(us10y.dates, day)
+        io = _last_before(oil.dates, day)
+        vix_value = vix.closes[iv] if iv is not None else None
+        us10y_value = us10y.closes[iu] if iu is not None else None
+        oil_prior = oil.closes[io] if io is not None else None
+        oil_open = _value_on(oil.dates, oil.opens, day)
+        oil_value = oil_open if oil_proxy == "day_open" and oil_open is not None else oil_prior
+        state = evaluate_risk(
+            {"vix": vix_value, "us_10y": us10y_value, "crude_oil": oil_value},
+            now=decision_epoch(day),
+        )
+        ambiguous = (
+            oil_prior is not None
+            and oil_open is not None
+            and (oil_prior > CRUDE_OIL_BLOCK) != (oil_open > CRUDE_OIL_BLOCK)
+        )
+        out[day] = {
+            "date": day,
+            "vix": vix_value,
+            "us_10y": us10y_value,
+            "crude_oil_prior": oil_prior,
+            "crude_oil_open": oil_open,
+            "crude_oil": oil_value,
+            "oil_ambiguous": ambiguous,
+            "level": state["level"],
+            "missing": ",".join(state.get("missing_fields") or []),
+        }
+    return out
+
+
+def generate_weekly_events(
+    bars_by_code: Mapping[str, Mapping[dt.date, BarValues]],
+    decision_dates: Sequence[dt.date],
+    risk_by_date: Mapping[dt.date, Mapping[str, Any]],
+    *,
+    targets: Sequence[Target] = TARGETS,
+    window_bars: int = WINDOW_BARS,
+    min_daily_bars: int = MIN_DAILY_BARS,
+) -> list[dict[str, str]]:
+    """Recompute phase-2 weekly MACD golden-cross events from frozen bars."""
+
+    series_by_code: dict[str, tuple[list[dt.date], list[Bar]]] = {}
+    for code, rows in bars_by_code.items():
+        ordered = sorted(rows)
+        dates = list(ordered)
+        bars = []
+        for day in ordered:
+            values = rows[day]
+            bars.append(
+                Bar(
+                    date=day,
+                    close=values.close,
+                    open=values.open,
+                    high=values.high,
+                    low=values.low,
+                    volume=values.volume,
+                )
+            )
+        series_by_code[code] = (dates, bars)
+
+    signal_days: list[dict[str, Any]] = []
+    for day in decision_dates:
+        risk = risk_by_date[day]
+        for target in targets:
+            series = series_by_code.get(target.code)
+            if not series:
+                continue
+            dates, bars = series
+            index = bisect.bisect_right(dates, day)
+            if index == 0 or dates[index - 1] != day:
+                continue
+            window = bars[max(0, index - window_bars) : index]
+            if len(window) < min_daily_bars:
+                continue
+            triggered, diag = weekly_golden_cross(window)
+            if not triggered:
+                continue
+            gate = gate_action(str(risk["level"]), target.sector, target.name)
+            signal_days.append(
+                {
+                    "decision_date": day.isoformat(),
+                    "code": target.code,
+                    "name": target.name,
+                    "sector": target.sector,
+                    "signal_type": "weekly_macd_golden_cross",
+                    "period": "W",
+                    "data_date": diag["data_date"],
+                    "dif": round(float(diag["dif"]), 6),
+                    "dea": round(float(diag["dea"]), 6),
+                    "weekly_close": round(float(diag["weekly_close"]), 6),
+                    "risk_level": risk["level"],
+                    "oil_ambiguous": bool(risk["oil_ambiguous"]),
+                    "gate": gate,
+                }
+            )
+
+    events: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
+    for row in signal_days:
+        key = (row["code"], row["data_date"])
+        event = events.get(key)
+        if event is None:
+            event = {
+                "code": row["code"],
+                "name": row["name"],
+                "sector": row["sector"],
+                "data_date": row["data_date"],
+                "first_decision_date": row["decision_date"],
+                "last_decision_date": row["decision_date"],
+                "days_triggered": 0,
+                "signal_type": row["signal_type"],
+                "period": row["period"],
+                "allowed_any": False,
+                "allowed_first": None,
+                "allowed_dates": [],
+                "first_level": row["risk_level"],
+                "levels": [],
+                "gates": [],
+                "dif": row["dif"],
+                "dea": row["dea"],
+                "weekly_close": row["weekly_close"],
+                "oil_ambiguous": False,
+            }
+            events[key] = event
+            order.append(key)
+        event["last_decision_date"] = row["decision_date"]
+        event["days_triggered"] += 1
+        event["levels"].append(row["risk_level"])
+        event["gates"].append(row["gate"])
+        event["oil_ambiguous"] = event["oil_ambiguous"] or bool(row["oil_ambiguous"])
+        if event["allowed_first"] is None:
+            event["allowed_first"] = row["gate"] == "allowed"
+        if row["gate"] == "allowed":
+            event["allowed_any"] = True
+            event["allowed_dates"].append(row["decision_date"])
+
+    rows_out: list[dict[str, str]] = []
+    for key in order:
+        event = events[key]
+        rows_out.append(
+            {
+                "code": event["code"],
+                "name": event["name"],
+                "sector": event["sector"],
+                "data_date": event["data_date"],
+                "first_decision_date": event["first_decision_date"],
+                "last_decision_date": event["last_decision_date"],
+                "days_triggered": str(event["days_triggered"]),
+                "signal_type": event["signal_type"],
+                "period": event["period"],
+                "dif": str(event["dif"]),
+                "dea": str(event["dea"]),
+                "weekly_close": str(event["weekly_close"]),
+                "first_level": event["first_level"],
+                "levels": "|".join(dict.fromkeys(event["levels"])),
+                "gates": "|".join(dict.fromkeys(event["gates"])),
+                "allowed_any": "True" if event["allowed_any"] else "False",
+                "allowed_first": "True" if event["allowed_first"] else "False",
+                "allowed_dates": "|".join(event["allowed_dates"]),
+                "oil_ambiguous": "True" if event["oil_ambiguous"] else "False",
+            }
+        )
+    rows_out.sort(key=lambda row: (row["code"], row["data_date"]))
+    return rows_out
+
+
+def _write_weekly_events(path: Path, rows: Sequence[Mapping[str, str]]) -> None:
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=WEEKLY_COLUMNS, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
+
+
+def _write_macro(path: Path, series: MacroSeries) -> None:
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["date", "open", "close"])
+        for day, open_, close in zip(series.dates, series.opens, series.closes, strict=True):
+            writer.writerow([day.isoformat(), "" if open_ is None else f"{open_:.6f}", f"{close:.6f}"])
+
+
+def _exchange(code: str) -> str:
+    return "SH" if exchange_prefixed_code(code).startswith("sh") else "SZ"
+
+
+def _write_snapshot(
+    path: Path,
+    *,
+    as_of: dt.date,
+    window_start: dt.date,
+    calendar_start: dt.date,
+    open_dates: set[dt.date],
+    bars_by_code: Mapping[str, tuple[Mapping[dt.date, BarValues], Mapping[dt.date, BarValues]]],
+    targets: Sequence[Target],
+    meta: Mapping[str, str],
+) -> None:
+    day = calendar_start
+    calendar_rows: list[tuple[str, int, str]] = []
+    while day <= as_of:
+        calendar_rows.append((day.isoformat(), 1 if day in open_dates else 0, "qp.market.trading_day"))
+        day += dt.timedelta(days=1)
+
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(SNAPSHOT_SCHEMA_SQL)
+        connection.executemany("INSERT INTO calendar VALUES (?,?,?)", calendar_rows)
+        for target in targets:
+            code = target.code
+            if code not in bars_by_code:
+                raise NaturalBuildError(f"missing bars for target {code}")
+            raw, qfq = bars_by_code[code]
+            if not raw:
+                raise NaturalBuildError(f"empty bars for target {code}")
+            for bar_day in sorted(raw):
+                values = raw[bar_day]
+                amount = values.close * values.volume * 100.0
+                connection.execute(
+                    "INSERT INTO bar VALUES (?,?,?,?,?,?,?,?,?)",
+                    (
+                        code,
+                        bar_day.isoformat(),
+                        values.open,
+                        values.high,
+                        values.low,
+                        values.close,
+                        values.volume,
+                        amount,
+                        "tencent_day",
+                    ),
+                )
+                adjusted = qfq.get(bar_day)
+                if adjusted is not None:
+                    connection.execute(
+                        "INSERT INTO adjust_factor VALUES (?,?,?,?,?,?,?,?,?)",
+                        (
+                            code,
+                            bar_day.isoformat(),
+                            1.0,
+                            adjusted.close,
+                            adjusted.open,
+                            adjusted.high,
+                            adjusted.low,
+                            1.0,
+                            "tencent_qfq",
+                        ),
+                    )
+            first_bar = min(raw).isoformat()
+            last_bar = max(raw).isoformat()
+            connection.execute(
+                "INSERT INTO instrument VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    code,
+                    target.name,
+                    _exchange(code),
+                    "etf",
+                    first_bar,
+                    last_bar,
+                    len(raw),
+                    "active",
+                ),
+            )
+            connection.execute(
+                "INSERT INTO universe VALUES (?,?,?,?,?,?)",
+                (as_of.isoformat(), code, 1, first_bar, last_bar, first_bar),
+            )
+            expected = sum(1 for d in open_dates if min(raw) <= d <= max(raw))
+            missing = max(0, expected - len(raw))
+            missing_pct = round(missing / expected * 100.0, 4) if expected else 0.0
+            connection.execute(
+                "INSERT INTO quality VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    code,
+                    len(raw),
+                    expected,
+                    missing,
+                    missing_pct,
+                    0,
+                    0,
+                    0,
+                    0.0,
+                    "research_ready" if missing == 0 else "missing_bars",
+                    "natural_tencent_qfq;point_in_time_universe_not_available",
+                ),
+            )
+        for key, value in sorted(meta.items()):
+            connection.execute("INSERT INTO meta VALUES (?,?)", (key, value))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _make_readonly(root: Path) -> None:
+    for item in sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        os.chmod(item, 0o444 if item.is_file() else 0o555)
+    os.chmod(root, 0o555)
+
+
+def _cleanup(path: Path) -> None:
+    if not path.exists():
+        return
+    for item in [path, *path.rglob("*")]:
+        try:
+            os.chmod(item, 0o755 if item.is_dir() else 0o644)
+        except OSError:
+            pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _dataset_summary(path: Path) -> dict[str, Any]:
+    report = verify_frozen_dataset(path)
+    if not report.get("ok"):
+        raise NaturalBuildError(f"existing natural frozen dataset failed verification: {report.get('errors')}")
+    manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
+    return {
+        "ok": True,
+        "reused": True,
+        "dataset_id": manifest["dataset_id"],
+        "content_sha256": manifest["content_sha256"],
+        "manifest_sha256": report["manifest_sha256"],
+        "path": str(path),
+        "tables": {name: info["rows"] for name, info in manifest["tables"].items()},
+        "warnings": [item["code"] for item in manifest["checks"]["warnings"]],
+    }
+
+
+def run_daily_freeze(
+    *,
+    as_of: dt.date,
+    root: Path | str,
+    open_dates: Sequence[dt.date],
+    bars_by_code: Mapping[str, tuple[Mapping[dt.date, BarValues], Mapping[dt.date, BarValues]]],
+    macro: Mapping[str, MacroSeries],
+    window_start: dt.date = DEFAULT_WINDOW_START,
+    calendar_start: dt.date = DEFAULT_CALENDAR_START,
+    targets: Sequence[Target] = TARGETS,
+    code_version: Mapping[str, Any] | None = None,
+    dataset_name: str = "natural",
+) -> dict[str, Any]:
+    """Write the immutable source bundle and frozen dataset for ``as_of``."""
+
+    root = Path(root)
+    if (
+        not isinstance(as_of, dt.date)
+        or not isinstance(window_start, dt.date)
+        or not isinstance(calendar_start, dt.date)
+    ):
+        raise NaturalBuildError("as_of, window_start and calendar_start must be dates")
+    if calendar_start > window_start or window_start > as_of:
+        raise NaturalBuildError("require calendar_start <= window_start <= as_of")
+
+    dataset_dir = root / "datasets" / as_of.isoformat()
+    if dataset_dir.exists() or dataset_dir.is_symlink():
+        return _dataset_summary(dataset_dir)
+
+    open_set = {day for day in open_dates if calendar_start <= day <= as_of}
+    if as_of not in open_set:
+        raise NaturalBuildError(f"{as_of.isoformat()} is not an explicit open calendar date")
+    decision_dates = [day for day in sorted(open_set) if day >= window_start]
+
+    source_dir = root / "sources" / as_of.isoformat()
+    source_dir.parent.mkdir(parents=True, exist_ok=True)
+    dataset_dir.parent.mkdir(parents=True, exist_ok=True)
+    events_count = 0
+    if source_dir.exists() or source_dir.is_symlink():
+        if not (source_dir / "etf_master.sqlite").is_file() or not (source_dir / "weekly_macd_events.csv").is_file():
+            raise NaturalBuildError(f"existing natural source bundle is incomplete: {source_dir}")
+    else:
+        temporary = source_dir.parent / f".{source_dir.name}.tmp-{uuid.uuid4().hex}"
+        try:
+            temporary.mkdir()
+            macro_dir = temporary / "macro"
+            macro_dir.mkdir()
+            macro_meta: dict[str, str] = {}
+            for name, series in sorted(macro.items()):
+                macro_path = macro_dir / f"{name}.csv"
+                _write_macro(macro_path, series)
+                macro_meta[f"macro_{name}_sha256"] = sha256_file(macro_path)
+            risk_by_date = build_risk_days(decision_dates, macro)
+            adjusted_bars = {code: effective_bars(pair[0], pair[1]) for code, pair in bars_by_code.items()}
+            events = generate_weekly_events(adjusted_bars, decision_dates, risk_by_date, targets=targets)
+            events_count = len(events)
+            events_path = temporary / "weekly_macd_events.csv"
+            _write_weekly_events(events_path, events)
+            meta = {
+                "snapshot_id": f"natural-etf-{as_of.isoformat()}",
+                "build_version": NATURAL_BUILD_VERSION,
+                "window_start": window_start.isoformat(),
+                "calendar_start": calendar_start.isoformat(),
+                "data_cutoff": as_of.isoformat(),
+                "bar_source": TENCENT_RAW_URL,
+                "adjust_source": TENCENT_QFQ_URL,
+                "macro_source": FRED_URL,
+                "macro_series": json.dumps(FRED_SERIES, sort_keys=True),
+                "oil_proxy": "prior_close",
+                "events_count": str(len(events)),
+                "decision_days": str(len(decision_dates)),
+                **macro_meta,
+            }
+            snapshot_path = temporary / "etf_master.sqlite"
+            _write_snapshot(
+                snapshot_path,
+                as_of=as_of,
+                window_start=window_start,
+                calendar_start=calendar_start,
+                open_dates=open_set,
+                bars_by_code=bars_by_code,
+                targets=targets,
+                meta=meta,
+            )
+            _make_readonly(temporary)
+            os.rename(temporary, source_dir)
+        except Exception:
+            _cleanup(temporary)
+            raise
+
+    try:
+        dataset = build_frozen_dataset(
+            snapshot=source_dir / "etf_master.sqlite",
+            weekly_events=source_dir / "weekly_macd_events.csv",
+            daily_events=None,
+            calendar_file=None,
+            out_dir=dataset_dir,
+            research_start=window_start,
+            research_end=as_of,
+            dataset_name=dataset_name,
+            code_version=dict(code_version) if code_version else {"natural_build": NATURAL_BUILD_VERSION},
+        )
+    except Exception as exc:
+        if isinstance(exc, NaturalBuildError):
+            raise
+        raise NaturalBuildError(f"frozen dataset build failed: {type(exc).__name__}: {exc}") from exc
+    manifest = dataset.manifest
+    return {
+        "ok": True,
+        "reused": False,
+        "dataset_id": manifest["dataset_id"],
+        "content_sha256": manifest["content_sha256"],
+        "manifest_sha256": dataset.manifest_sha256,
+        "path": str(dataset.path),
+        "source_path": str(source_dir),
+        "as_of": as_of.isoformat(),
+        "window_start": window_start.isoformat(),
+        "tables": {name: info["rows"] for name, info in manifest["tables"].items()},
+        "events": events_count,
+        "warnings": [item["code"] for item in manifest["checks"]["warnings"]],
+    }

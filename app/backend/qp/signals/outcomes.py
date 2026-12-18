@@ -60,6 +60,7 @@ from qp.signals.return_convention import (
     compute_benchmark_return,
     compute_excess,
     compute_ledger,
+    return_metrics,
 )
 
 __all__ = [
@@ -107,5 +108,6 @@ __all__ = [
     "normalise_bars",
     "reconcile_recorded",
     "rejection_map",
+    "return_metrics",
     "weekday_calendar_holes",
 ]

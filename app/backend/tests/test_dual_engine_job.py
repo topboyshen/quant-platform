@@ -82,6 +82,7 @@ def test_dual_engine_job_closed_unknown_and_unconfigured_are_fail_closed(tmp_pat
 
     root = tmp_path / "dual-engine"
     monkeypatch.setenv("QP_DUAL_ENGINE_ROOT", str(root))
+    monkeypatch.setenv("QP_NATURAL_FREEZE_ROOT", str(tmp_path / "natural-freeze"))
     monkeypatch.delenv("QP_DUAL_ENGINE_DATASET", raising=False)
     _seed(engine, DAY, True)
     try:

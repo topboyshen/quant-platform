@@ -36,6 +36,7 @@ from qp.models.signals import (
     TargetDecision,
 )
 from qp.signals.eod import now_cst
+from qp.signals.return_convention import LEGACY_RETURN_CONVENTION, return_metrics
 from qp.signals.return_roles import ROLE_LABELS, resolve_role
 
 SOURCES: tuple[str, ...] = ("decision_outcome", "shadow_outcome", "rule_shadow_outcome")
@@ -116,6 +117,9 @@ _EVIDENCE_KEYS = (
     "gross_return_on_notional",
     "invested_fraction",
     "benchmark_gross_return",
+    "benchmark_net_return",
+    "excess_vs_gross_benchmark",
+    "excess_vs_net_benchmark",
     "benchmark_entry_open",
     "benchmark_entry_fill",
     "benchmark_exit_close",
@@ -323,6 +327,20 @@ def explain_outcome(
     entry_open = data.get("entry_open")
     if entry_open is None:
         entry_open = data.get("observed_entry_open")
+    convention = data.get("return_convention") or return_convention
+    benchmark_gross = _num(data.get("benchmark_gross_return"))
+    benchmark_net = _num(benchmark_return)
+    if convention == LEGACY_RETURN_CONVENTION:
+        # Legacy rows stored the benchmark gross return in benchmark_return under the
+        # old convention; do not relabel that legacy value as a same-cost net benchmark.
+        benchmark_gross = benchmark_net
+        benchmark_net = None
+    metrics = return_metrics(
+        gross_return=_num(gross_return),
+        net_return=net,
+        benchmark_gross_return=benchmark_gross,
+        benchmark_net_return=benchmark_net,
+    )
     explanation = {
         "source": source,
         "computed": computed,
@@ -358,11 +376,9 @@ def explain_outcome(
             "fill": _num(data.get("exit_fill")),
         },
         "returns": {
-            "return_convention": data.get("return_convention") or return_convention,
-            "gross_return": _num(gross_return),
-            "net_return": net,
+            "return_convention": convention,
+            **metrics,
             "benchmark_return": _num(benchmark_return),
-            "benchmark_gross_return": _num(data.get("benchmark_gross_return")),
             "excess_return": _num(excess_return),
         },
         "evidence": _evidence(data),

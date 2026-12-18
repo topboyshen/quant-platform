@@ -74,15 +74,27 @@ def run_c13_python(
     validate_c13_parameters(parameters)
     modules = research_modules()
     rotation = modules["c13_evaluation"]
+    qa = modules["quality_analysis"]
     window = handle.manifest["parameters"]["research_window"]
     start_date = dt.date.fromisoformat(str(window["start"]))
     end_date = dt.date.fromisoformat(str(window["end"]))
+    if start_date > end_date:
+        raise ValidationEngineError("C13 research_window start is after end")
     connection = frozen_sqlite_connection(handle)
+    original_end = qa.END
+    original_bar_end = qa.BAR_END
     try:
+        # The frozen phase scripts pin END to the original archive window; reconcile
+        # the verified dataset window by temporarily extending that bound only.
+        qa.END = end_date
+        if end_date.isoformat() > str(qa.BAR_END):
+            qa.BAR_END = end_date.isoformat()
         calendar, calendar_source = rotation.build_calendar(connection, start_date, end_date)
         history, _ = rotation.build_calendar(connection, dt.date(2013, 1, 1), start_date - dt.timedelta(days=1))
         bars = rotation.load_bars(connection)
     finally:
+        qa.END = original_end
+        qa.BAR_END = original_bar_end
         connection.close()
     if not calendar:
         raise ValidationEngineError("C13 calendar is empty")

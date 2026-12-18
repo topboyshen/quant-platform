@@ -56,6 +56,7 @@ from qp.signals.return_convention import (
     compute_benchmark_return,
     compute_excess,
     compute_ledger,
+    return_metrics,
 )
 
 HORIZONS: tuple[int, ...] = (1, 3, 5, 10, 20)
@@ -323,6 +324,12 @@ def _filled(
     gross_return = ledger.gross_return
     net_return = ledger.net_return
     excess_return = compute_excess(net_return, benchmark_return)
+    metrics = return_metrics(
+        gross_return=gross_return,
+        net_return=net_return,
+        benchmark_gross_return=benchmark_result.gross_return,
+        benchmark_net_return=benchmark_return,
+    )
     window = [bar for bar in code_bars if entry_bar.date <= bar.date <= exit_bar.date]
     mfe = max(float(bar.high) for bar in window) / entry_fill - 1
     mae = min(float(bar.low) for bar in window) / entry_fill - 1
@@ -360,6 +367,7 @@ def _filled(
             "fees_return": ledger.fees_return,
             "slippage_return": ledger.slippage_return,
             "return_convention": RETURN_CONVENTION_VERSION,
+            **metrics,
             "benchmark_gross_return": benchmark_result.gross_return,
             "benchmark_entry_open": float(benchmark_entry.open),
             "benchmark_entry_fill": benchmark_ledger.entry_fill if benchmark_ledger is not None else None,
