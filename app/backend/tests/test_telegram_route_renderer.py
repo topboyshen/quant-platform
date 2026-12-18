@@ -222,3 +222,106 @@ def test_refuses_invalid_obfs_or_chained_ss(config, tmp_path, plugin_fields):
     result = run(config, "--out", out)
     assert result.returncode != 0 and not out.exists()
     assert "fixture-secret" not in result.stderr + result.stdout
+
+
+DMIT_NODES = [
+    {"name": "DMIT-LAX-REALITY", "type": "vless", "server": "192.0.2.10", "port": 443, "uuid": "fixture-uuid"},
+    {"name": "DMIT-LAX-Hy2", "type": "hysteria2", "server": "192.0.2.10", "port": 443, "password": "fixture-secret"},
+]
+DMIT_GROUP = (
+    "- {name: 🦄 独角兽, type: fallback, use: [subscription-1x, qp-global-jd]}",
+    "- {name: 🦄 独角兽, type: fallback, use: [subscription-1x, qp-global-jd], "
+    "proxies: [DMIT-LAX-REALITY, DMIT-LAX-Hy2]}",
+)
+
+
+def write_extra(config, nodes=None):
+    path = config.with_name("dmit-relay.yaml")
+    data = DMIT_NODES if nodes is None else nodes
+    path.write_text(json.dumps({"proxies": data}))
+    path.chmod(0o640)
+    return path
+
+
+@pytest.fixture()
+def shared_dmit(shared):
+    write_extra(shared)
+    shared.write_text(shared.read_text().replace(*DMIT_GROUP))
+    return shared
+
+
+def test_extra_relays_append_to_proxies_without_changing_fixed_probes(shared_dmit, tmp_path):
+    candidate = tmp_path / "candidate"
+    result = run(shared_dmit, "--out", candidate)
+    assert result.returncode == 0, result.stderr
+    text = candidate.read_text()
+    nodes = json.loads(
+        next(line for line in text.splitlines() if line.startswith("proxies: ")).removeprefix("proxies: ")
+    )
+    assert [node["name"] for node in nodes] == ["QP-TG-JP", "QP-TG-SG", INDEPENDENT, *[n["name"] for n in DMIT_NODES]]
+    assert nodes[-2:] == DMIT_NODES
+    selector = json.loads(next(line for line in text.splitlines() if line.startswith('- {"name": "QP-Telegram"'))[2:])
+    assert selector["proxies"] == ["🦄 独角兽", HK, INDEPENDENT, JP, SG]
+    assert text.count("IN-PORT,") == 8
+    assert "four restricted" in run(candidate).stdout
+
+
+def test_extra_relay_path_can_be_explicit(shared_dmit, tmp_path):
+    source = shared_dmit.with_name("dmit-relay.yaml")
+    explicit = tmp_path / "private-dmit.yaml"
+    source.rename(explicit)
+    out = tmp_path / "candidate"
+    result = run(shared_dmit, "--dmit", str(explicit), "--out", str(out))
+    assert result.returncode == 0, result.stderr
+    assert out.exists()
+
+
+@pytest.mark.parametrize(
+    "nodes",
+    [
+        [{"name": "DMIT-LAX-REALITY", "type": "vless", "server": "127.0.0.1", "port": 443}],
+        [{"name": "DIRECT", "type": "vless", "server": "192.0.2.10", "port": 443}],
+        [
+            {"name": "DMIT-LAX-REALITY", "type": "vless", "server": "192.0.2.10", "port": 443},
+            {"name": "DMIT-LAX-REALITY", "type": "vless", "server": "192.0.2.11", "port": 443},
+        ],
+        [{"name": "DMIT-LAX-REALITY", "type": "vless", "server": "192.0.2.10", "port": 443, "dialer-proxy": HK}],
+        [{"name": "DMIT-LAX-REALITY", "type": "vless", "server": "192.0.2.10", "port": 70000}],
+        [],
+    ],
+)
+def test_refuses_invalid_extra_relays(shared_dmit, tmp_path, nodes):
+    write_extra(shared_dmit, nodes)
+    out = tmp_path / "candidate"
+    result = run(shared_dmit, "--out", out)
+    assert result.returncode != 0 and not out.exists()
+    assert "fixture-secret" not in result.stderr + result.stdout
+
+
+def test_extra_relay_file_must_be_private(shared_dmit, tmp_path):
+    shared_dmit.with_name("dmit-relay.yaml").chmod(0o644)
+    out = tmp_path / "candidate"
+    assert run(shared_dmit, "--out", out).returncode != 0 and not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("proxies: [DMIT-LAX-REALITY, DMIT-LAX-Hy2]", "proxies: [DMIT-LAX-Hy2, DMIT-LAX-REALITY]"),
+        ("proxies: [DMIT-LAX-REALITY, DMIT-LAX-Hy2]", "proxies: [DMIT-LAX-REALITY]"),
+        (
+            "proxies: [DMIT-LAX-REALITY, DMIT-LAX-Hy2]",
+            "proxies: [DMIT-LAX-REALITY, DMIT-LAX-Hy2], filter: HK",
+        ),
+    ],
+)
+def test_shared_rejects_mismatched_extra_relays(shared_dmit, tmp_path, old, new):
+    shared_dmit.write_text(shared_dmit.read_text().replace(old, new))
+    out = tmp_path / "candidate"
+    assert run(shared_dmit, "--out", out).returncode != 0 and not out.exists()
+
+
+def test_extra_relay_file_requires_matching_shared_members(shared, tmp_path):
+    write_extra(shared)
+    out = tmp_path / "candidate"
+    assert run(shared, "--out", out).returncode != 0 and not out.exists()

@@ -17,6 +17,7 @@ SHARED = "🦄 独角兽"
 GROUP = "QP-Telegram"
 INDEPENDENT = "QP-TG-Independent"
 NODES = {"QP-TG-JP": "🇯🇵 日本 01丨1x JP", "QP-TG-SG": "🇸🇬 新加坡 01丨1x SG"}
+RESERVED = {PRIMARY, SHARED, GROUP, INDEPENDENT, *NODES, "DIRECT", "REJECT", "GLOBAL", "PASS", "MATCH"}
 START = "# BEGIN qp-telegram-routes"
 END = "# END qp-telegram-routes"
 
@@ -84,7 +85,44 @@ def independent_node(path, config):
     return {**node, "name": INDEPENDENT}
 
 
-def validate_shared(config, independent):
+def extra_nodes(path):
+    """Load optional private extra relay nodes, e.g. the DMIT primary relays."""
+    # O_NONBLOCK prevents an accidental FIFO from stalling the verification job.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        mode = os.fstat(f.fileno()).st_mode
+        if not stat.S_ISREG(mode) or mode & 0o027:
+            raise ValueError("extra relay file must be private")
+        doc = yaml.safe_load(f)
+    if not isinstance(doc, dict) or set(doc) != {"proxies"} or not isinstance(doc["proxies"], list) or not doc["proxies"]:
+        raise ValueError("expected extra relay proxies")
+    names = set()
+    nodes = []
+    for node in doc["proxies"]:
+        if not isinstance(node, dict):
+            raise ValueError("unexpected extra relay node")
+        name = node.get("name")
+        if (
+            not isinstance(name, str)
+            or not name
+            or not name.isprintable()
+            or name in RESERVED
+            or name in names
+            or any(mark in name for mark in (START, END, GROUP, INDEPENDENT, *NODES))
+        ):
+            raise ValueError("unexpected extra relay name")
+        if not isinstance(node.get("type"), str) or not node["type"]:
+            raise ValueError("unexpected extra relay type")
+        if "dialer-proxy" in node:
+            raise ValueError("unexpected extra relay dialer")
+        host, _ = endpoint(node)
+        if host == "localhost":
+            raise ValueError("extra relay must be remote")
+        names.add(name)
+        nodes.append(dict(node))
+    return nodes
+
+
+def validate_shared(config, independent, extras=()):
     # The default route and the fixed probes must refer to the same two relays.
     if independent != {
         "name": INDEPENDENT, "type": "http", "server": "127.0.0.1", "port": 38188, "udp": False,
@@ -98,6 +136,7 @@ def validate_shared(config, independent):
         source = config["proxy-providers"][name]
         if {k: v for k, v in source.items() if k != "health-check"} != {"type": "file", "path": path}:
             raise ValueError("unexpected relay source")
+    extra_names = [node["name"] for node in extras]
     for name, sources in (
         (SHARED, ["subscription-1x", "qp-global-jd"]),
         (PRIMARY, ["qp-telegram-home04"]),
@@ -105,17 +144,38 @@ def validate_shared(config, independent):
         (group,) = [g for g in config["proxy-groups"] if g["name"] == name]
         if group["type"] != "fallback" or group["use"] != sources:
             raise ValueError("unexpected fallback order")
-        if any(group.get(k) for k in ("proxies", "include-all", "include-all-providers", "include-all-proxies")):
+        members = group.get("proxies") or []
+        if members != (extra_names if name == SHARED else []):
+            raise ValueError("unexpected fallback members")
+        if any(group.get(k) for k in ("include-all", "include-all-providers", "include-all-proxies")):
             raise ValueError("unexpected fallback members")
         if name == SHARED and any(group.get(k) for k in ("filter", "exclude-filter", "exclude-type")):
             raise ValueError("filtered fallback members")
 
 
-def render(original, provider, independent=None):
+def render(original, provider, independent=None, extras=None):
+    extras = list(extras or [])
+    extra_names = [node["name"] for node in extras]
     if independent is None and INDEPENDENT in original:
         raise ValueError("deployed independent relay has no provider file")
     base = re.sub(f"(?ms)^{START}\\n.*?^{END}\\n", "", original)
     config = yaml.safe_load(base)
+    if extra_names:
+        group_names = {g["name"] for g in config.get("proxy-groups", [])}
+        reserved = RESERVED | group_names
+        if len(extra_names) != len(set(extra_names)) or any(
+            not isinstance(name, str)
+            or not name
+            or not name.isprintable()
+            or name in reserved
+            or any(mark in name for mark in (START, END, GROUP, INDEPENDENT, *NODES))
+            for name in extra_names
+        ):
+            raise ValueError("unexpected extra relay names")
+        for node in extras:
+            host, _ = endpoint(node)
+            if host == "localhost":
+                raise ValueError("extra relay must be remote")
     if independent is not None:
         host, port = endpoint(independent)
         local_ports = {config.get(key) for key in ("port", "mixed-port", "socks-port", "redir-port", "tproxy-port")}
@@ -141,9 +201,10 @@ def render(original, provider, independent=None):
         members.insert(1, INDEPENDENT)
         listeners_by_port.append((17894, INDEPENDENT))
     if "qp-global-jd" in config.get("proxy-providers", {}):
-        validate_shared(config, independent)
+        validate_shared(config, independent, extras)
         # Only the selector follows native failover. Keep all four probes pinned.
         members.insert(0, SHARED)
+    nodes.extend(dict(node) for node in extras)
     group = {"name": GROUP, "type": "select", "proxies": members}
     listeners = []
     rules = []
@@ -198,6 +259,10 @@ def main():
         help="Private single-node provider; defaults to telegram-independent.yaml next to --config.",
     )
     ap.add_argument(
+        "--dmit", "--extra-relays", dest="extras", type=Path,
+        help="Private extra relay nodes; defaults to dmit-relay.yaml next to --config.",
+    )
+    ap.add_argument(
         "--out",
         type=Path,
         help="Create a new private candidate. By default verify the existing overlay.",
@@ -209,7 +274,11 @@ def main():
         independent = None
         if args.independent is not None or os.path.lexists(path):
             independent = independent_node(path, args.config)
-        rendered = render(original, yaml.safe_load(args.provider.read_text()), independent)
+        dmit_path = args.extras or args.config.with_name("dmit-relay.yaml")
+        extras = []
+        if args.extras is not None or os.path.lexists(dmit_path):
+            extras = extra_nodes(dmit_path)
+        rendered = render(original, yaml.safe_load(args.provider.read_text()), independent, extras)
         if args.out:
             with os.fdopen(
                 os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w"
