@@ -385,3 +385,49 @@ def test_missing_provenance_after_legacy_day_still_fails(tmp_path):
     assert {"natural_schedule_provenance_missing", "natural_claim_provenance_missing"} <= set(
         window["failed_days"][0]["errors"]
     )
+
+
+def test_systemd_verifier_accepts_oneshot_activating_service_state():
+    from qp.research.dualengine import provenance
+
+    trigger = dt.datetime(2026, 12, 18, 18, 15, 1, tzinfo=CST)
+    checked = dt.datetime(2026, 12, 18, 18, 15, 3, tzinfo=CST)
+    timer = "qp-research-freeze-daily.timer"
+    service = "qp-job@research.freeze_daily.service"
+    properties = {
+        timer: {
+            "Id": timer,
+            "Unit": service,
+            "ActiveState": "active",
+            "Result": "success",
+            "LastTriggerUSec": trigger.isoformat(),
+            "LastTriggerUSecMonotonic": "123456",
+        },
+        service: {
+            "Id": service,
+            "ActiveState": "activating",
+            "Result": "success",
+            "InvocationID": "d" * 32,
+            "ExecMainStartTimestamp": trigger.isoformat(),
+            "Environment": "QP_TRIGGER=timer",
+        },
+    }
+    env = {"INVOCATION_ID": "d" * 32, "QP_TRIGGER": "timer"}
+    evidence = provenance.verify_systemd_schedule(
+        "freeze",
+        now=checked,
+        env=env,
+        properties_reader=properties.__getitem__,
+    )
+    assert evidence["verified"] is True
+    assert evidence["errors"] == []
+
+    inactive = dict(properties[service], ActiveState="inactive")
+    bad = provenance.verify_systemd_schedule(
+        "freeze",
+        now=checked,
+        env=env,
+        properties_reader=lambda unit: properties[timer] if unit == timer else inactive,
+    )
+    assert bad["verified"] is False
+    assert "service_not_active" in {item["code"] for item in bad["errors"]}

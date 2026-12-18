@@ -206,7 +206,10 @@ def verify_systemd_schedule(
 
     if service_props.get("Id") != spec.service_unit:
         errors.append(_error("service_unit_mismatch", f"expected {spec.service_unit}, got {service_props.get('Id')!r}"))
-    if require_service_active and service_props.get("ActiveState") != "active":
+    # qp-job@.service is Type=oneshot: systemd reports ActiveState=activating
+    # while ExecStart is running. Accept active/activating, but reject inactive,
+    # failed, deactivating, dead and any other non-running state.
+    if require_service_active and service_props.get("ActiveState") not in {"active", "activating"}:
         errors.append(_error("service_not_active", f"service ActiveState is {service_props.get('ActiveState')!r}"))
 
     service_start: dt.datetime | None = None
