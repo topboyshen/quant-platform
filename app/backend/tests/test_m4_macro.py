@@ -238,3 +238,79 @@ def test_risk_state_freshness():
     assert not macro.risk_state_is_fresh(now - 301, now=now)
     assert not macro.risk_state_is_fresh(now + 2, now=now)
     assert not macro.risk_state_is_fresh(None, now=now)
+
+
+def test_evaluate_risk_rejects_stale_source_timestamps():
+    now = 1_700_000_000.0
+    values = {"vix": 15.0, "us_10y": 4.0, "crude_oil": 70.0}
+    fresh = {"vix": now - 60, "us_10y": now - 60, "crude_oil": now - 60}
+    ok = macro.evaluate_risk(values, now=now, source_timestamps=fresh)
+    assert ok["level"] == "ok"
+
+    stale = {name: now - 30 * 86400 for name in values}
+    got = macro.evaluate_risk(values, now=now, source_timestamps=stale)
+    assert got["level"] == "warning"
+    assert got["vix"] is None and got["us_10y"] is None and got["crude_oil"] is None
+    assert sorted(got["missing_fields"]) == ["crude_oil", "us_10y", "vix"]
+
+    partial = macro.evaluate_risk(values, now=now, source_timestamps={**fresh, "crude_oil": now - 30 * 86400})
+    assert partial["level"] == "warning" and partial["missing_fields"] == ["crude_oil"]
+    assert partial["vix"] == 15.0 and partial["crude_oil"] is None
+
+
+def test_evaluate_risk_rejects_stale_cached_source_timestamps():
+    now = 1_700_000_000.0
+    previous = {
+        "vix": 15.0,
+        "us_10y": 4.0,
+        "crude_oil": 70.0,
+        "observed_at": {name: now - 60 for name in ("vix", "us_10y", "crude_oil")},
+        "source_timestamps": {name: now - 30 * 86400 for name in ("vix", "us_10y", "crude_oil")},
+    }
+    got = macro.evaluate_risk({}, previous_state=previous, now=now)
+    assert got["level"] == "warning"
+    assert got["cached_fields"] == []
+    assert sorted(got["missing_fields"]) == ["crude_oil", "us_10y", "vix"]
+
+
+def test_fetch_risk_values_rejects_stale_provider_quotes(monkeypatch):
+    now = 1_700_000_000.0
+    stale_meta = {
+        "source": "yahoo_chart_regular_market",
+        "source_timestamp": now - 30 * 86400,
+        "available_at": now,
+    }
+    monkeypatch.setattr(macro, "fetch_yahoo_value", lambda symbol, fetch_fn: (15.0, dict(stale_meta)))
+    monkeypatch.setattr(macro, "fetch_cboe_vix", lambda fetch_fn, now=None: (15.0, dict(stale_meta)))
+    monkeypatch.setattr(macro, "fetch_fred_value", lambda series, fetch_fn, now=None: (15.0, dict(stale_meta)))
+    got = macro.fetch_risk_values(now=now)
+    assert got["values"] == {"vix": None, "us_10y": None, "crude_oil": None}
+    assert sorted(got["missing_fields"]) == ["crude_oil", "us_10y", "vix"]
+
+    def fresh_yahoo(symbol, fetch_fn):
+        value = 15.0 if symbol == "^VIX" else 4.0 if symbol == "^TNX" else 70.0
+        return value, {
+            "source": "yahoo_chart_regular_market",
+            "source_timestamp": now - 60,
+            "available_at": now,
+        }
+
+    monkeypatch.setattr(macro, "fetch_yahoo_value", fresh_yahoo)
+    fresh = macro.fetch_risk_values(now=now)
+    assert fresh["missing_fields"] == []
+    assert fresh["values"] == {"vix": 15.0, "us_10y": 4.0, "crude_oil": 70.0}
+
+
+def test_fetch_yahoo_value_requires_source_timestamp():
+    payload = {
+        "chart": {
+            "result": [
+                {
+                    "meta": {"regularMarketPrice": 15.0},
+                    "indicators": {"quote": [{"close": [15.0]}]},
+                }
+            ]
+        }
+    }
+    with pytest.raises(ValueError, match="missing_source_timestamp"):
+        macro.fetch_yahoo_value("^VIX", lambda *a, **k: FakeResp(payload))

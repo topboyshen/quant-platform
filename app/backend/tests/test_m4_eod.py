@@ -656,6 +656,34 @@ def test_load_risk_state_refreshes_when_stale_and_fails_closed(engine, monkeypat
         session.commit()
 
 
+def test_load_risk_state_rejects_stale_provider_timestamps(engine, monkeypatch):
+    now = time.time() + 400 * 86400
+    fields = ("vix", "us_10y", "crude_oil")
+    fetched = {
+        "values": {"vix": 15.0, "us_10y": 4.0, "crude_oil": 70.0},
+        "sources": {name: "yahoo_chart_regular_market" for name in fields},
+        "source_timestamps": {name: now - 30 * 86400 for name in fields},
+        "observed_at": {name: now for name in fields},
+        "available_at": {name: now for name in fields},
+        "missing_fields": [],
+        "fetched_at": now,
+    }
+    from qp.signals import eod as eod_module
+
+    monkeypatch.setattr(eod_module, "fetch_risk_values", lambda fetch_fn, now=None: fetched)
+    with Session(engine) as session:
+        state = load_risk_state(
+            session,
+            now=now,
+            fetch_fn=lambda *a, **k: None,
+            override_path="/nonexistent/override.json",
+            publish=False,
+        )
+    assert state["level"] == "warning"
+    assert state["vix"] is None and state["us_10y"] is None and state["crude_oil"] is None
+    assert sorted(state["missing_fields"]) == ["crude_oil", "us_10y", "vix"]
+
+
 def test_run_eod_with_critical_risk_blocks_everything(engine):
     bars = weekly_cross_bars(offset_days=-140)
     day = bars[-1].date

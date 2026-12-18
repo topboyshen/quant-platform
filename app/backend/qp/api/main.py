@@ -185,16 +185,23 @@ def me(p: Principal = Depends(require_auth)) -> Principal:
 
 @app.get("/api/ops/jobs", dependencies=[Depends(require_scope("ops:read"))])
 def ops_jobs(p: Principal = Depends(require_auth), db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    # skipped_locked is a no-op attempt while another run holds the lock; it must not
+    # mask the real outcome of the job. One windowed query avoids a per-job round trip.
+    ranked = (
+        select(
+            JobRun.id.label("id"),
+            func.row_number().over(partition_by=JobRun.job_name, order_by=JobRun.id.desc()).label("rn"),
+        )
+        .where(JobRun.status != "skipped_locked")
+        .subquery()
+    )
+    latest = {
+        run.job_name: run
+        for run in db.execute(select(JobRun).join(ranked, ranked.c.id == JobRun.id).where(ranked.c.rn == 1)).scalars()
+    }
     out = []
     for d in db.execute(select(JobDef).order_by(JobDef.name)).scalars():
-        # skipped_locked is a no-op attempt while another run holds the lock; it must not
-        # mask the real outcome of the job.
-        last = db.execute(
-            select(JobRun)
-            .where(JobRun.job_name == d.name, JobRun.status != "skipped_locked")
-            .order_by(JobRun.id.desc())
-            .limit(1)
-        ).scalar_one_or_none()
+        last = latest.get(d.name)
         out.append(
             {
                 "name": d.name,

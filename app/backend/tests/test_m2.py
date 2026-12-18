@@ -450,3 +450,86 @@ def test_m2_unauth(client):
         "/api/ops/tokens",
     ):
         assert client.get(p).status_code == 401
+
+
+def test_ops_jobs_query_count_is_constant(engine):
+    from sqlalchemy import event
+
+    from qp.api.main import ops_jobs
+    from qp.models.ops import JobDef, JobRun
+
+    with Session(engine) as s:
+        for i in range(12):
+            name = f"test.query-count.{i}"
+            s.merge(JobDef(name=name, description="d", schedule_hint="h"))
+            s.add(JobRun(job_name=name, status="succeeded", trigger="manual", result={}))
+            s.add(JobRun(job_name=name, status="skipped_locked", trigger="manual", result={}))
+        s.commit()
+    statements: list[str] = []
+
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        if "ops.job_run" in statement or "ops.job_def" in statement:
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        with Session(engine) as s:
+            rows = ops_jobs(p=None, db=s)
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    try:
+        assert len(rows) >= 12
+        assert len(statements) <= 2, statements
+        by_name = {row["name"]: row for row in rows}
+        # skipped_locked must not mask the real outcome
+        assert by_name["test.query-count.0"]["last_status"] == "succeeded"
+        assert by_name["test.query-count.11"]["last_status"] == "succeeded"
+    finally:
+        with Session(engine) as s:
+            s.execute(delete(JobDef).where(JobDef.name.like("test.query-count.%")))
+            s.execute(delete(JobRun).where(JobRun.job_name.like("test.query-count.%")))
+            s.commit()
+
+
+def test_sync_job_defs_skips_unchanged_and_updates_only_changed(engine):
+    from dataclasses import replace
+
+    from sqlalchemy import event
+
+    from qp.jobs.registry import JOBS, JobSpec, sync_job_defs
+    from qp.models.ops import JobDef
+
+    name = "test.sync-job-defs"
+    spec = JobSpec(name=name, func=lambda ctx: {}, description="first", schedule_hint="hint", dedup=None)
+    JOBS[name] = spec
+    try:
+        sync_job_defs(engine)
+        with Session(engine) as s:
+            row = s.get(JobDef, name)
+            assert row is not None and row.description == "first"
+            initial_updated = row.updated_at
+        statements: list[str] = []
+
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement.lstrip().upper())
+
+        event.listen(engine, "before_cursor_execute", capture)
+        try:
+            sync_job_defs(engine)
+        finally:
+            event.remove(engine, "before_cursor_execute", capture)
+        assert not any(stmt.startswith(("UPDATE", "INSERT")) for stmt in statements), statements
+        with Session(engine) as s:
+            assert s.get(JobDef, name).updated_at == initial_updated
+
+        JOBS[name] = replace(spec, description="second")
+        sync_job_defs(engine)
+        with Session(engine) as s:
+            row = s.get(JobDef, name)
+            assert row.description == "second"
+            assert row.updated_at > initial_updated
+    finally:
+        JOBS.pop(name, None)
+        with Session(engine) as s:
+            s.execute(delete(JobDef).where(JobDef.name == name))
+            s.commit()
