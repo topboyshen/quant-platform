@@ -6,6 +6,7 @@ PathChanged=/etc/mihomo/config.yaml
 PathChanged=/etc/mihomo/subscription-1x.yaml
 PathChanged=/etc/mihomo/home04-relay.yaml
 PathChanged=/etc/mihomo/telegram-independent.yaml
+PathChanged=/etc/mihomo/dmit-relay.yaml
 Unit=qp-telegram-routes.service
 
 [Install]

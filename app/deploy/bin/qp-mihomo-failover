@@ -16,6 +16,8 @@ PRIMARY = "subscription-1x"
 BACKUP = "qp-global-jd"
 TG_PRIMARY = "📲 Telegram"
 TG = "QP-Telegram"
+TELEGRAM_NODES = frozenset({"QP-TG-JP", "QP-TG-SG", "QP-TG-Independent"})
+SPECIAL = {"DIRECT", "REJECT", "GLOBAL", "PASS", "MATCH"}
 CHECK = {
     "url": "https://www.google.com/generate_204",
     "interval": 30,
@@ -44,14 +46,37 @@ def field(node, name):
     return value
 
 
-def group_config(group):
+def extra_relays(cfg):
+    proxies = cfg.get("proxies")
+    if proxies is None:
+        return []
+    if not isinstance(proxies, list):
+        raise ValueError("unexpected static proxies")
+    names = []
+    for node in proxies:
+        if not isinstance(node, dict):
+            raise ValueError("unexpected static proxy")
+        name = node.get("name")
+        if not isinstance(name, str) or not name or not name.isprintable() or name in names:
+            raise ValueError("unexpected static proxy name")
+        names.append(name)
+    extras = [name for name in names if name not in TELEGRAM_NODES]
+    if len(set(extras)) != len(extras) or set(extras) & (SPECIAL | {name for name in names if name.startswith("QP-")}):
+        raise ValueError("unexpected extra relay")
+    return extras
+
+
+def group_config(group, extras=()):
     name = group["name"]
     if name in (TG_PRIMARY, TG):
         return group
     if name in (MAIN, UPDATE):
         if group.get("use") not in ([PRIMARY], [PRIMARY, BACKUP]):
             raise ValueError("unexpected provider order")
-        if any(group.get(k) for k in ("proxies", "include-all", "include-all-proxies",
+        members = group.get("proxies") or []
+        if (members != list(extras)) if name == MAIN else bool(members):
+            raise ValueError("unexpected fallback members")
+        if any(group.get(k) for k in ("include-all", "include-all-proxies",
                                      "include-all-providers", "exclude-filter", "exclude-type")):
             raise ValueError("unexpected fallback members")
         # The old subscription-update filter matched only the Hong Kong node.
@@ -60,8 +85,11 @@ def group_config(group):
         raise ValueError("unknown business group")
     if any(group.get(k) for k in ("include-all", "include-all-proxies", "include-all-providers")):
         raise ValueError("unmanaged proxy members")
-    members = list(group.get("proxies", []))
-    if set(members) - {MAIN, "DIRECT", "REJECT"}:
+    raw_members = group.get("proxies", [])
+    if not isinstance(raw_members, list):
+        raise ValueError("unexpected business route")
+    members = list(raw_members)
+    if set(members) - {MAIN, "DIRECT", "REJECT", *extras}:
         raise ValueError("unexpected business route")
     if MAIN not in members and group.get("use"):
         members.append(MAIN)
@@ -106,8 +134,11 @@ def render(text):
     names = {g["name"] for g in groups}
     if len(names) != len(groups) or not {TG, TG_PRIMARY, MAIN, UPDATE} <= names:
         raise ValueError("unexpected group layout")
+    extras = extra_relays(cfg)
+    if set(extras) & (names | SPECIAL | {TG_PRIMARY, TG}):
+        raise ValueError("unexpected extra relay")
     for index, group in enumerate(groups):
-        new = group_config(group)
+        new = group_config(group, extras)
         if new != group:
             replace(field(root, "proxy-groups").value[index], new)
             groups[index] = new
@@ -160,23 +191,33 @@ def controller(path):
         conn.close()
 
 
-def verify_runtime(groups, providers):
+def verify_runtime(groups, providers, extras=()):
     # A cached override can survive even when the selected node no longer exists.
+    static = []
+    for name in extras:
+        node = groups.get(name)
+        if not isinstance(node, dict) or type(node.get("alive")) is not bool or "all" in node:
+            raise RuntimeError("Missing static relay health")
+        static.append({"name": name, "alive": node["alive"]})
     nodes = []
     for key in (PRIMARY, BACKUP):
         (node,) = providers[key]["proxies"]
         nodes.append(node)
-    names = [node["name"] for node in nodes]
-    expected = next((node["name"] for node in nodes if node["alive"]), None)
-    if not expected or len(set(names)) != 2:
+    provider_names = [node["name"] for node in nodes]
+    names = [node["name"] for node in static] + provider_names
+    expected = next((node["name"] for node in [*static, *nodes] if node["alive"]), None)
+    expected_update = next((node["name"] for node in nodes if node["alive"]), None)
+    if not expected or not expected_update or len(set(names)) != len(names):
         raise RuntimeError("No usable HK/JD fallback pair")
     for name in (MAIN, UPDATE):
         group = groups[name]
-        if group["type"] != "Fallback" or group["all"] != names:
+        group_names = names if name == MAIN else provider_names
+        group_expected = expected if name == MAIN else expected_update
+        if group["type"] != "Fallback" or group["all"] != group_names:
             raise RuntimeError(f"Unexpected runtime members in {name}")
         if group["fixed"] != "":
             raise RuntimeError(f"Manual override in {name} prevents automatic selection")
-        if group["now"] != expected:
+        if group["now"] != group_expected:
             raise RuntimeError(f"Selected route in {name} disagrees with relay health")
 
 
@@ -198,7 +239,8 @@ def main():
         elif args.runtime:
             if controller("/configs")["mode"].lower() != "rule":
                 sys.exit("Mihomo is not in rule mode")
-            verify_runtime(controller("/proxies")["proxies"], controller("/providers/proxies")["providers"])
+            extras = extra_relays(yaml.load(candidate, Loader=Loader))
+            verify_runtime(controller("/proxies")["proxies"], controller("/providers/proxies")["providers"], extras)
             print("Verified live fallback order, current routes and absence of manual overrides")
     except RuntimeError as exc:
         sys.exit(str(exc))

@@ -5,7 +5,7 @@ Mihomo 保持 Rule 模式，主机 HTTP、SOCKS5 和 Docker 网关 HTTP 共用�
 
 | 流量 | 策略 |
 | --- | --- |
-| 普通代理和兜底代理 | `🦄 独角兽` 按香港、京东云顺序自动选择健康线路 |
+| 普通代理和兜底代理 | `🦄 独角兽` 按香港、京东云顺序自动选择健康线路；配置 `dmit-relay.yaml` 时 DMIT 两节点优先，随后香港、京东云 |
 | 订阅更新出口 | 使用相同的主备顺序。下载仍需手动授权和按需触发 |
 | Telegram 网页和其他非 Bot 规则 | 13 条原来固定经过香港的规则改用普通代理组 |
 | `api.telegram.org` | 默认跟随普通主备组，保留 [Bot API 四路探针](TELEGRAM-EGRESS-HA.md)，仅专项接管后执行 5 分钟防抖 |
@@ -29,6 +29,20 @@ Mihomo 保持 Rule 模式，主机 HTTP、SOCKS5 和 Docker 网关 HTTP 共用�
 京东云节点名沿用 `jd-telegram`。专用服务 `qp-telegram-jd.service` 经 SSH 将本机端口
 转到京东云的 Mihomo HTTP 代理，最终出口由京东云的规则决定。两条中继仍共用腾讯云本机
 Mihomo 和一家上游节点商。停用京东云隧道会同时影响普通业务和 Bot API 备线。
+
+### 额外优先线路（DMIT）
+
+2026 年 12 月 18 日接入可选的两条 DMIT 私有节点，配置细节与验证见
+[DMIT-RELAY-2026-12-18.md](DMIT-RELAY-2026-12-18.md)。
+
+- 私密节点文件 `/etc/mihomo/dmit-relay.yaml`（`root:mihomo 0640`，不入库）只含
+  `proxies:` 列表。`qp-telegram-routes` 默认读取它（或用 `--dmit` 指定），验证后追加到
+  生成的顶层 `proxies:`，不加入 `QP-Telegram` 选择器，四路固定探测端口和规则不变。
+- `🦄 独角兽` 保留两个 provider，并以 `proxies: [DMIT-LAX-REALITY, DMIT-LAX-Hy2]` 声明前置
+  成员；运行顺序是 DMIT 两节点、香港、京东云。`订阅更新出口` 仍只用香港和京东云。
+  `🔎 OpenAI` 选择器可引用额外中继节点，默认首选 DMIT。
+- `qp-telegram-routes`、`qp-mihomo-failover` 校验成员顺序与运行时健康；`qp-telegram-routes.path`
+  监控 `dmit-relay.yaml`。修改该文件或共享组成员后，先运行校验器，再按“重建与回退”热加载。
 
 ## 验收与复查
 
