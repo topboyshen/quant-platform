@@ -16,6 +16,7 @@ from _research_validation_support import TARGET_CODES, build_validation_dataset,
 from qp.jobs.registry import JOBS  # noqa: E402
 from qp.research.freeze.reader import verify_frozen_dataset  # noqa: E402
 from qp.research.natural import (  # noqa: E402
+    NaturalBuildError,
     NaturalSourceError,
     build_risk_days,
     fetch_daily_bars,
@@ -260,29 +261,73 @@ def test_natural_weekly_events_and_risk_days_are_deterministic(tmp_path):
             assert row["allowed_dates"] == ""
 
 
-def test_missing_adjust_factor_suffix_falls_back_to_raw(tmp_path):
+def test_missing_adjust_factor_suffix_fails_closed_instead_of_raw_fallback(tmp_path):
     codes = ("510300", "510500", "159915")
     days = _weekdays(dt.date(2020, 1, 2), dt.date(2020, 3, 31))
     bars = _synthetic_bars(codes, days)
     raw_510300, qfq_510300 = bars["510300"]
-    # Drop the last adjust row: freeze uses the documented raw-price fallback.
     qfq_510300 = dict(qfq_510300)
-    missing_day = max(qfq_510300)
-    del qfq_510300[missing_day]
+    del qfq_510300[max(qfq_510300)]
     bars["510300"] = (raw_510300, qfq_510300)
-    result = run_daily_freeze(
-        as_of=days[-1],
-        root=tmp_path / "natural-fallback",
-        open_dates=days,
-        bars_by_code=bars,
-        macro=_macro(_weekdays(dt.date(2019, 1, 2), days[-1])),
-        window_start=days[0],
-        calendar_start=days[0],
-        targets=tuple(target for target in TARGETS if target.code in codes),
-    )
-    assert result["ok"] is True
-    assert "missing_adjust_record" in result["warnings"]
-    assert verify_frozen_dataset(result["path"])["ok"] is True
+    root = tmp_path / "natural-fallback"
+    with pytest.raises(NaturalBuildError):
+        run_daily_freeze(
+            as_of=days[-1],
+            root=root,
+            open_dates=days,
+            bars_by_code=bars,
+            macro=_macro(_weekdays(dt.date(2019, 1, 2), days[-1])),
+            window_start=days[0],
+            calendar_start=days[0],
+            targets=tuple(target for target in TARGETS if target.code in codes),
+        )
+    assert not (root / "datasets" / days[-1].isoformat()).exists()
+    assert not (root / "sources" / days[-1].isoformat()).exists()
+
+
+def test_natural_builder_rejects_qfq_lag_instead_of_splicing_raw(tmp_path):
+    codes = ("510300", "510500", "159915")
+    days = _weekdays(dt.date(2020, 1, 2), dt.date(2020, 3, 31))
+    bars = _synthetic_bars(codes, days)
+    raw_510300, qfq_510300 = bars["510300"]
+    qfq_510300 = dict(qfq_510300)
+    del qfq_510300[max(qfq_510300)]
+    bars["510300"] = (raw_510300, qfq_510300)
+    root = tmp_path / "natural-qfq-lag"
+    with pytest.raises(NaturalBuildError):
+        run_daily_freeze(
+            as_of=days[-1],
+            root=root,
+            open_dates=days,
+            bars_by_code=bars,
+            macro=_macro(_weekdays(dt.date(2019, 1, 2), days[-1])),
+            window_start=days[0],
+            calendar_start=days[0],
+            targets=tuple(target for target in TARGETS if target.code in codes),
+        )
+    assert not (root / "datasets" / days[-1].isoformat()).exists()
+    assert not (root / "sources" / days[-1].isoformat()).exists()
+
+
+def test_fetch_tencent_bars_rejects_qfq_lag_suffix(tmp_path):
+    from qp.research.natural import builder as builder_module
+
+    start = dt.date(2026, 12, 1)
+    end = dt.date(2026, 12, 2)
+    raw_rows = [
+        ["2026-12-01", "1.000", "1.010", "1.020", "0.990", "1000.000"],
+        ["2026-12-02", "1.010", "1.020", "1.030", "1.000", "1100.000"],
+    ]
+    qfq_rows = [["2026-12-01", "2.000", "2.020", "2.040", "1.980", "1000.000"]]
+
+    def fake_fetcher(url, *, params=None, **kwargs):
+        symbol = params["param"].split(",")[0]
+        rows = raw_rows if url == TENCENT_RAW_URL else qfq_rows
+        key = "day" if url == TENCENT_RAW_URL else "qfqday"
+        return _FakeResp({"data": {symbol: {key: rows}}})
+
+    with pytest.raises(NaturalSourceError):
+        builder_module.fetch_tencent_bars("510300", start, end, fetch_fn=fake_fetcher)
 
 
 def test_freeze_daily_job_registration_and_timer_template():

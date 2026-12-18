@@ -233,12 +233,13 @@ def fetch_tencent_bars(
     entry = data.get(symbol) if isinstance(data, Mapping) else None
     qfq_key = "qfqday" if isinstance(entry, Mapping) and entry.get("qfqday") else "day"
     qfq = _parse_kline_rows(qfq_payload, symbol=symbol, key=qfq_key, start=start, end=end)
-    if not set(qfq) <= set(raw):
-        extra = sorted(set(qfq) - set(raw))[:3]
-        raise NaturalSourceError(f"tencent qfq has dates absent from raw for {code}: {extra}")
-    raw_only = set(raw) - set(qfq)
-    if raw_only and min(raw_only) <= max(qfq):
-        raise NaturalSourceError(f"tencent raw/qfq has interior date gaps for {code}: {sorted(raw_only)[:3]}")
+    if set(raw) != set(qfq):
+        raw_only = sorted(set(raw) - set(qfq))[:3]
+        qfq_only = sorted(set(qfq) - set(raw))[:3]
+        raise NaturalSourceError(
+            f"tencent raw/qfq date mismatch for {code}: raw_only={raw_only} qfq_only={qfq_only}; "
+            "refusing cross-basis price fallback"
+        )
     return raw, qfq
 
 
@@ -246,21 +247,20 @@ def effective_bars(
     raw: Mapping[dt.date, BarValues],
     qfq: Mapping[dt.date, BarValues],
 ) -> dict[dt.date, BarValues]:
-    """Effective prices under the frozen price-basis rule: adj_* when present else raw."""
+    """Effective prices for the natural pipeline: require complete adjusted bars."""
 
+    if set(raw) != set(qfq):
+        raise NaturalBuildError("raw/qfq dates differ; refusing cross-basis price splice")
     out: dict[dt.date, BarValues] = {}
     for day, values in raw.items():
-        adjusted = qfq.get(day)
-        if adjusted is None:
-            out[day] = values
-        else:
-            out[day] = BarValues(
-                open=adjusted.open,
-                high=adjusted.high,
-                low=adjusted.low,
-                close=adjusted.close,
-                volume=values.volume,
-            )
+        adjusted = qfq[day]
+        out[day] = BarValues(
+            open=adjusted.open,
+            high=adjusted.high,
+            low=adjusted.low,
+            close=adjusted.close,
+            volume=values.volume,
+        )
     return out
 
 
@@ -578,6 +578,10 @@ def _write_snapshot(
             raw, qfq = bars_by_code[code]
             if not raw:
                 raise NaturalBuildError(f"empty bars for target {code}")
+            if set(raw) != set(qfq):
+                raise NaturalBuildError(
+                    f"{code}: raw/qfq dates differ; refusing cross-basis price splice in natural snapshot"
+                )
             for bar_day in sorted(raw):
                 values = raw[bar_day]
                 amount = values.close * values.volume * 100.0
@@ -595,22 +599,21 @@ def _write_snapshot(
                         "tencent_day",
                     ),
                 )
-                adjusted = qfq.get(bar_day)
-                if adjusted is not None:
-                    connection.execute(
-                        "INSERT INTO adjust_factor VALUES (?,?,?,?,?,?,?,?,?)",
-                        (
-                            code,
-                            bar_day.isoformat(),
-                            1.0,
-                            adjusted.close,
-                            adjusted.open,
-                            adjusted.high,
-                            adjusted.low,
-                            1.0,
-                            "tencent_qfq",
-                        ),
-                    )
+                adjusted = qfq[bar_day]
+                connection.execute(
+                    "INSERT INTO adjust_factor VALUES (?,?,?,?,?,?,?,?,?)",
+                    (
+                        code,
+                        bar_day.isoformat(),
+                        1.0,
+                        adjusted.close,
+                        adjusted.open,
+                        adjusted.high,
+                        adjusted.low,
+                        1.0,
+                        "tencent_qfq",
+                    ),
+                )
             first_bar = min(raw).isoformat()
             last_bar = max(raw).isoformat()
             connection.execute(
