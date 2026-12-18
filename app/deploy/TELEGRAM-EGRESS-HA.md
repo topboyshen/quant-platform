@@ -163,17 +163,14 @@ systemctl is-active qp-telegram-egress.timer
    即使另外三条均可用，运维页的 `telegram.egress.routes` 也会标红。
    需要回退时恢复三条线路的配置及对应开关，再核对一次生产采样。
 
-当前生产应用为 `0.3.155-research-r10-0a519fff`，尚未包含本分支的原生四路校验器。`qp-job@ops.telegram_egress.service`
-通过 `20-jd-independent.conf` 只读挂载 `/usr/local/lib/qp-telegram-jd-0.3.150` 中的四路模块；
-`qp-telegram-routes.service` 的 `20-jd-independent.conf` 覆盖 `ExecStart`，直接执行
-`/usr/local/lib/qp-telegram-jd-0.3.150/qp-telegram-routes`，不绑定具体 release 路径，
-避免 `/opt/qp/current` 升级后回落执行旧版三路校验器（2026-12-17 故障：0.3.155 激活后
-drop-in 仍绑定旧 `0.3.150` release 路径，校验器与四路配置不一致）。独立开关位于探针的
-同名配置中。`qp-telegram-routes.path` 的同名配置监控新增节点文件。未替换共享虚拟环境或
-重启应用 API。
-
-升级到原生四路版本后，先确认新发布包含四路模块、校验器和路径监控，保留探针环境开关，
-再移除旧版只读挂载及冗余的路径配置，重新加载 systemd 并核对自然分钟样本。清理旧发布前完成迁移。
+当前发布已包含原生四路模块、校验器和路径监控。旧版 `/usr/local/lib/qp-telegram-jd-0.3.150`
+只读挂载和覆盖 `qp-telegram-routes.service` `ExecStart` 的 `20-jd-independent.conf` 已移除；
+该覆盖层曾在 2026-12-17 为规避 0.3.155 升级后的旧三路校验器而保留（drop-in 仍绑定旧
+`0.3.150` release 路径，校验器与四路配置不一致），原生版本上线后不再需要。独立开关位于
+`qp-job@ops.telegram_egress.service.d/20-jd-independent.conf`；`qp-telegram-routes.path`
+监控 `telegram-independent.yaml` 与 `dmit-relay.yaml` 等节点文件。后续升级只需确认新发布
+包含四路模块、校验器和路径监控，保留探针环境开关，重新加载 systemd 并核对自然分钟样本。
+清理旧发布前完成迁移。
 移除京东云备线前，先按 [Mihomo 主备回退步骤](MIHOMO-FAILOVER.md) 解除普通业务对京东云的引用。
 再确认主线可用，暂停该探针定时器与路径监控，移开独立节点文件，
 移除对应的三个服务及路径配置片段，重新加载 systemd。对照配置后恢复三路，保留后续无关修改。
