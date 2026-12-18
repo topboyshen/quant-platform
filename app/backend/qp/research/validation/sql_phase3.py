@@ -74,7 +74,18 @@ joined AS (
            eb.open AS entry_open,
            xb.code AS exit_bar_code,
            xb.close AS exit_close,
-           CASE WHEN eb.code IS NOT NULL AND xb.code IS NOT NULL THEN TRUE ELSE FALSE END AS bars_present
+           CASE
+             WHEN eb.code IS NOT NULL AND xb.code IS NOT NULL
+              AND eb.open IS NOT NULL AND isfinite(eb.open) AND eb.open > 0
+              AND eb.high IS NOT NULL AND isfinite(eb.high) AND eb.high > 0
+              AND eb.low IS NOT NULL AND isfinite(eb.low) AND eb.low > 0
+              AND eb.close IS NOT NULL AND isfinite(eb.close) AND eb.close > 0
+              AND xb.open IS NOT NULL AND isfinite(xb.open) AND xb.open > 0
+              AND xb.high IS NOT NULL AND isfinite(xb.high) AND xb.high > 0
+              AND xb.low IS NOT NULL AND isfinite(xb.low) AND xb.low > 0
+              AND xb.close IS NOT NULL AND isfinite(xb.close) AND xb.close > 0
+             THEN TRUE ELSE FALSE
+           END AS bars_present
     FROM dated d
     LEFT JOIN cal ec ON ec.idx = d.entry_idx
     LEFT JOIN bars_adjusted eb ON eb.code = d.code AND eb.date = ec.date

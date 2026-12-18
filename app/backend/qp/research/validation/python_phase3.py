@@ -8,6 +8,8 @@ recomputation protocol; the frozen script file is not modified.
 from __future__ import annotations
 
 import datetime as dt
+import math
+from collections import defaultdict
 from contextlib import contextmanager
 from typing import Any
 
@@ -233,6 +235,50 @@ def _patched_window(qa: Any, start: dt.date, end: dt.date):
         qa.BAR_END = original_bar_end
 
 
+def load_phase3_bars(connection: Any, qa: Any, window_end: dt.date) -> dict[str, dict[dt.date, Any]]:
+    """Load bars with the frozen price-basis rule (adj_* when a record exists else raw).
+
+    The frozen script's loader coalesces NULL adjusted fields back to raw prices and
+    hard-codes BAR_END; this adapter preserves NULL-by-basis and extends only the
+    upper date bound to the verified dataset window. A bar with any non-usable OHLC
+    field is treated as absent (missing_price) in both engines.
+    """
+
+    upper = max(str(qa.BAR_END), window_end.isoformat())
+    codes = sorted({target.code for target in qa.TARGETS} | {qa.BENCHMARK_CODE})
+    placeholders = ",".join("?" for _ in codes)
+    query = f"""
+        select b.code, b.date,
+               case when a.code is null then b.open else a.adj_open end,
+               case when a.code is null then b.high else a.adj_high end,
+               case when a.code is null then b.low else a.adj_low end,
+               case when a.code is null then b.close else a.adj_close end,
+               b.volume
+        from bar b
+        left join adjust_factor a on a.code = b.code and a.date = b.date
+        where b.code in ({placeholders}) and b.date between ? and ?
+        order by b.code, b.date
+    """
+    rows = connection.execute(query, (*codes, str(qa.BAR_START), upper)).fetchall()
+    bars: dict[str, dict[dt.date, Any]] = defaultdict(dict)
+    for code, stamp, open_, high, low, close, volume in rows:
+        values = (open_, high, low, close, volume)
+        if any(value is None or not math.isfinite(float(value)) for value in values):
+            continue
+        if any(float(value) <= 0 for value in values[:4]) or float(volume) < 0:
+            continue
+        day = qa.parse_date(stamp)
+        bars[str(code)][day] = qa.Bar(
+            date=day,
+            open=float(open_),
+            high=float(high),
+            low=float(low),
+            close=float(close),
+            volume=float(volume),
+        )
+    return dict(bars)
+
+
 def run_phase3_python(dataset: FrozenDataset | Any) -> dict[str, Any]:
     handle = as_dataset(dataset)
     modules = research_modules()
@@ -247,7 +293,7 @@ def run_phase3_python(dataset: FrozenDataset | Any) -> dict[str, Any]:
     try:
         with _patched_window(qa, window_start, window_end):
             calendar = [day for day in qa.load_calendar(connection) if window_start <= day <= window_end]
-            bars = qa.load_bars(connection)
+            bars = load_phase3_bars(connection, qa, window_end)
     finally:
         connection.close()
     if not calendar:

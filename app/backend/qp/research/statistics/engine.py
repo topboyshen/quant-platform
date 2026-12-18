@@ -1112,7 +1112,7 @@ def validate_recomputation_report(report: Mapping[str, Any]) -> None:
     verification = report.get("verification")
     if not isinstance(verification, Mapping):
         raise StatisticsInputError("recomputation report lacks verification metadata")
-    for case in ("c3", "c13"):
+    for case in ("c3", "c13", "phase4", "phase3"):
         entry = verification.get(case)
         if not isinstance(entry, Mapping) or entry.get("accepted") is not True:
             raise StatisticsInputError(f"recomputation report verification is not accepted for {case}")

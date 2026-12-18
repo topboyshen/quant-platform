@@ -7,8 +7,9 @@ assembles that dataset from the production data sources only:
 * raw ETF daily bars and forward-adjusted (qfq) bars from Tencent's public
   kline endpoints for the immutable 40-ETF pool (``qp.signals.universe.TARGETS``);
 * the production ``market.trading_day`` calendar (``origin="qp"``);
-* daily macro closes from Yahoo Finance (^VIX, ^TNX, CL=F) used by the frozen
-  weekly-MACD risk gate (same upstream symbols and alignment as phase-2 replay);
+* daily macro closes from FRED (VIXCLS, DGS10, DCOILWTICO) used by the frozen
+  weekly-MACD risk gate with prior-close alignment; the published CSV carries no
+  intraday open, so the optional day-open ambiguity flag stays false;
 * weekly MACD golden-cross events recomputed from the frozen adjusted bars and
   the frozen ``qp.signals.indicators`` / ``qp.signals.risk`` rules.
 

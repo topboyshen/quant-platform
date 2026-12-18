@@ -753,6 +753,8 @@ def run_c13_sql(
     handle = as_dataset(dataset)
     params = dict(C13_PARAMETERS if parameters is None else C13_PARAMETERS | dict(parameters))
     window = handle.manifest["parameters"]["research_window"]
+    if str(window["end"]) > str(params.get("bar_end", "2026-12-31")):
+        params = {**params, "bar_end": str(window["end"])}
     output_rows: list[dict[str, Any]] = []
     query_hashes: dict[str, str] = {}
     with handle.connect() as connection:
