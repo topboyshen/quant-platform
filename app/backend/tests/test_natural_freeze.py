@@ -330,6 +330,99 @@ def test_fetch_tencent_bars_rejects_qfq_lag_suffix(tmp_path):
         builder_module.fetch_tencent_bars("510300", start, end, fetch_fn=fake_fetcher)
 
 
+def test_fetch_tencent_bars_pages_qfq_past_endpoint_row_cap(monkeypatch):
+    from qp.research.natural import builder as builder_module
+
+    days = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 11, 13))
+    start, end = days[0], days[-1]
+    raw_rows = [[day.isoformat(), "1.000", "1.010", "1.020", "0.990", "1000.000"] for day in days]
+    qfq_history = [[day.isoformat(), "2.000", "2.020", "2.040", "1.980", "1000.000"] for day in days]
+    qfq_params: list[str] = []
+
+    def fake_fetcher(url, *, params=None, **kwargs):
+        symbol = params["param"].split(",")[0]
+        if url == builder_module.TENCENT_RAW_URL:
+            return _FakeResp({"data": {symbol: {"day": raw_rows}}})
+        qfq_params.append(params["param"])
+        _, _, _, end_text, count_text, _ = params["param"].split(",")
+        eligible = [row for row in qfq_history if row[0] <= end_text]
+        # Model Tencent's 640-row date-range cap: at most four rows per response.
+        return _FakeResp({"data": {symbol: {"qfqday": eligible[-min(int(count_text), 4) :]}}})
+
+    monkeypatch.setattr(builder_module, "QFQ_PAGE_SIZE", 4, raising=False)
+    raw, qfq = builder_module.fetch_tencent_bars("510300", start, end, fetch_fn=fake_fetcher)
+    assert set(raw) == set(qfq) == set(days)
+    assert qfq[days[0]].close == 2.02
+    assert qfq_params[0] == f"sh510300,day,,{end.isoformat()},4,qfq"
+    assert len(qfq_params) == 3
+    ends = [param.split(",")[3] for param in qfq_params]
+    assert ends == sorted(ends, reverse=True) and len(set(ends)) == 3
+
+
+def test_fetch_tencent_bars_accepts_day_key_in_paged_qfq(monkeypatch):
+    from qp.research.natural import builder as builder_module
+
+    days = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 11, 6))
+    start, end = days[0], days[-1]
+    rows = [[day.isoformat(), "2.000", "2.020", "2.040", "1.980", "1000.000"] for day in days]
+
+    def fake_fetcher(url, *, params=None, **kwargs):
+        symbol = params["param"].split(",")[0]
+        if url == builder_module.TENCENT_RAW_URL:
+            return _FakeResp({"data": {symbol: {"day": rows}}})
+        _, _, _, end_text, count_text, _ = params["param"].split(",")
+        eligible = [row for row in rows if row[0] <= end_text]
+        # Model Tencent's date-range row cap: at most three rows per response.
+        return _FakeResp({"data": {symbol: {"day": eligible[-min(int(count_text), 3) :]}}})
+
+    monkeypatch.setattr(builder_module, "QFQ_PAGE_SIZE", 3, raising=False)
+    raw, qfq = builder_module.fetch_tencent_bars("510300", start, end, fetch_fn=fake_fetcher)
+    assert set(raw) == set(qfq) == set(days)
+
+
+def test_fetch_tencent_bars_rejects_qfq_history_missing_older_pages(monkeypatch):
+    from qp.research.natural import builder as builder_module
+
+    days = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 11, 13))
+    start, end = days[0], days[-1]
+    raw_rows = [[day.isoformat(), "1.000", "1.010", "1.020", "0.990", "1000.000"] for day in days]
+    # Tencent qfq only serves the newest six sessions; older history is missing.
+    qfq_history = [[day.isoformat(), "2.000", "2.020", "2.040", "1.980", "1000.000"] for day in days[4:]]
+
+    def fake_fetcher(url, *, params=None, **kwargs):
+        symbol = params["param"].split(",")[0]
+        if url == builder_module.TENCENT_RAW_URL:
+            return _FakeResp({"data": {symbol: {"day": raw_rows}}})
+        _, _, _, end_text, count_text, _ = params["param"].split(",")
+        eligible = [row for row in qfq_history if row[0] <= end_text]
+        # Model Tencent's 640-row date-range cap: at most four rows per response.
+        return _FakeResp({"data": {symbol: {"qfqday": eligible[-min(int(count_text), 4) :]}}})
+
+    monkeypatch.setattr(builder_module, "QFQ_PAGE_SIZE", 4, raising=False)
+    with pytest.raises(NaturalSourceError, match="date mismatch"):
+        builder_module.fetch_tencent_bars("510300", start, end, fetch_fn=fake_fetcher)
+
+
+def test_fetch_tencent_bars_rejects_non_advancing_qfq_pages(monkeypatch):
+    from qp.research.natural import builder as builder_module
+
+    days = _weekdays(dt.date(2026, 11, 2), dt.date(2026, 11, 13))
+    start, end = days[0], days[-1]
+    raw_rows = [[day.isoformat(), "1.000", "1.010", "1.020", "0.990", "1000.000"] for day in days]
+    # Server ignores the end cursor and always returns the same newest page.
+    newest = [[day.isoformat(), "2.000", "2.020", "2.040", "1.980", "1000.000"] for day in days[-4:]]
+
+    def fake_fetcher(url, *, params=None, **kwargs):
+        symbol = params["param"].split(",")[0]
+        if url == builder_module.TENCENT_RAW_URL:
+            return _FakeResp({"data": {symbol: {"day": raw_rows}}})
+        return _FakeResp({"data": {symbol: {"qfqday": newest}}})
+
+    monkeypatch.setattr(builder_module, "QFQ_PAGE_SIZE", 4, raising=False)
+    with pytest.raises(NaturalSourceError, match="did not advance"):
+        builder_module.fetch_tencent_bars("510300", start, end, fetch_fn=fake_fetcher)
+
+
 def test_freeze_daily_job_registration_and_timer_template():
     from qp.jobs import research as _research_jobs  # noqa: F401
 

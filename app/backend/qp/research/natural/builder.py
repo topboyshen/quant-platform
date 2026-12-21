@@ -57,7 +57,13 @@ CST = dt.timezone(dt.timedelta(hours=8))
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
 
 TENCENT_RAW_URL = "https://web.ifzq.gtimg.cn/appstock/app/kline/kline"
-TENCENT_QFQ_URL = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
+# Tencent's web fqkline/get endpoint caps date-range responses at 640 rows
+# and can serve stale cached ranges.  The proxy newfqkline/get endpoint
+# returns fresh qfq rows counted back from an explicit end date, so qfq
+# history is paged in bounded requests and still required to match raw.
+TENCENT_QFQ_URL = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+QFQ_PAGE_SIZE = 650
+QFQ_MAX_PAGES = 20
 FRED_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv"
 FRED_SERIES = {"vix": "VIXCLS", "us_10y": "DGS10", "crude_oil": "DCOILWTICO"}
 FRED_START = "2019-01-01"
@@ -158,6 +164,36 @@ def _fetch_with_retry(
     raise NaturalSourceError(f"{source} fetch failed: {type(last_error).__name__}: {last_error}") from last_error
 
 
+def _kline_entries(payload: Any, *, symbol: str, key: str) -> list[Any]:
+    if not isinstance(payload, Mapping):
+        raise NaturalSourceError(f"tencent response is not an object for {symbol}")
+    data = payload.get("data")
+    entry = data.get(symbol) if isinstance(data, Mapping) else None
+    rows = entry.get(key) if isinstance(entry, Mapping) else None
+    if not isinstance(rows, list) or not rows:
+        raise NaturalSourceError(f"tencent {key} rows missing for {symbol}")
+    return rows
+
+
+def _parse_kline_row(raw: Any, *, symbol: str, key: str) -> tuple[dt.date, BarValues]:
+    if not isinstance(raw, (list, tuple)) or len(raw) < 6:
+        raise NaturalSourceError(f"tencent {key} malformed row for {symbol}")
+    try:
+        day = dt.date.fromisoformat(str(raw[0])[:10])
+        open_, close, high, low, volume = (float(raw[index]) for index in (1, 2, 3, 4, 5))
+    except (TypeError, ValueError) as exc:
+        raise NaturalSourceError(f"tencent {key} invalid values for {symbol}: {raw!r}") from exc
+    if (
+        not all(math.isfinite(value) for value in (open_, close, high, low, volume))
+        or min(open_, close, high, low) <= 0
+        or volume < 0
+        or high < max(open_, close)
+        or low > min(open_, close)
+    ):
+        raise NaturalSourceError(f"tencent {key} invalid OHLCV for {symbol}@{day}: {raw!r}")
+    return day, BarValues(open=open_, high=high, low=low, close=close, volume=volume)
+
+
 def _parse_kline_rows(
     payload: Any,
     *,
@@ -166,36 +202,73 @@ def _parse_kline_rows(
     start: dt.date,
     end: dt.date,
 ) -> dict[dt.date, BarValues]:
-    if not isinstance(payload, Mapping):
-        raise NaturalSourceError(f"tencent response is not an object for {symbol}")
-    data = payload.get("data")
-    entry = data.get(symbol) if isinstance(data, Mapping) else None
-    rows = entry.get(key) if isinstance(entry, Mapping) else None
-    if not isinstance(rows, list) or not rows:
-        raise NaturalSourceError(f"tencent {key} rows missing for {symbol}")
     out: dict[dt.date, BarValues] = {}
-    for raw in rows:
-        if not isinstance(raw, (list, tuple)) or len(raw) < 6:
-            raise NaturalSourceError(f"tencent {key} malformed row for {symbol}")
-        try:
-            day = dt.date.fromisoformat(str(raw[0])[:10])
-            open_, close, high, low, volume = (float(raw[index]) for index in (1, 2, 3, 4, 5))
-        except (TypeError, ValueError) as exc:
-            raise NaturalSourceError(f"tencent {key} invalid values for {symbol}: {raw!r}") from exc
-        if day < start or day > end:
-            continue
-        if (
-            not all(math.isfinite(value) for value in (open_, close, high, low, volume))
-            or min(open_, close, high, low) <= 0
-            or volume < 0
-            or high < max(open_, close)
-            or low > min(open_, close)
-        ):
-            raise NaturalSourceError(f"tencent {key} invalid OHLCV for {symbol}@{day}: {raw!r}")
-        out[day] = BarValues(open=open_, high=high, low=low, close=close, volume=volume)
+    for raw in _kline_entries(payload, symbol=symbol, key=key):
+        day, values = _parse_kline_row(raw, symbol=symbol, key=key)
+        if start <= day <= end:
+            out[day] = values
     if not out:
         raise NaturalSourceError(f"tencent {key} has no rows in range for {symbol}")
     return out
+
+
+def _fetch_tencent_qfq(
+    code: str,
+    start: dt.date,
+    end: dt.date,
+    *,
+    fetch_fn: Callable[..., Any] = http_fetch,
+) -> dict[dt.date, BarValues]:
+    """Fetch qfq bars newest-first in bounded count pages ending at ``end``.
+
+    Tencent's web ``fqkline/get`` endpoint caps date-range responses at 640 rows
+    (older sessions are silently dropped) and can serve stale cached ranges.
+    The proxy ``newfqkline/get`` endpoint returns fresh qfq rows counted back
+    from an explicit end date, so history is paged until the earliest returned
+    row reaches ``start`` or history is exhausted.  The caller still requires
+    the merged qfq date set to equal raw exactly, so any genuine qfq lag fails
+    closed instead of splicing raw prices into the adjusted series.
+    """
+
+    page_size = QFQ_PAGE_SIZE
+    symbol = exchange_prefixed_code(code)
+    headers = {"User-Agent": UA, "Referer": "https://gu.qq.com/"}
+    merged: dict[dt.date, BarValues] = {}
+    cursor = end
+    for _ in range(QFQ_MAX_PAGES):
+        qfq_params = {"param": f"{symbol},day,,{cursor.isoformat()},{page_size},qfq"}
+        response = _fetch_with_retry(
+            fetch_fn,
+            TENCENT_QFQ_URL,
+            source=f"tencent qfq {code}",
+            params=qfq_params,
+            headers=headers,
+            proxy=False,
+            timeout=20,
+        )
+        payload = _response_json(response)
+        data = payload.get("data") if isinstance(payload, Mapping) else None
+        entry = data.get(symbol) if isinstance(data, Mapping) else None
+        qfq_key = "qfqday" if isinstance(entry, Mapping) and entry.get("qfqday") else "day"
+        rows = _kline_entries(payload, symbol=symbol, key=qfq_key)
+        page_dates: list[dt.date] = []
+        for raw in rows:
+            day, values = _parse_kline_row(raw, symbol=symbol, key=qfq_key)
+            page_dates.append(day)
+            if start <= day <= end:
+                merged[day] = values
+        earliest = min(page_dates)
+        if earliest <= start or len(rows) < page_size:
+            break
+        next_cursor = earliest - dt.timedelta(days=1)
+        if next_cursor >= cursor:
+            raise NaturalSourceError(f"tencent qfq pagination did not advance for {code}")
+        cursor = next_cursor
+    else:
+        raise NaturalSourceError(f"tencent qfq pagination exceeded {QFQ_MAX_PAGES} pages for {code}")
+    if not merged:
+        raise NaturalSourceError(f"tencent qfq has no rows in range for {symbol}")
+    return merged
 
 
 def fetch_tencent_bars(
@@ -210,7 +283,6 @@ def fetch_tencent_bars(
     symbol = exchange_prefixed_code(code)
     headers = {"User-Agent": UA, "Referer": "https://gu.qq.com/"}
     raw_params = {"param": f"{symbol},day,{start.isoformat()},{end.isoformat()},2000"}
-    qfq_params = {"param": f"{symbol},day,{start.isoformat()},{end.isoformat()},2000,qfq"}
     raw_response = _fetch_with_retry(
         fetch_fn,
         TENCENT_RAW_URL,
@@ -220,21 +292,8 @@ def fetch_tencent_bars(
         proxy=False,
         timeout=20,
     )
-    qfq_response = _fetch_with_retry(
-        fetch_fn,
-        TENCENT_QFQ_URL,
-        source=f"tencent qfq {code}",
-        params=qfq_params,
-        headers=headers,
-        proxy=False,
-        timeout=20,
-    )
     raw = _parse_kline_rows(_response_json(raw_response), symbol=symbol, key="day", start=start, end=end)
-    qfq_payload = _response_json(qfq_response)
-    data = qfq_payload.get("data") if isinstance(qfq_payload, Mapping) else None
-    entry = data.get(symbol) if isinstance(data, Mapping) else None
-    qfq_key = "qfqday" if isinstance(entry, Mapping) and entry.get("qfqday") else "day"
-    qfq = _parse_kline_rows(qfq_payload, symbol=symbol, key=qfq_key, start=start, end=end)
+    qfq = _fetch_tencent_qfq(code, start, end, fetch_fn=fetch_fn)
     if set(raw) != set(qfq):
         raw_only = sorted(set(raw) - set(qfq))[:3]
         qfq_only = sorted(set(qfq) - set(raw))[:3]
