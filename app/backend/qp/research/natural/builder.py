@@ -41,7 +41,7 @@ from qp.research.freeze import build_frozen_dataset
 from qp.research.freeze.reader import verify_frozen_dataset
 from qp.research.freeze.source import sha256_file
 from qp.signals.indicators import Bar, weekly_golden_cross
-from qp.signals.macro import CRUDE_OIL_BLOCK, evaluate_risk
+from qp.signals.macro import CRUDE_OIL_BLOCK, evaluate_risk, parse_fred_csv
 from qp.signals.risk import gate_action
 from qp.signals.universe import TARGETS, Target
 
@@ -206,6 +206,9 @@ def _parse_kline_rows(
     for raw in _kline_entries(payload, symbol=symbol, key=key):
         day, values = _parse_kline_row(raw, symbol=symbol, key=key)
         if start <= day <= end:
+            existing = out.get(day)
+            if existing is not None and existing != values:
+                raise NaturalSourceError(f"tencent {key} conflicting duplicate bar for {symbol}@{day.isoformat()}")
             out[day] = values
     if not out:
         raise NaturalSourceError(f"tencent {key} has no rows in range for {symbol}")
@@ -218,6 +221,7 @@ def _fetch_tencent_qfq(
     end: dt.date,
     *,
     fetch_fn: Callable[..., Any] = http_fetch,
+    raw_bars: Mapping[dt.date, BarValues] | None = None,
 ) -> dict[dt.date, BarValues]:
     """Fetch qfq bars newest-first in bounded count pages ending at ``end``.
 
@@ -225,15 +229,20 @@ def _fetch_tencent_qfq(
     (older sessions are silently dropped) and can serve stale cached ranges.
     The proxy ``newfqkline/get`` endpoint returns fresh qfq rows counted back
     from an explicit end date, so history is paged until the earliest returned
-    row reaches ``start`` or history is exhausted.  The caller still requires
-    the merged qfq date set to equal raw exactly, so any genuine qfq lag fails
-    closed instead of splicing raw prices into the adjusted series.
+    row reaches ``start`` or history is exhausted.  Each page is checked against
+    its explicit cursor cutoff, conflicting duplicate dates are rejected, and a
+    page-key switch between ``qfqday`` and ``day`` is refused unless the whole
+    history uses ``day`` and is provably identical to the raw bars (no dividend
+    adjustment in the range).  The caller still requires the merged qfq date set
+    to equal raw exactly, so any genuine qfq lag fails closed instead of
+    splicing raw prices into the adjusted series.
     """
 
     page_size = QFQ_PAGE_SIZE
     symbol = exchange_prefixed_code(code)
     headers = {"User-Agent": UA, "Referer": "https://gu.qq.com/"}
     merged: dict[dt.date, BarValues] = {}
+    page_keys: set[str] = set()
     cursor = end
     for _ in range(QFQ_MAX_PAGES):
         qfq_params = {"param": f"{symbol},day,,{cursor.isoformat()},{page_size},qfq"}
@@ -252,12 +261,43 @@ def _fetch_tencent_qfq(
         qfq_key = "qfqday" if isinstance(entry, Mapping) and entry.get("qfqday") else "day"
         rows = _kline_entries(payload, symbol=symbol, key=qfq_key)
         page_dates: list[dt.date] = []
+        page_values: dict[dt.date, BarValues] = {}
         for raw in rows:
             day, values = _parse_kline_row(raw, symbol=symbol, key=qfq_key)
+            previous = page_values.get(day)
+            if previous is not None and previous != values:
+                raise NaturalSourceError(
+                    f"tencent qfq page for {code} has conflicting duplicate rows at {day.isoformat()}"
+                )
+            page_values[day] = values
             page_dates.append(day)
+        earliest = min(page_dates)
+        if any(day > cursor for day in page_dates):
+            if earliest > cursor:
+                raise NaturalSourceError(
+                    f"tencent qfq pagination did not advance for {code}: page starts at {earliest.isoformat()} "
+                    f"after cursor {cursor.isoformat()}"
+                )
+            offending = sorted(day for day in page_dates if day > cursor)[0]
+            raise NaturalSourceError(
+                f"tencent qfq page for {code} contains {offending.isoformat()} beyond page cursor {cursor.isoformat()}"
+            )
+        page_keys.add(qfq_key)
+        if len(page_keys) > 1:
+            previous_key = sorted(page_keys - {qfq_key})[0]
+            offending_date = min(page_values)
+            raise NaturalSourceError(
+                f"tencent qfq price basis switch for {code} at {offending_date.isoformat()}: "
+                f"page key {qfq_key!r} cannot be proven equivalent to earlier {previous_key!r}"
+            )
+        for day, values in page_values.items():
+            existing = merged.get(day)
+            if existing is not None and existing != values:
+                raise NaturalSourceError(
+                    f"tencent qfq conflicting duplicate bar for {code}@{day.isoformat()}: {existing} != {values}"
+                )
             if start <= day <= end:
                 merged[day] = values
-        earliest = min(page_dates)
         if earliest <= start or len(rows) < page_size:
             break
         next_cursor = earliest - dt.timedelta(days=1)
@@ -268,6 +308,19 @@ def _fetch_tencent_qfq(
         raise NaturalSourceError(f"tencent qfq pagination exceeded {QFQ_MAX_PAGES} pages for {code}")
     if not merged:
         raise NaturalSourceError(f"tencent qfq has no rows in range for {symbol}")
+    if page_keys == {"day"}:
+        # The endpoint occasionally answers with key ``day`` for unadjusted ETFs.
+        # Accept it only when every row is provably identical to the raw series.
+        if raw_bars is None:
+            raise NaturalSourceError(
+                f"tencent qfq returned unadjusted 'day' rows for {code} without raw bars to prove equivalence"
+            )
+        for day in sorted(merged):
+            raw_values = raw_bars.get(day)
+            if raw_values is None or merged[day] != raw_values:
+                raise NaturalSourceError(
+                    f"tencent qfq unadjusted 'day' bar for {code}@{day.isoformat()} is not equivalent to raw bars"
+                )
     return merged
 
 
@@ -293,7 +346,7 @@ def fetch_tencent_bars(
         timeout=20,
     )
     raw = _parse_kline_rows(_response_json(raw_response), symbol=symbol, key="day", start=start, end=end)
-    qfq = _fetch_tencent_qfq(code, start, end, fetch_fn=fetch_fn)
+    qfq = _fetch_tencent_qfq(code, start, end, fetch_fn=fetch_fn, raw_bars=raw)
     if set(raw) != set(qfq):
         raw_only = sorted(set(raw) - set(qfq))[:3]
         qfq_only = sorted(set(qfq) - set(raw))[:3]
@@ -362,35 +415,17 @@ def fetch_macro_series(*, fetch_fn: Callable[..., Any] = http_fetch) -> dict[str
             timeout=30,
         )
         text = _response_text(response)
-        reader = csv.reader(text.splitlines())
-        rows: dict[dt.date, float] = {}
         try:
-            header = next(reader)
-        except StopIteration as exc:
-            raise NaturalSourceError(f"fred {series_id} response empty") from exc
-        if len(header) < 2:
-            raise NaturalSourceError(f"fred {series_id} header malformed: {header!r}")
-        for raw in reader:
-            if len(raw) < 2:
-                continue
-            value_text = raw[1].strip()
-            if not value_text or value_text == ".":
-                continue
-            try:
-                day = dt.date.fromisoformat(raw[0].strip()[:10])
-                close = float(value_text)
-            except ValueError as exc:
-                raise NaturalSourceError(f"fred {series_id} invalid row: {raw!r}") from exc
-            if not math.isfinite(close):
-                continue
-            rows[day] = close
-        if not rows:
+            observations = parse_fred_csv(text, series_id)
+        except ValueError as exc:
+            raise NaturalSourceError(str(exc)) from exc
+        if not observations:
             raise NaturalSourceError(f"fred {series_id} series empty")
-        ordered = sorted(rows)
+        ordered = [day for day, _value in observations]
         out[name] = MacroSeries(
             dates=ordered,
             opens=[None for _ in ordered],
-            closes=[rows[day] for day in ordered],
+            closes=[value for _day, value in observations],
         )
     return out
 
@@ -467,6 +502,8 @@ def build_risk_days(
             "crude_oil": state["crude_oil"],
             "oil_ambiguous": ambiguous,
             "level": state["level"],
+            "message": state["message"],
+            "triggers": list(state.get("triggers") or []),
             "missing": ",".join(state.get("missing_fields") or []),
         }
     return out

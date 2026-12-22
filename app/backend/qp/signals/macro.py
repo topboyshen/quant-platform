@@ -508,6 +508,59 @@ def fetch_cboe_vix(
     return value, _risk_meta(source_ts, "cboe_vix_delayed", now)
 
 
+FRED_DATE_COLUMNS = ("observation_date", "DATE")
+
+
+def parse_fred_csv(text: str, series_id: str) -> list[tuple[dt.date, float]]:
+    """Parse a FRED CSV body by header name, rejecting foreign or conflicting series data.
+
+    The FRED graph endpoint returns ``observation_date,<SERIES>`` (older bodies use
+    ``DATE``).  Column order is not guaranteed, so both columns are located by name;
+    a missing date column, a missing/duplicated requested series column, malformed
+    rows and same-day conflicting values all raise ``ValueError``.
+    """
+
+    reader = csv.reader(io.StringIO(text))
+    try:
+        header = [str(column).strip() for column in next(reader)]
+    except StopIteration as exc:
+        raise ValueError(f"fred {series_id} response empty") from exc
+    date_columns = [index for index, name in enumerate(header) if name in FRED_DATE_COLUMNS]
+    if len(date_columns) != 1:
+        raise ValueError(f"fred {series_id} date column missing or ambiguous: {header!r}")
+    value_columns = [index for index, name in enumerate(header) if name == series_id]
+    if len(value_columns) != 1:
+        raise ValueError(f"fred {series_id} series column missing or ambiguous: {header!r}")
+    date_index = date_columns[0]
+    value_index = value_columns[0]
+    observations: dict[dt.date, float] = {}
+    for raw in reader:
+        if not raw or all(not str(cell).strip() for cell in raw):
+            continue
+        if max(date_index, value_index) >= len(raw):
+            raise ValueError(f"fred {series_id} malformed row: {raw!r}")
+        date_text = str(raw[date_index]).strip()
+        value_text = str(raw[value_index]).strip()
+        if not date_text:
+            raise ValueError(f"fred {series_id} malformed row: {raw!r}")
+        try:
+            day = dt.date.fromisoformat(date_text[:10])
+            if not value_text or value_text == ".":
+                continue
+            close = float(value_text)
+        except ValueError as exc:
+            raise ValueError(f"fred {series_id} invalid row: {raw!r}") from exc
+        if not math.isfinite(close):
+            continue
+        previous = observations.get(day)
+        if previous is not None and previous != close:
+            raise ValueError(
+                f"fred {series_id} conflicting duplicate observation for {day.isoformat()}: {previous} != {close}"
+            )
+        observations[day] = close
+    return sorted(observations.items())
+
+
 def fetch_fred_value(
     series_id: str, fetch_fn: Callable[..., Any] = http.fetch, *, now: float | None = None
 ) -> tuple[float, dict[str, Any]]:
@@ -517,17 +570,11 @@ def fetch_fred_value(
         FRED_URL, params={"id": series_id, "cosd": start}, headers={"User-Agent": UA}, proxy=False, timeout=8
     )
     latest: tuple[float, float] | None = None
-    for row in csv.DictReader(io.StringIO(resp.text())):
-        date_text = str(row.get("observation_date") or row.get("DATE") or "").strip()
-        value_text = str(row.get(series_id) or "").strip()
-        if not date_text or not value_text or value_text == ".":
-            continue
-        value = float(value_text)
+    for observation_day, value in parse_fred_csv(resp.text(), series_id):
         upper = {"VIXCLS": 200.0, "DGS10": 25.0, "DCOILWTICO": 500.0}.get(series_id, 1_000_000.0)
         if not _finite(value, low=0.0, high=upper, strict=True):
             continue
-        source = dt.date.fromisoformat(date_text)
-        ts = dt.datetime.combine(source, dt.time.min, tzinfo=dt.UTC).timestamp()
+        ts = dt.datetime.combine(observation_day, dt.time.min, tzinfo=dt.UTC).timestamp()
         if ts > now + 300:
             continue
         if latest is None or ts > latest[0]:
@@ -658,23 +705,27 @@ def evaluate_risk(
             missing.append(name)
 
     vix, us_10y, crude = effective["vix"], effective["us_10y"], effective["crude_oil"]
+    triggers: list[str] = []
+    if us_10y is not None and us_10y >= US10Y_BLOCK:
+        triggers.append(f"US10Y={us_10y:.2f} >= {US10Y_BLOCK}")
+    if crude is not None and crude > CRUDE_OIL_BLOCK:
+        triggers.append(f"CRUDE={crude:.2f} > {CRUDE_OIL_BLOCK}")
     if vix is not None and vix > VIX_CRITICAL:
         level = "critical"
         message = f"CRITICAL_WARNING: VIX={vix:.2f} > {VIX_CRITICAL}"
     elif vix is None and us_10y is None and crude is None:
         level = "warning"
         message = "DATA_UNAVAILABLE: VIX/US10Y/CRUDE all missing"
-    elif (us_10y is not None and us_10y >= US10Y_BLOCK) or (crude is not None and crude > CRUDE_OIL_BLOCK):
-        triggers = []
-        if us_10y is not None and us_10y >= US10Y_BLOCK:
-            triggers.append(f"US10Y={us_10y:.2f} >= {US10Y_BLOCK}")
-        if crude is not None and crude > CRUDE_OIL_BLOCK:
-            triggers.append(f"CRUDE={crude:.2f} > {CRUDE_OIL_BLOCK}")
-        level = "growth_blocked"
-        message = "GROWTH_BLOCK: " + " | ".join(triggers)
     elif missing:
+        # Any required input still missing after freshness/cache checks keeps the
+        # full block; a higher risk elsewhere must never relax the gate.
         level = "warning"
         message = "DATA_PARTIAL: " + ",".join(missing)
+        if triggers:
+            message += " | " + " | ".join(triggers)
+    elif triggers:
+        level = "growth_blocked"
+        message = "GROWTH_BLOCK: " + " | ".join(triggers)
     else:
         level = "ok"
         message = "SYSTEM_OK"
@@ -686,6 +737,7 @@ def evaluate_risk(
         "us_10y": us_10y,
         "crude_oil": crude,
         "message": message,
+        "triggers": triggers,
         "timestamp": now,
         "observed_at": dict(previous_observed),
         "source_timestamps": dict(previous.get("source_timestamps") or {}),
