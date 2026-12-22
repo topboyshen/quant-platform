@@ -42,7 +42,7 @@ def _verification_json_bytes(report: dict[str, Any]) -> bytes:
     return (text + "\n").encode("utf-8")
 
 
-def _verify_case(case: str, report: dict[str, Any]) -> tuple[dict[str, Any], bytes]:
+def _verify_case(case: str, report: dict[str, Any], *, embed_report: bool) -> tuple[dict[str, Any], bytes]:
     summary = require_accepted_report(case, report)
     payload = _verification_json_bytes(report)
     digest = hashlib.sha256(payload).hexdigest()
@@ -51,10 +51,20 @@ def _verify_case(case: str, report: dict[str, Any]) -> tuple[dict[str, Any], byt
         "accepted": True,
         "n_unexplained": summary.get("n_unexplained", 0),
         "n_keys": summary.get("n_keys"),
+        "n_matched_keys": summary.get("n_matched_keys"),
+        "n_diff_keys": summary.get("n_diff_keys"),
+        "difference_count": summary.get("difference_count"),
+        "n_expected_keys": summary.get("n_expected_keys"),
+        "coverage_complete": summary.get("coverage_complete"),
+        "no_events": summary.get("no_events"),
         "summary": normalize_value(summary),
         "explained_differences": normalize_value(explained),
         "report_sha256": digest,
     }
+    if embed_report:
+        # In-memory callers have no verification-report file to hash later; keep
+        # the exact report content so statistics can recompute report_sha256.
+        entry["report"] = normalize_value(report)
     return entry, payload
 
 
@@ -95,13 +105,13 @@ def run_historical_recomputation(
     verification_path = Path(verification_dir) if verification_dir is not None else None
 
     c3_report = run_c3_reconciliation(handle)
-    c3_entry, c3_payload = _verify_case("c3", c3_report)
+    c3_entry, c3_payload = _verify_case("c3", c3_report, embed_report=verification_path is None)
     c13_report = run_c13_reconciliation(handle)
-    c13_entry, c13_payload = _verify_case("c13", c13_report)
+    c13_entry, c13_payload = _verify_case("c13", c13_report, embed_report=verification_path is None)
     phase4_report = run_phase4_reconciliation(handle)
-    phase4_entry, phase4_payload = _verify_case("phase4", phase4_report)
+    phase4_entry, phase4_payload = _verify_case("phase4", phase4_report, embed_report=verification_path is None)
     phase3_report = run_phase3_reconciliation(handle)
-    phase3_entry, phase3_payload = _verify_case("phase3", phase3_report)
+    phase3_entry, phase3_payload = _verify_case("phase3", phase3_report, embed_report=verification_path is None)
     if verification_path is not None:
         _write_verification_reports(
             verification_path,

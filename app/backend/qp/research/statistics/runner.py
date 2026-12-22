@@ -9,6 +9,12 @@ from typing import Any
 from qp.research.freeze import FrozenDataset
 from qp.research.freeze.source import sha256_file
 from qp.research.validation.common import as_dataset, normalize_value
+from qp.research.validation.expected import (
+    expected_c3_keys,
+    expected_c13_keys,
+    expected_phase3_keys,
+    expected_phase4_keys,
+)
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION
 
 from .common import (
@@ -105,6 +111,15 @@ def _survivorship_audit(handle: FrozenDataset) -> dict[str, Any]:
     }
 
 
+def _expected_coverage(handle: FrozenDataset) -> dict[str, int]:
+    return {
+        "c3": len(set(expected_c3_keys(handle))),
+        "c13": len(set(expected_c13_keys(handle))),
+        "phase3": len(set(expected_phase3_keys(handle))),
+        "phase4": len(set(expected_phase4_keys(handle))),
+    }
+
+
 def run_statistical_validation(
     dataset: FrozenDataset | Path | str,
     recompute_report: dict[str, Any],
@@ -114,7 +129,7 @@ def run_statistical_validation(
     permutation_n: int = PERMUTATION_N,
 ) -> dict[str, Any]:
     handle = as_dataset(dataset)
-    validate_recomputation_report(recompute_report)
+    validate_recomputation_report(recompute_report, expected_coverage=_expected_coverage(handle))
     reported_dataset = recompute_report.get("dataset")
     if not isinstance(reported_dataset, dict):
         raise StatisticsInputError("recomputation report lacks dataset metadata")
@@ -124,6 +139,9 @@ def run_statistical_validation(
         raise StatisticsInputError("recomputation content_sha256 differs from the frozen dataset")
     if reported_dataset.get("manifest_sha256") != handle.manifest_sha256:
         raise StatisticsInputError("recomputation manifest_sha256 differs from the frozen dataset")
+    expected_window = normalize_value(handle.manifest["parameters"]["research_window"])
+    if normalize_value(reported_dataset.get("research_window")) != expected_window:
+        raise StatisticsInputError("recomputation research_window differs from the frozen dataset")
     analysis = analyze_recomputation_report(
         recompute_report,
         bootstrap_n=bootstrap_n,
@@ -152,6 +170,8 @@ def run_statistical_validation(
             case: {
                 "accepted": recompute_report["verification"][case]["accepted"],
                 "n_keys": recompute_report["verification"][case].get("n_keys"),
+                "n_matched_keys": recompute_report["verification"][case].get("n_matched_keys"),
+                "difference_count": recompute_report["verification"][case].get("difference_count"),
                 "n_unexplained": recompute_report["verification"][case].get("n_unexplained"),
                 "report_sha256": recompute_report["verification"][case].get("report_sha256"),
             }

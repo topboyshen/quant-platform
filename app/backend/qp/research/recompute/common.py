@@ -98,10 +98,16 @@ def require_accepted_report(case: str, report: Any) -> dict[str, Any]:
         or unexplained != 0
         or not isinstance(integrity_errors, list)
         or bool(integrity_errors)
+        or summary.get("no_events") is True
+        or summary.get("coverage_complete") is False
     ):
         raise RecomputeVerificationError(
             f"{case} independent Python/DuckDB reconciliation is not accepted: {summary!r}"
         )
+    for field in ("n_keys", "n_expected_keys"):
+        value = summary.get(field)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+            raise RecomputeVerificationError(f"{case} reconciliation has no positive coverage for {field}: {summary!r}")
     return summary
 
 

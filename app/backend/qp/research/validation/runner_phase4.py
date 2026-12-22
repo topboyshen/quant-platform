@@ -9,6 +9,7 @@ from qp.research.freeze import FrozenDataset
 
 from .common import as_dataset, normalize_value
 from .compare import reconcile_results
+from .expected import expected_phase4_keys
 from .parameters import C3_HORIZON, COST_MODELS, LOT, NOTIONAL
 from .python_engine import manifest_window
 from .python_phase4 import PHASE4_COMPARE_FIELDS, run_phase4_python
@@ -39,6 +40,7 @@ def run_phase4_reconciliation(dataset: FrozenDataset | Path | str) -> dict[str, 
         right_rows=sql_result["rows"],
         key_fields=("candidate", "cost_model", "code", "data_date"),
         compare_fields=PHASE4_COMPARE_FIELDS,
+        expected_keys=expected_phase4_keys(handle),
         engines={
             "python": {key: value for key, value in python_result.items() if key != "rows"},
             "sql": {key: value for key, value in sql_result.items() if key != "rows"},

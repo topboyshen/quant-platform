@@ -10,6 +10,7 @@ from qp.research.freeze import FrozenDataset
 
 from .common import as_dataset, json_sha256, normalize_value
 from .compare import reconcile_results
+from .expected import expected_c3_keys
 from .parameters import C3_COMPARE_FIELDS, C3_PARAMETERS, COST_MODELS
 from .python_engine import run_c3_python
 from .sql_c3 import run_c3_sql
@@ -78,6 +79,7 @@ def run_c3_reconciliation(
         right_rows=sql_result["rows"],
         key_fields=("event_id", "cost_model"),
         compare_fields=C3_COMPARE_FIELDS,
+        expected_keys=expected_c3_keys(handle, cost_models=models),
         engines={
             "python": {key: value for key, value in python_result.items() if key != "rows"},
             "sql": {key: value for key, value in sql_result.items() if key != "rows"},

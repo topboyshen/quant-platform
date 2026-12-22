@@ -10,11 +10,14 @@ recomputation rows.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 import math
 import random
 import statistics
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from qp.research.recompute.common import RECOMPUTE_FORMAT, RECOMPUTE_SCHEMA_VERSION
@@ -1099,7 +1102,144 @@ def _paired_comparisons(
     return output
 
 
-def validate_recomputation_report(report: Mapping[str, Any]) -> None:
+RECOMPUTE_VERIFICATION_CASES = {
+    "c3": "c3_t20",
+    "c13": "c13_same_pool",
+    "phase4": "phase4_c1_c4",
+    "phase3": "phase3_t5_t10_t20",
+}
+_HEX_DIGITS = frozenset("0123456789abcdef")
+
+
+def _json_normalize(value: Any) -> Any:
+    if isinstance(value, dt.datetime):
+        return value.isoformat()
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "Infinity" if value > 0 else "-Infinity"
+        return value
+    if isinstance(value, Mapping):
+        return {str(key): _json_normalize(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_normalize(item) for item in value]
+    return value
+
+
+def _verification_report_bytes(payload: Mapping[str, Any]) -> bytes:
+    text = json.dumps(
+        _json_normalize(payload),
+        ensure_ascii=False,
+        indent=2,
+        sort_keys=True,
+        allow_nan=False,
+    )
+    return (text + "\n").encode("utf-8")
+
+
+def _strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_verification_summary_counts(case: str, summary: Mapping[str, Any]) -> None:
+    if summary.get("accepted") is not True:
+        raise StatisticsInputError(f"recomputation report verification summary is not accepted for {case}")
+    unexplained = summary.get("n_unexplained")
+    if not _strict_int(unexplained) or unexplained != 0:
+        raise StatisticsInputError(f"recomputation report summary unexplained count is invalid for {case}")
+    integrity_errors = summary.get("integrity_errors")
+    if not isinstance(integrity_errors, list) or integrity_errors:
+        raise StatisticsInputError(f"recomputation report verification has integrity errors for {case}")
+    n_keys = summary.get("n_keys")
+    if not _strict_int(n_keys) or n_keys <= 0:
+        raise StatisticsInputError(f"recomputation report verification has zero or invalid coverage for {case}")
+    n_matched = summary.get("n_matched_keys")
+    if not _strict_int(n_matched) or n_matched < 0:
+        raise StatisticsInputError(f"recomputation report matched key count is invalid for {case}")
+    n_diff = summary.get("n_diff_keys")
+    if not _strict_int(n_diff) or n_diff < 0 or n_matched + n_diff != n_keys:
+        raise StatisticsInputError(f"recomputation report key counts are inconsistent for {case}")
+    difference_count = summary.get("difference_count")
+    if not _strict_int(difference_count) or difference_count < 0:
+        raise StatisticsInputError(f"recomputation report difference count is invalid for {case}")
+    explained_count = summary.get("explained_count")
+    n_explained = summary.get("n_explained")
+    if not _strict_int(explained_count) or explained_count < 0:
+        raise StatisticsInputError(f"recomputation report explained count is invalid for {case}")
+    if not _strict_int(n_explained) or n_explained != explained_count:
+        raise StatisticsInputError(f"recomputation report explained counts disagree for {case}")
+    if difference_count != n_explained + unexplained:
+        raise StatisticsInputError(f"recomputation report difference counts are inconsistent for {case}")
+    if (n_diff == 0) != (difference_count == 0):
+        raise StatisticsInputError(f"recomputation report key/difference counts disagree for {case}")
+    for field in ("field_diff_counts", "diff_type_counts"):
+        counts = summary.get(field)
+        if not isinstance(counts, Mapping):
+            raise StatisticsInputError(f"recomputation report {field} is missing for {case}")
+        total = 0
+        for value in counts.values():
+            if not _strict_int(value) or value < 0:
+                raise StatisticsInputError(f"recomputation report {field} has an invalid count for {case}")
+            total += value
+        if total != difference_count:
+            raise StatisticsInputError(f"recomputation report {field} does not sum to difference_count for {case}")
+    if summary.get("coverage_complete") is False:
+        raise StatisticsInputError(f"recomputation report coverage is incomplete for {case}")
+    if summary.get("no_events") is True:
+        raise StatisticsInputError(f"recomputation report has no events and cannot count as sample evidence for {case}")
+    n_expected = summary.get("n_expected_keys")
+    if n_expected is not None:
+        if not _strict_int(n_expected) or n_expected <= 0 or n_expected != n_keys:
+            raise StatisticsInputError(f"recomputation report expected coverage is invalid for {case}")
+
+
+def _load_actual_verification_report(case: str, entry: Mapping[str, Any], expected_digest: str) -> Mapping[str, Any]:
+    digest = expected_digest.lower()
+    path_value = entry.get("path")
+    embedded = entry.get("report")
+    actual_report: Any = None
+    if isinstance(path_value, str) and path_value.strip():
+        path = Path(path_value)
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise StatisticsInputError(f"verification report file for {case} is unreadable: {exc}") from exc
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise StatisticsInputError(f"verification report file digest does not match report_sha256 for {case}")
+        try:
+            actual_report = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise StatisticsInputError(f"verification report file for {case} is not valid JSON: {exc}") from exc
+        if embedded is not None:
+            if not isinstance(embedded, Mapping):
+                raise StatisticsInputError(f"embedded verification report for {case} is not an object")
+            if hashlib.sha256(_verification_report_bytes(embedded)).hexdigest() != digest:
+                raise StatisticsInputError(f"embedded verification report digest differs for {case}")
+            if _json_normalize(embedded) != _json_normalize(actual_report):
+                raise StatisticsInputError(f"embedded and on-disk verification reports differ for {case}")
+    elif embedded is not None:
+        if not isinstance(embedded, Mapping):
+            raise StatisticsInputError(f"embedded verification report for {case} is not an object")
+        if hashlib.sha256(_verification_report_bytes(embedded)).hexdigest() != digest:
+            raise StatisticsInputError(f"embedded verification report content does not match report_sha256 for {case}")
+        actual_report = embedded
+    else:
+        raise StatisticsInputError(
+            f"recomputation report verification for {case} has neither original report content nor a report path"
+        )
+    if not isinstance(actual_report, Mapping):
+        raise StatisticsInputError(f"original verification report for {case} is not a JSON object")
+    return actual_report
+
+
+def validate_recomputation_report(
+    report: Mapping[str, Any],
+    *,
+    expected_coverage: Mapping[str, int] | None = None,
+) -> None:
     if not isinstance(report, Mapping):
         raise StatisticsInputError("recomputation report must be a JSON object")
     if report.get("format") != RECOMPUTE_FORMAT:
@@ -1109,6 +1249,9 @@ def validate_recomputation_report(report: Mapping[str, Any]) -> None:
     parameters = report.get("parameters")
     if not isinstance(parameters, Mapping) or parameters.get("return_convention") != RETURN_CONVENTION_VERSION:
         raise StatisticsInputError("recomputation report does not declare the canonical return convention")
+    dataset = report.get("dataset")
+    if not isinstance(dataset, Mapping):
+        raise StatisticsInputError("recomputation report lacks dataset metadata")
     verification = report.get("verification")
     if not isinstance(verification, Mapping):
         raise StatisticsInputError("recomputation report lacks verification metadata")
@@ -1117,23 +1260,59 @@ def validate_recomputation_report(report: Mapping[str, Any]) -> None:
         if not isinstance(entry, Mapping) or entry.get("accepted") is not True:
             raise StatisticsInputError(f"recomputation report verification is not accepted for {case}")
         unexplained = entry.get("n_unexplained")
-        if isinstance(unexplained, bool) or not isinstance(unexplained, int) or unexplained != 0:
+        if not _strict_int(unexplained) or unexplained != 0:
             raise StatisticsInputError(
                 f"recomputation report has invalid unexplained verification count for {case}: {unexplained!r}"
             )
         summary = entry.get("summary")
-        if not isinstance(summary, Mapping) or summary.get("accepted") is not True:
-            raise StatisticsInputError(f"recomputation report verification summary is not accepted for {case}")
-        summary_unexplained = summary.get("n_unexplained")
+        if not isinstance(summary, Mapping):
+            raise StatisticsInputError(f"recomputation report verification summary is missing for {case}")
+        _validate_verification_summary_counts(case, summary)
+        for field in ("n_keys", "n_matched_keys", "n_diff_keys", "difference_count", "n_expected_keys"):
+            if field in entry and entry.get(field) != summary.get(field):
+                raise StatisticsInputError(
+                    f"recomputation report verification {field} disagrees with summary for {case}"
+                )
+        report_sha = entry.get("report_sha256")
         if (
-            isinstance(summary_unexplained, bool)
-            or not isinstance(summary_unexplained, int)
-            or summary_unexplained != 0
+            not isinstance(report_sha, str)
+            or len(report_sha) != 64
+            or any(character not in _HEX_DIGITS for character in report_sha.lower())
         ):
-            raise StatisticsInputError(f"recomputation report summary unexplained count is invalid for {case}")
-        integrity_errors = summary.get("integrity_errors")
-        if not isinstance(integrity_errors, list) or integrity_errors:
-            raise StatisticsInputError(f"recomputation report verification has integrity errors for {case}")
+            raise StatisticsInputError(f"recomputation report verification lacks a valid report_sha256 for {case}")
+        actual_report = _load_actual_verification_report(case, entry, report_sha)
+        if actual_report.get("case") != RECOMPUTE_VERIFICATION_CASES[case]:
+            raise StatisticsInputError(f"original verification report case differs for {case}")
+        actual_dataset = actual_report.get("dataset")
+        if not isinstance(actual_dataset, Mapping):
+            raise StatisticsInputError(f"original verification report lacks dataset identity for {case}")
+        for field in ("dataset_id", "content_sha256", "manifest_sha256"):
+            if actual_dataset.get(field) != dataset.get(field):
+                raise StatisticsInputError(f"original verification report dataset identity differs for {case}: {field}")
+        if _json_normalize(actual_dataset.get("research_window")) != _json_normalize(dataset.get("research_window")):
+            raise StatisticsInputError(f"original verification report research window differs for {case}")
+        actual_summary = actual_report.get("summary")
+        if not isinstance(actual_summary, Mapping):
+            raise StatisticsInputError(f"original verification report lacks summary for {case}")
+        _validate_verification_summary_counts(case, actual_summary)
+        if _json_normalize(summary) != _json_normalize(actual_summary):
+            raise StatisticsInputError(
+                f"recomputation report verification summary differs from original report content for {case}"
+            )
+        events = actual_report.get("events")
+        if not isinstance(events, list) or len(events) != actual_summary["n_keys"]:
+            raise StatisticsInputError(f"original verification report event coverage differs for {case}")
+        if expected_coverage is not None:
+            expected = expected_coverage.get(case)
+            if not _strict_int(expected) or expected <= 0:
+                raise StatisticsInputError(f"frozen dataset has no expected coverage for {case}")
+            if summary["n_keys"] != expected:
+                raise StatisticsInputError(
+                    f"recomputation report coverage for {case} differs from frozen input: "
+                    f"{summary['n_keys']} != {expected}"
+                )
+            if summary.get("n_expected_keys") is not None and summary.get("n_expected_keys") != expected:
+                raise StatisticsInputError(f"recomputation report expected coverage differs for {case}")
     results = report.get("results")
     if not isinstance(results, Mapping):
         raise StatisticsInputError("recomputation report lacks results")

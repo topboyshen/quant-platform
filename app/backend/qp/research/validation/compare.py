@@ -165,6 +165,7 @@ def reconcile_results(
     right_rows: Sequence[Mapping[str, Any]],
     key_fields: Sequence[str],
     compare_fields: Sequence[str],
+    expected_keys: Sequence[Sequence[Any]] | None = None,
     engines: Mapping[str, Any] | None = None,
     dataset_info: Mapping[str, Any] | None = None,
     parameters: Mapping[str, Any] | None = None,
@@ -173,12 +174,104 @@ def reconcile_results(
     right_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     integrity_errors: list[dict[str, Any]] = []
+    expected_set: set[tuple[Any, ...]] | None = None
+    if expected_keys is not None:
+        expected_set = set()
+        for expected_key in expected_keys:
+            if len(expected_key) != len(key_fields):
+                raise ValueError("expected key length does not match key_fields")
+            expected_set.add(tuple(normalize_value(value) for value in expected_key))
 
     def index_rows(name: str, rows: Sequence[Mapping[str, Any]]) -> tuple[dict[tuple[Any, ...], dict], Counter]:
         indexed: dict[tuple[Any, ...], dict] = {}
         counts: Counter = Counter()
-        for row in rows:
-            key = tuple(normalize_value(row.get(field)) for field in key_fields)
+        for row_index, row in enumerate(rows):
+            if not isinstance(row, Mapping):
+                integrity_errors.append(
+                    {
+                        "code": "invalid_row",
+                        "severity": "error",
+                        "table": case,
+                        "message": f"output row is not an object in {name}",
+                        "details": {"engine": name, "row_index": row_index, "type": type(row).__name__},
+                    }
+                )
+                continue
+            key_values: list[Any] = []
+            empty_components: list[str] = []
+            for field in key_fields:
+                if field not in row:
+                    integrity_errors.append(
+                        {
+                            "code": "empty_key",
+                            "severity": "error",
+                            "table": case,
+                            "message": f"output row lacks key field {field!r} in {name}",
+                            "details": {
+                                "engine": name,
+                                "row_index": row_index,
+                                "field": field,
+                                "reason": "missing_key_field",
+                            },
+                        }
+                    )
+                    empty_components.append(field)
+                    key_values.append(normalize_value(None))
+                    continue
+                value = normalize_value(row.get(field))
+                if value is None:
+                    # C13 summary rows legitimately carry a null execute_date; every
+                    # other null key component is an empty key and must be rejected.
+                    nullable_summary_key = field == "execute_date" and str(row.get("record_type") or "") == "summary"
+                    if not nullable_summary_key:
+                        empty_components.append(field)
+                        integrity_errors.append(
+                            {
+                                "code": "empty_key",
+                                "severity": "error",
+                                "table": case,
+                                "message": f"output row has a null key field {field!r} in {name}",
+                                "details": {
+                                    "engine": name,
+                                    "row_index": row_index,
+                                    "field": field,
+                                    "reason": "null_key_field",
+                                },
+                            }
+                        )
+                elif isinstance(value, str) and not value.strip():
+                    empty_components.append(field)
+                    integrity_errors.append(
+                        {
+                            "code": "empty_key",
+                            "severity": "error",
+                            "table": case,
+                            "message": f"output row has a blank key field {field!r} in {name}",
+                            "details": {
+                                "engine": name,
+                                "row_index": row_index,
+                                "field": field,
+                                "reason": "blank_key_field",
+                            },
+                        }
+                    )
+                key_values.append(value)
+            if len(empty_components) == len(key_fields):
+                integrity_errors.append(
+                    {
+                        "code": "empty_key",
+                        "severity": "error",
+                        "table": case,
+                        "message": f"output row has an all-empty key in {name}",
+                        "details": {
+                            "engine": name,
+                            "row_index": row_index,
+                            "key_fields": list(key_fields),
+                            "reason": "all_key_fields_empty",
+                        },
+                    }
+                )
+            key = tuple(key_values)
             counts[key] += 1
             if key not in indexed:
                 indexed[key] = dict(row)
@@ -213,6 +306,39 @@ def reconcile_results(
                 "details": {"left_rows": len(left_rows), "right_rows": len(right_rows)},
             }
         )
+    missing_expected_keys: list[tuple[Any, ...]] = []
+    unexpected_keys: list[tuple[Any, ...]] = []
+    if expected_set is not None:
+        actual_keys = set(all_keys)
+        for expected_key in sorted(expected_set - actual_keys, key=_key_sort_value):
+            missing_expected_keys.append(expected_key)
+            integrity_errors.append(
+                {
+                    "code": "missing_expected_key",
+                    "severity": "error",
+                    "table": case,
+                    "message": "expected reconciliation key is missing from both engines",
+                    "details": {
+                        "key_fields": list(key_fields),
+                        "key": dict(zip(key_fields, expected_key, strict=True)),
+                    },
+                }
+            )
+        for unexpected_key in sorted(actual_keys - expected_set, key=_key_sort_value):
+            unexpected_keys.append(unexpected_key)
+            integrity_errors.append(
+                {
+                    "code": "unexpected_key",
+                    "severity": "error",
+                    "table": case,
+                    "message": "reconciliation key is not part of the expected key set",
+                    "details": {
+                        "key_fields": list(key_fields),
+                        "key": dict(zip(key_fields, unexpected_key, strict=True)),
+                    },
+                }
+            )
+    no_events = not all_keys or (expected_set is not None and not expected_set)
 
     events: list[dict[str, Any]] = []
     differences: list[dict[str, Any]] = []
@@ -242,8 +368,24 @@ def reconcile_results(
             diffs.append(diff)
         else:
             for field in compare_fields:
-                left_value = normalize_value(left.get(field))
-                right_value = normalize_value(right.get(field))
+                if field not in left or field not in right:
+                    integrity_errors.append(
+                        {
+                            "code": "missing_field",
+                            "severity": "error",
+                            "table": case,
+                            "message": f"required field {field!r} is missing from one or both engines",
+                            "details": {
+                                "key": key_dict,
+                                "field": field,
+                                left_name + "_has_field": field in left,
+                                right_name + "_has_field": field in right,
+                            },
+                        }
+                    )
+                    continue
+                left_value = normalize_value(left[field])
+                right_value = normalize_value(right[field])
                 diff_type = _diff_type(field, left_value, right_value)
                 if diff_type is None:
                     continue
@@ -293,6 +435,11 @@ def reconcile_results(
         "n_unexplained": unexplained_count,
         "field_diff_counts": dict(sorted(field_counts.items())),
         "diff_type_counts": dict(sorted(type_counts.items())),
+        "n_expected_keys": len(expected_set) if expected_set is not None else None,
+        "n_missing_expected_keys": len(missing_expected_keys),
+        "n_unexpected_keys": len(unexpected_keys),
+        "coverage_complete": expected_set is None or (not missing_expected_keys and not unexpected_keys),
+        "no_events": bool(no_events),
         "integrity_errors": integrity_errors,
         "accepted": unexplained_count == 0 and not integrity_errors,
     }

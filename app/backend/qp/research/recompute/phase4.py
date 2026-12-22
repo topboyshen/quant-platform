@@ -301,11 +301,23 @@ def recompute_phase4(
     candidates = script.build_candidates(weekly_rows, daily_rows)
     if set(candidates) != set(script.FAMILY):
         raise RecomputeInputError(f"phase4 candidates differ from family: {sorted(candidates)}")
+    window = handle.manifest["parameters"]["research_window"]
+    window_start = dt.date.fromisoformat(str(window["start"]))
+    window_end = dt.date.fromisoformat(str(window["end"]))
     connection = frozen_sqlite_connection(handle)
+    original_bar_end = qa.BAR_END
     try:
-        calendar = qa.load_calendar(connection)
+        lower = max(window_start, dt.date(2020, 1, 2))
+        calendar_rows = connection.execute(
+            "select date from calendar where is_open=1 and date between ? and ? order by date",
+            (lower.isoformat(), window_end.isoformat()),
+        ).fetchall()
+        calendar = [dt.date.fromisoformat(str(row[0])[:10]) for row in calendar_rows]
+        if window_end.isoformat() > str(qa.BAR_END):
+            qa.BAR_END = window_end.isoformat()
         bars = weekly.load_bars(connection)
     finally:
+        qa.BAR_END = original_bar_end
         connection.close()
     if not calendar:
         raise RecomputeInputError("frozen calendar has no open days")

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from qp.config import get_settings
 from qp.jobs.registry import JobContext, job
+from qp.models.ops import JobRun
 from qp.models.signals import RotationShadowDay, RotationShadowRun
 from qp.research import etf_score
 from qp.research.compare import compare_research, write_report
@@ -479,6 +480,37 @@ def freeze_daily_job(ctx: JobContext) -> dict:
     }
 
 
+def _freeze_receipt_for(engine, freeze_evidence: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return the ops.job_run receipt of the freeze invocation that produced the dataset."""
+
+    expected_invocation = (freeze_evidence or {}).get("service_invocation_id")
+    with Session(engine) as session:
+        rows = list(
+            session.scalars(
+                select(JobRun).where(JobRun.job_name == "research.freeze_daily").order_by(JobRun.id.desc()).limit(200)
+            )
+        )
+    selected = None
+    if expected_invocation:
+        for row in rows:
+            result = row.result if isinstance(row.result, dict) else {}
+            provenance = result.get("schedule_provenance") if isinstance(result, dict) else None
+            if isinstance(provenance, dict) and provenance.get("service_invocation_id") == expected_invocation:
+                selected = row
+                break
+    if selected is None and rows:
+        selected = rows[0]
+    if selected is None:
+        return None
+    return {
+        "id": selected.id,
+        "job_name": selected.job_name,
+        "status": selected.status,
+        "trigger": selected.trigger,
+        "result": selected.result,
+    }
+
+
 @job(
     "research.dual_engine",
     "Daily Python-vs-DuckDB C3/C13 reconciliation on a verified natural frozen snapshot",
@@ -575,6 +607,8 @@ def dual_engine_job(ctx: JobContext) -> dict:
             business_day=today,
             now=now,
             freeze_evidence=freeze_evidence,
+            freeze_receipt=_freeze_receipt_for(ctx.engine, freeze_evidence),
+            require_freeze_receipt=True,
         )
         if dataset_provenance.get("ok") is not True or freeze_evidence.get("verified") is not True:
             return {

@@ -10,6 +10,7 @@ from qp.research.freeze import FrozenDataset
 
 from .common import as_dataset, json_sha256, normalize_value, validate_c13_parameters
 from .compare import reconcile_results
+from .expected import expected_c13_keys
 from .parameters import (
     C13_REBALANCE_FIELDS,
     C13_SUMMARY_FIELDS,
@@ -61,6 +62,7 @@ def run_c13_reconciliation(
         right_rows=sql_result["rows"],
         key_fields=("record_type", "portfolio", "execute_date"),
         compare_fields=C13_COMPARE_FIELDS,
+        expected_keys=expected_c13_keys(handle, parameters=params),
         engines={
             "python": {key: value for key, value in python_result.items() if key != "rows"},
             "sql": {key: value for key, value in sql_result.items() if key != "rows"},
