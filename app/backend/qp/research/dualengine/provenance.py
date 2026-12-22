@@ -408,8 +408,11 @@ def freeze_receipt_problems(
         return [_error("freeze_receipt_missing", "no application receipt exists for the freeze job")]
     errors: list[dict[str, str]] = []
     job_name = receipt.get("job_name")
-    if job_name is not None and job_name != "research.freeze_daily":
+    if job_name != "research.freeze_daily":
         errors.append(_error("freeze_receipt_job_mismatch", f"receipt job_name is {job_name!r}"))
+    trigger = receipt.get("trigger")
+    if trigger != "timer":
+        errors.append(_error("freeze_receipt_trigger", f"freeze job receipt trigger is {trigger!r}, expected 'timer'"))
     status = receipt.get("status")
     if status != "succeeded":
         errors.append(_error("freeze_receipt_status", f"freeze job receipt status is {status!r}, expected 'succeeded'"))
@@ -419,6 +422,8 @@ def freeze_receipt_problems(
         return errors
     if result.get("ok") is not True:
         errors.append(_error("freeze_receipt_result_not_ok", f"freeze job result.ok is {result.get('ok')!r}"))
+    if result.get("skipped") not in (None, "", False):
+        errors.append(_error("freeze_receipt_skipped", f"freeze job result is skipped: {result.get('skipped')!r}"))
     receipt_provenance = result.get("schedule_provenance")
     if not isinstance(receipt_provenance, Mapping):
         errors.append(_error("freeze_receipt_provenance_missing", "freeze job receipt lacks schedule_provenance"))
@@ -430,6 +435,8 @@ def freeze_receipt_problems(
                     "freeze job receipt provenance business_day does not match the frozen session",
                 )
             )
+        for item in schedule_provenance_problems(receipt_provenance, role="freeze", business_day=day):
+            errors.append(_error("freeze_receipt_provenance_invalid", f"{item['code']}: {item['message']}"))
         if freeze_evidence is not None:
             for field in ("business_day", "timer_last_trigger", "service_invocation_id", "service_exec_start"):
                 if receipt_provenance.get(field) != freeze_evidence.get(field):
@@ -441,8 +448,10 @@ def freeze_receipt_problems(
                     errors.append(
                         _error(code, f"freeze job receipt {field} differs from the systemd freeze timer evidence")
                     )
-    if result.get("as_of") is not None and str(result.get("as_of")) != day.isoformat():
+    if str(result.get("as_of") or "") != day.isoformat():
         errors.append(_error("freeze_receipt_business_day", "freeze job receipt as_of does not match business day"))
+    if str(result.get("date") or "") != day.isoformat():
+        errors.append(_error("freeze_receipt_business_day", "freeze job receipt date does not match business day"))
     if manifest is not None:
         for field in ("dataset_id", "content_sha256"):
             if result.get(field) != manifest.get(field):
@@ -452,14 +461,13 @@ def freeze_receipt_problems(
                         f"freeze job receipt {field} differs from the frozen dataset identity",
                     )
                 )
-        if manifest_sha256 is not None and result.get("manifest_sha256") is not None:
-            if result.get("manifest_sha256") != manifest_sha256:
-                errors.append(
-                    _error(
-                        "freeze_receipt_dataset_mismatch",
-                        "freeze job receipt manifest_sha256 differs from the frozen dataset identity",
-                    )
+        if manifest_sha256 is not None and result.get("manifest_sha256") != manifest_sha256:
+            errors.append(
+                _error(
+                    "freeze_receipt_dataset_mismatch",
+                    "freeze job receipt manifest_sha256 differs from the frozen dataset identity",
                 )
+            )
     return errors
 
 

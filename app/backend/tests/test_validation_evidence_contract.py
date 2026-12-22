@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import copy
 import json
+from pathlib import Path
 
 import pytest
 from test_historical_recompute import _build_recompute_fixture
 
 from qp.research.recompute import run_historical_recomputation, write_recompute_result
+from qp.research.recompute.runner import _verify_case
 from qp.research.statistics import StatisticsInputError, run_statistical_validation
-from qp.research.validation import reconcile_results
+from qp.research.validation import reconcile_results, run_c3_reconciliation
 from qp.research.validation import runner as c3_runner
 from qp.research.validation import runner_c13 as c13_runner
 from qp.research.validation import runner_phase3 as phase3_runner
 from qp.research.validation import runner_phase4 as phase4_runner
+from qp.research.validation.expected import expected_c3_keys
+from qp.research.validation.parameters import C3_COMPARE_FIELDS, COST_MODELS
 
 
 @pytest.fixture(scope="module")
@@ -92,10 +96,14 @@ def test_reconcile_rejects_empty_keys_missing_fields_and_expected_coverage_gaps(
     # A field present with a business-allowed null value on both sides is not a missing field.
     both_null = reconcile_results(
         "c3_t20",
-        left_rows=[{"event_id": "e1", "cost_model": "primary", "status": None, "net_return": None}],
-        right_rows=[{"event_id": "e1", "cost_model": "primary", "status": None, "net_return": None}],
+        left_rows=[
+            {"event_id": "e1", "cost_model": "primary", "status": "pending", "entry_date": None, "net_return": None}
+        ],
+        right_rows=[
+            {"event_id": "e1", "cost_model": "primary", "status": "pending", "entry_date": None, "net_return": None}
+        ],
         key_fields=key_fields,
-        compare_fields=compare_fields,
+        compare_fields=("status", "entry_date", "net_return"),
     )
     assert both_null["summary"]["accepted"] is True
     assert both_null["summary"]["difference_count"] == 0
@@ -306,3 +314,91 @@ def test_statistics_verifies_report_sha256_from_files_and_memory(file_evidence_b
         target.write_bytes(original)
     valid = run_statistical_validation(fixture["out_dir"], recomputed, bootstrap_n=20, permutation_n=20)
     assert valid["summary"]["phase4_full_replication_ok"] in (True, False)
+
+
+@pytest.mark.parametrize("case", ["c3", "c13", "phase3", "phase4"])
+def test_statistics_rejects_duplicate_event_replacing_expected(evidence_bundle, case):
+    fixture, original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    report = copy.deepcopy(original)
+    verification = report["verification"][case]["report"]
+    events = verification["events"]
+    assert events[0]["key"] != events[1]["key"]
+    events[1] = copy.deepcopy(events[0])
+    report["verification"][case] = _verify_case(case, verification, embed_report=True)[0]
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(handle, report, bootstrap_n=20, permutation_n=20)
+
+
+def test_statistics_rejects_same_size_report_for_different_c3_models(evidence_bundle):
+    fixture, original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    report = copy.deepcopy(original)
+    models = {
+        "primary": COST_MODELS["primary"],
+        "triple": dict(COST_MODELS["double"], name="triple", slippage=0.0015),
+    }
+    other = run_c3_reconciliation(handle, cost_models=models)
+    assert other["summary"]["accepted"] is True
+    assert other["summary"]["n_keys"] == report["verification"]["c3"]["n_keys"]
+    report["verification"]["c3"] = _verify_case("c3", other, embed_report=True)[0]
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(handle, report, bootstrap_n=20, permutation_n=20)
+
+
+@pytest.mark.parametrize(("field", "value"), [("no_events", True), ("coverage_complete", False)])
+def test_statistics_rejects_conflicting_verification_metadata(evidence_bundle, field, value):
+    fixture, original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    report = copy.deepcopy(original)
+    report["verification"]["c3"][field] = value
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(handle, report, bootstrap_n=20, permutation_n=20)
+
+
+def test_c3_rejects_null_business_fields_despite_valid_keys(evidence_bundle):
+    fixture, _original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    keys = expected_c3_keys(handle)
+    rows = [{"event_id": event_id, "cost_model": model, **dict.fromkeys(C3_COMPARE_FIELDS)} for event_id, model in keys]
+    result = reconcile_results(
+        "c3_t20",
+        left_rows=rows,
+        right_rows=rows,
+        key_fields=("event_id", "cost_model"),
+        compare_fields=C3_COMPARE_FIELDS,
+        expected_keys=keys,
+    )
+    assert result["summary"]["accepted"] is False
+    assert any(item["code"] == "invalid_business_value" for item in result["summary"]["integrity_errors"])
+
+
+def test_statistics_rejects_external_c3_null_business_rows(evidence_bundle):
+    fixture, original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    report = copy.deepcopy(original)
+    c3_report = copy.deepcopy(report["verification"]["c3"]["report"])
+    for event in c3_report["events"]:
+        for engine_name in ("python", "sql"):
+            row = event[engine_name]
+            for field in C3_COMPARE_FIELDS:
+                if field not in ("event_id", "cost_model"):
+                    row[field] = None
+    report["verification"]["c3"] = _verify_case("c3", c3_report, embed_report=True)[0]
+    with pytest.raises(StatisticsInputError, match="invalid"):
+        run_statistical_validation(handle, report, bootstrap_n=20, permutation_n=20)
+
+
+def test_statistics_loads_relative_verification_dir_from_other_cwd(evidence_bundle, tmp_path, monkeypatch):
+    fixture, _original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    monkeypatch.chdir(tmp_path)
+    report = run_historical_recomputation(handle, verification_dir=Path("out/verification"))
+    out = tmp_path / "out" / "result.json"
+    write_recompute_result(report, out)
+    data = json.loads(out.read_text(encoding="utf-8"))
+    first = run_statistical_validation(handle, data, recompute_report_path=out, bootstrap_n=20, permutation_n=20)
+    monkeypatch.chdir(out.parent)
+    second = run_statistical_validation(handle, data, recompute_report_path=out, bootstrap_n=20, permutation_n=20)
+    assert first["summary"]["phase4_full_replication_ok"] == second["summary"]["phase4_full_replication_ok"]
+    assert all(Path(report["verification"][case]["path"]).is_absolute() for case in ("c3", "c13", "phase3", "phase4"))

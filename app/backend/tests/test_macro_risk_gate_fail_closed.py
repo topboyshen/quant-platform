@@ -330,3 +330,58 @@ def test_fred_csv_rejects_wrong_series_missing_columns_and_duplicate_conflicts()
         natural_builder.fetch_macro_series(fetch_fn=conflicting)
     with pytest.raises(ValueError, match="conflict"):
         macro.fetch_fred_value("VIXCLS", conflicting, now=now)
+
+
+def test_eod_rechecks_recent_legacy_cached_state(engine, tmp_path):
+    from sqlalchemy import delete
+
+    from qp.models.signals import RiskState
+    from qp.signals.eod import load_risk_state
+
+    now = dt.datetime(2026, 12, 22, 7, 30, tzinfo=dt.UTC)
+    published = now - dt.timedelta(seconds=30)
+    values = {"vix": None, "us_10y": 5.0, "crude_oil": 80.0}
+    stamps = {"us_10y": published.timestamp(), "crude_oil": published.timestamp()}
+    previous = {
+        **values,
+        "level": "growth_blocked",
+        "message": "GROWTH_BLOCK: US10Y=5.00 >= 4.55",
+        "timestamp": published.timestamp(),
+        "observed_at": stamps,
+        "source_timestamps": stamps,
+        "available_at": stamps,
+        "sources": {"us_10y": "sample", "crude_oil": "sample"},
+        "missing_fields": ["vix"],
+        "cached_fields": [],
+    }
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError("offline")
+
+    try:
+        with Session(engine) as session:
+            session.add(
+                RiskState(
+                    observed_at=published,
+                    level=previous["level"],
+                    values=values,
+                    sources=previous["sources"],
+                    override=False,
+                    message=previous["message"],
+                    raw=previous,
+                )
+            )
+            session.flush()
+            state = load_risk_state(
+                session,
+                now=now.timestamp(),
+                fetch_fn=unavailable,
+                override_path=tmp_path / "absent.json",
+                publish=False,
+            )
+            assert state["level"] in {"warning", "unavailable"}
+            assert sum(gate_action(state["level"], target.sector, target.name) == "allowed" for target in TARGETS) == 0
+    finally:
+        with Session(engine) as session:
+            session.execute(delete(RiskState).where(RiskState.observed_at == published))
+            session.commit()

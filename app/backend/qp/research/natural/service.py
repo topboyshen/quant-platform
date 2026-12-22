@@ -62,12 +62,17 @@ def build_daily_natural_dataset(
     code_version: dict[str, Any] = {"natural_build": NATURAL_BUILD_VERSION}
     if schedule_provenance is not None:
         code_version["schedule_provenance"] = dict(schedule_provenance)
+    # Resolve the current calendar before any reuse decision: an existing dataset
+    # must still match the current open-session identity and business day.
+    open_dates = open_calendar_dates(session, start=calendar_start, end=as_of)
+    if as_of not in open_dates:
+        raise NaturalBuildError(f"{as_of.isoformat()} is not an open session in the qp calendar")
     dataset_dir = root / "datasets" / as_of.isoformat()
     if dataset_dir.exists() or dataset_dir.is_symlink():
         return run_daily_freeze(
             as_of=as_of,
             root=root,
-            open_dates=[],
+            open_dates=open_dates,
             bars_by_code={},
             macro={},
             window_start=window_start,
@@ -75,9 +80,6 @@ def build_daily_natural_dataset(
             targets=targets,
             code_version=code_version,
         )
-    open_dates = open_calendar_dates(session, start=calendar_start, end=as_of)
-    if as_of not in open_dates:
-        raise NaturalBuildError(f"{as_of.isoformat()} is not an open session in the qp calendar")
     bars_by_code = fetch_daily_bars(
         [target.code for target in targets],
         calendar_start,

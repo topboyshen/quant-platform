@@ -72,6 +72,7 @@ def _seed_freeze_receipt(engine, fixture, day: dt.date = DAY) -> None:
                 trigger="timer",
                 result={
                     "ok": True,
+                    "date": day.isoformat(),
                     "as_of": day.isoformat(),
                     "dataset_id": manifest["dataset_id"],
                     "content_sha256": manifest["content_sha256"],

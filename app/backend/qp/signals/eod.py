@@ -44,6 +44,7 @@ from qp.signals.macro import (
     fetch_risk_values,
     merge_risk_metadata,
     risk_state_is_fresh,
+    risk_state_matches_policy,
     risk_state_sources_fresh,
 )
 from qp.signals.risk import gate_action
@@ -423,8 +424,10 @@ def load_risk_state(
         observed = row.observed_at
         if observed.tzinfo is None:
             observed = observed.replace(tzinfo=UTC)
-        if risk_state_is_fresh(observed.timestamp(), now=now, max_age=RISK_STATE_MAX_AGE_SEC) and (
-            risk_state_sources_fresh(previous, now=now)
+        if (
+            risk_state_is_fresh(observed.timestamp(), now=now, max_age=RISK_STATE_MAX_AGE_SEC)
+            and risk_state_sources_fresh(previous, now=now)
+            and risk_state_matches_policy(previous)
         ):
             state = dict(previous or {})
             state.setdefault("level", row.level)

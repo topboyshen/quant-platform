@@ -748,6 +748,40 @@ def evaluate_risk(
     }
 
 
+def risk_state_matches_policy(state: Mapping[str, Any] | None) -> bool:
+    """Return whether a cached risk state agrees with the current fail-closed gate rules.
+
+    Legacy snapshots could store a higher level (for example ``growth_blocked``)
+    while a required factor was missing; such rows must be refreshed instead of
+    reused.  Complete, consistent cached states keep their fast path.
+    """
+
+    if not isinstance(state, Mapping):
+        return False
+    values: dict[str, float | None] = {}
+    for name in ("vix", "us_10y", "crude_oil"):
+        raw = state.get(name)
+        if raw is None:
+            values[name] = None
+            continue
+        try:
+            number = float(raw)
+        except (TypeError, ValueError):
+            return False
+        if not math.isfinite(number):
+            return False
+        values[name] = number
+    expected = evaluate_risk(values)
+    stored_level = str(state.get("level") or "").strip().lower()
+    if stored_level != expected["level"]:
+        return False
+    stored_missing = state.get("missing_fields")
+    if isinstance(stored_missing, (list, tuple)):
+        if sorted(str(item) for item in stored_missing) != sorted(expected["missing_fields"]):
+            return False
+    return True
+
+
 def merge_risk_metadata(state: dict[str, Any], fetched: dict[str, Any]) -> dict[str, Any]:
     """Copy fresh provider metadata for fields actually used from this fetch."""
     cached = set(state.get("cached_fields") or [])

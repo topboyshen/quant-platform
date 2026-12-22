@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -84,6 +85,25 @@ def write_recompute_result(payload: Mapping[str, Any], path: Path | str) -> Path
     with path.open("x", encoding="utf-8") as handle:
         handle.write(result_json_bytes(payload).decode("utf-8"))
     return path
+
+
+def partial_year_flags(calendar: Sequence[dt.date], window_start: dt.date, window_end: dt.date) -> dict[int, bool]:
+    """Mark calendar years not fully covered by the frozen research window."""
+
+    open_dates = sorted(calendar)
+    years = sorted({day.year for day in open_dates} | {window_start.year, window_end.year})
+    flags: dict[int, bool] = {}
+    for year in years:
+        partial = False
+        if year == window_start.year:
+            if any(day.year == year and day < window_start for day in open_dates):
+                partial = True
+            elif window_start > dt.date(year, 1, 2):
+                partial = True
+        if year == window_end.year and window_end < dt.date(year, 12, 31):
+            partial = True
+        flags[year] = partial
+    return flags
 
 
 def require_accepted_report(case: str, report: Any) -> dict[str, Any]:

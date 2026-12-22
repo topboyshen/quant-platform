@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
+import statistics
+from collections import Counter, defaultdict
 from typing import Any
 
 from qp.research.freeze import FrozenDataset
@@ -14,7 +17,7 @@ from qp.signals.return_convention import (
     compute_ledger,
 )
 
-from .common import require_accepted_report, values_close
+from .common import partial_year_flags, require_accepted_report, values_close
 from .errors import RecomputeInputError, RecomputeVerificationError
 
 
@@ -284,6 +287,136 @@ def _verify_phase4_against_validation(
                 )
 
 
+def _rebase_year_summary(
+    summary: dict[str, Any],
+    *,
+    events: list[Any],
+    calendar: list[dt.date],
+    bars: dict[str, Any],
+    qa: Any,
+    weekly: Any,
+    window_start: dt.date,
+    window_end: dt.date,
+) -> None:
+    """Re-express frozen-protocol annual buckets over the dataset's actual years.
+
+    The archived phase-4 script pins FULL_YEARS/PARTIAL_YEAR to the original
+    2020-2026 history.  For other manifest windows its per-year dicts silently
+    report zeros and its full-year aggregates become misleading; rebase those
+    fields over the frozen calendar years while keeping all other protocol
+    output untouched.  The default historical window reproduces the original
+    values exactly.
+    """
+
+    primary_results = weekly.compute_horizon(events, calendar, bars, qa.PRIMARY_COST)
+    partial = partial_year_flags(calendar, window_start, window_end)
+    years = sorted(set(partial) | {item.entry_date.year for item in primary_results if item.entry_date is not None})
+    if not years:
+        years = sorted({window_start.year, window_end.year})
+    full_years = [year for year in years if not partial.get(year, False)]
+    frozen_full_years = [2020, 2021, 2022, 2023, 2024, 2025]
+
+    entered = [item for item in primary_results if item.entry_price is not None]
+    nonoverlap_selected = qa.nonoverlap_results(entered, weekly.HORIZON, "primary", calendar)
+    nonoverlap_counts = Counter(item.entry_date.year for item in nonoverlap_selected if item.entry_date is not None)
+    capacity_selected = weekly.capacity_slots(primary_results)
+    capacity_counts = Counter(item.entry_date.year for item in capacity_selected if item.entry_date is not None)
+    per_year_years = sorted(set(years) | set(nonoverlap_counts) | set(capacity_counts))
+
+    def per_year(counts: Counter) -> dict[str, int]:
+        return {str(year): counts.get(year, 0) for year in per_year_years}
+
+    def full_stats(counts: Counter, *, include_minmax: bool) -> dict[str, float | int | None]:
+        values = [counts.get(year, 0) for year in full_years]
+        if not values:
+            stats: dict[str, float | int | None] = {"full_year_median": None, "full_year_mean": None}
+            if include_minmax:
+                stats.update({"full_year_min": None, "full_year_max": None})
+            return stats
+        stats = {
+            "full_year_median": statistics.median(values),
+            "full_year_mean": statistics.mean(values),
+        }
+        if include_minmax:
+            stats.update({"full_year_min": min(values), "full_year_max": max(values)})
+        return stats
+
+    nonoverlap = summary["nonoverlap_20"]
+    nonoverlap["n_selected"] = len(nonoverlap_selected)
+    nonoverlap["per_year"] = per_year(nonoverlap_counts)
+    nonoverlap.update(full_stats(nonoverlap_counts, include_minmax=False))
+
+    capacity = summary["capacity"]
+    capacity["n_selected"] = len(capacity_selected)
+    capacity["per_year"] = per_year(capacity_counts)
+    capacity.update(full_stats(capacity_counts, include_minmax=True))
+    if full_years == frozen_full_years and window_end == dt.date(2026, 11, 13):
+        capacity["partial_2026_note"] = "2026 calendar ends 2026-11-13; excluded from full-year median"
+    elif not full_years:
+        capacity["partial_2026_note"] = (
+            "no full calendar year in research_window; full-year aggregates are not applicable"
+        )
+    else:
+        capacity["partial_2026_note"] = "full-year aggregates use calendar years fully covered by research_window"
+
+    per_year_nets: dict[int, list[float | None]] = defaultdict(list)
+    for item in capacity_selected:
+        per_year_nets[item.entry_date.year].append(item.net)
+    unresolved = capacity_selected[-1] if capacity_selected and capacity_selected[-1].net is None else None
+    compounded_years: dict[str, dict[str, Any]] = {}
+    raw_factors: dict[int, float | None] = {}
+    for year in per_year_years:
+        values = per_year_nets.get(year, [])
+        tied_up = unresolved is not None and unresolved.entry_date.year <= year
+        product = None if tied_up else math.prod(1.0 + value for value in values)
+        raw_factors[year] = product
+        compounded_years[str(year)] = {
+            "n_trades": len(values),
+            "compounded_return": product - 1.0 if product is not None else None,
+            "profit_300k": (product - 1.0) * weekly.NOTIONAL if product is not None else None,
+        }
+    protocol_full_years = full_years == frozen_full_years
+    compound: float | None = 1.0
+    if protocol_full_years:
+        for year in frozen_full_years:
+            product = raw_factors.get(year)
+            compound = compound * product if compound is not None and product is not None else None
+    else:
+        compound = None
+    compounding = summary["compounding"]
+    if protocol_full_years:
+        compounding["years"] = {
+            str(year): compounded_years[str(year)] for year in frozen_full_years if str(year) in compounded_years
+        }
+    else:
+        compounding["years"] = compounded_years
+    compounding["compound_2020_2025"] = compound - 1.0 if compound is not None else None
+    compounding["annualized_2020_2025"] = (
+        compound ** (1.0 / len(frozen_full_years)) - 1.0 if compound is not None else None
+    )
+    compounding["profit_300k_2020_2025"] = (compound - 1.0) * weekly.NOTIONAL if compound is not None else None
+    compounding["n_selected"] = len(capacity_selected)
+
+    money = summary["money"]
+    single_amount = money.get("single_amount_from_median")
+    raw_annual_target = money.get("annual_target")
+    annual_target = float(raw_annual_target) if raw_annual_target else 360_000.0
+    annual_nonoverlap = (
+        nonoverlap["full_year_median"] * single_amount
+        if nonoverlap["full_year_median"] is not None and single_amount is not None
+        else None
+    )
+    annual_capacity = (
+        capacity["full_year_median"] * single_amount
+        if capacity["full_year_median"] is not None and single_amount is not None
+        else None
+    )
+    money["annual_amount_nonoverlap"] = annual_nonoverlap
+    money["coverage_nonoverlap"] = annual_nonoverlap / annual_target if annual_nonoverlap is not None else None
+    money["annual_amount_capacity"] = annual_capacity
+    money["coverage_capacity"] = annual_capacity / annual_target if annual_capacity is not None else None
+
+
 def recompute_phase4(
     handle: FrozenDataset,
     modules: dict[str, Any],
@@ -327,6 +460,16 @@ def recompute_phase4(
     for name in script.FAMILY:
         events = candidates[name]
         summaries[name] = script.summarize(name, events, calendar, bars)
+        _rebase_year_summary(
+            summaries[name],
+            events=events,
+            calendar=calendar,
+            bars=bars,
+            qa=qa,
+            weekly=weekly,
+            window_start=window_start,
+            window_end=window_end,
+        )
         for cost in (qa.PRIMARY_COST, qa.DOUBLE_COST):
             results = weekly.compute_horizon(events, calendar, bars, cost)
             for result in results:

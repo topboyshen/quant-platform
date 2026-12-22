@@ -854,6 +854,20 @@ def _binding_mismatches(
     return mismatches
 
 
+def _binding_document_digest(payload: Mapping[str, Any], files: Mapping[str, Any]) -> str:
+    return _canonical_sha256({"payload": payload, "files": files})
+
+
+def _required_source_files(payload: Mapping[str, Any]) -> set[str]:
+    build = payload.get("build") if isinstance(payload.get("build"), Mapping) else {}
+    macro_series = build.get("macro_series") if isinstance(build.get("macro_series"), Mapping) else {}
+    return {
+        "etf_master.sqlite",
+        "weekly_macd_events.csv",
+        *{f"macro/{name}.csv" for name in macro_series},
+    }
+
+
 def _load_source_binding(source_dir: Path) -> dict[str, Any]:
     path = source_dir / SOURCE_BINDING_FILE
     if not path.is_file():
@@ -872,8 +886,30 @@ def _load_source_binding(source_dir: Path) -> dict[str, Any]:
     files = data.get("files")
     if not isinstance(payload, dict) or not isinstance(files, dict) or not files:
         raise NaturalBuildError(f"existing natural source bundle binding is incomplete: {source_dir}")
-    if data.get("binding_sha256") != _canonical_sha256(payload):
+    if data.get("binding_sha256") != _binding_document_digest(payload, files):
         raise NaturalBuildError(f"existing natural source bundle binding checksum mismatch: {source_dir}")
+    required = _required_source_files(payload)
+    listed = set(files) if all(isinstance(key, str) for key in files) else set()
+    if listed != required:
+        missing_entries = sorted(required - listed)
+        extra_entries = sorted(listed - required)
+        raise NaturalBuildError(
+            f"existing natural source bundle binding file set mismatch: missing={missing_entries} extra={extra_entries}"
+        )
+    try:
+        actual_files = {
+            item.relative_to(source_dir).as_posix()
+            for item in source_dir.rglob("*")
+            if item.is_file() and item.relative_to(source_dir).as_posix() != SOURCE_BINDING_FILE
+        }
+    except OSError as exc:
+        raise NaturalBuildError(f"existing natural source bundle files unreadable: {source_dir}: {exc}") from exc
+    if actual_files != required:
+        missing_actual = sorted(required - actual_files)
+        unlisted_actual = sorted(actual_files - required)
+        raise NaturalBuildError(
+            f"existing natural source bundle file set mismatch: missing={missing_actual} unlisted={unlisted_actual}"
+        )
     base = source_dir.resolve()
     for relative, info in sorted(files.items()):
         if not isinstance(relative, str) or not isinstance(info, dict):
@@ -1072,15 +1108,21 @@ def _validate_source_meta(
 def _source_events_count(source_dir: Path, meta: Mapping[str, str] | None = None) -> int:
     meta = _read_source_meta(source_dir) if meta is None else meta
     raw = str(meta.get("events_count") or "").strip()
-    if raw.isdigit():
-        return int(raw)
     events_path = source_dir / "weekly_macd_events.csv"
     try:
         with events_path.open(encoding="utf-8-sig", newline="") as handle:
             rows = sum(1 for _ in csv.reader(handle))
     except OSError as exc:
         raise NaturalBuildError(f"existing natural source bundle events unreadable: {source_dir}: {exc}") from exc
-    return max(0, rows - 1)
+    actual = max(0, rows - 1)
+    if raw.isdigit():
+        expected = int(raw)
+        if actual != expected:
+            raise NaturalBuildError(
+                f"existing natural source bundle event count mismatch: metadata={expected}, file={actual}"
+            )
+        return expected
+    return actual
 
 
 def _dataset_summary(
@@ -1164,7 +1206,13 @@ def _dataset_summary(
             raise NaturalBuildError(
                 "existing natural frozen dataset parameters mismatch: source bundle binding differs from manifest"
             )
-        events = _source_events_count(source_dir, source_meta)
+        source_events = _source_events_count(source_dir, source_meta)
+        if source_events != events:
+            raise NaturalBuildError(
+                "existing natural frozen dataset parameters mismatch: source event count "
+                f"{source_events} differs from frozen manifest {events}"
+            )
+        events = source_events
     return {
         "ok": True,
         "reused": True,
@@ -1367,7 +1415,7 @@ def _run_daily_freeze_locked(
             binding_doc = {
                 "format": SOURCE_BINDING_FORMAT,
                 "schema_version": SOURCE_BINDING_SCHEMA_VERSION,
-                "binding_sha256": _canonical_sha256(binding_payload),
+                "binding_sha256": _binding_document_digest(binding_payload, source_files),
                 "payload": binding_payload,
                 "files": source_files,
             }

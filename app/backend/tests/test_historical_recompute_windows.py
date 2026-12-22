@@ -136,7 +136,7 @@ def test_phase3_custom_window_cross_year_summary_tracks_2027_maturity(tmp_path):
     assert by_code[C13_CODES[1]]["entry_date"] == days[idx_2027 + 1].isoformat()
     assert by_code[C13_CODES[1]]["exit_date"] == days[idx_2027 + 1 + 19].isoformat()
     assert phase3["full_sample"]["h20"]["n_matured"] == 2
-    assert phase3["years"]["2026"]["partial"] is False
+    assert phase3["years"]["2026"]["partial"] is True
     assert phase3["years"]["2027"]["partial"] is True
     assert phase3["years"]["2027"]["n_clusters"] >= 1
 
@@ -204,9 +204,38 @@ def test_phase4_custom_window_matches_validated_event_details(tmp_path):
     for row in matured:
         assert row["entry_date"] in {day.isoformat() for day in days}
         assert row["exit_date"] in {day.isoformat() for day in days}
+    c1 = phase4["candidates"]["C1"]
+    assert c1["years_with_sample"] == [2027]
+    assert c1["capacity"]["n_selected"] == 1
+    assert c1["capacity"]["per_year"] == {"2027": 1}
+    assert c1["capacity"]["full_year_median"] is None
+    assert c1["nonoverlap_20"]["n_selected"] == 1
+    assert c1["nonoverlap_20"]["per_year"] == {"2027": 1}
+    assert c1["nonoverlap_20"]["full_year_median"] is None
+    assert c1["compounding"]["years"]["2027"]["n_trades"] == 1
+    assert c1["compounding"]["compound_2020_2025"] is None
+    assert c1["money"]["annual_amount_nonoverlap"] is None
 
 
-def test_default_historical_window_calendar_is_unchanged(tmp_path):
+def test_partial_year_flags_cover_both_window_edges():
+    from qp.research.recompute.common import partial_year_flags
+
+    default_calendar = [dt.date(2020, 1, 2), dt.date(2021, 1, 4), dt.date(2026, 1, 5)]
+    flags = partial_year_flags(default_calendar, dt.date(2020, 1, 2), dt.date(2026, 11, 13))
+    assert flags[2020] is False
+    assert flags[2021] is False
+    assert flags[2026] is True
+    cross_year_calendar = [
+        dt.date(2026, 1, 5),
+        dt.date(2026, 12, 7),
+        dt.date(2027, 1, 4),
+        dt.date(2027, 3, 26),
+    ]
+    cross_flags = partial_year_flags(cross_year_calendar, dt.date(2026, 12, 7), dt.date(2027, 3, 26))
+    assert cross_flags[2026] is True and cross_flags[2027] is True
+
+
+def test_default_fixture_window_calendar_is_unchanged(tmp_path):
     fixture = _build_recompute_fixture(tmp_path, subdir="default-window")
     days = fixture["days"]
     report = run_historical_recomputation(fixture["out_dir"], phases=("phase3",))
@@ -217,3 +246,54 @@ def test_default_historical_window_calendar_is_unchanged(tmp_path):
     assert inputs["research_window_start"] == days[0].isoformat()
     assert inputs["research_window_end"] == days[-1].isoformat()
     assert report["results"]["phase3"]["full_sample"]["h20"]["n_matured"] >= 1
+
+
+def test_default_main_window_recompute_preserves_frozen_protocol(tmp_path):
+    start = dt.date(2020, 1, 2)
+    end = dt.date(2026, 11, 13)
+    decision = dt.date(2023, 6, 16)
+    fixture = build_c13_dataset(
+        tmp_path,
+        subdir="default-main-window",
+        start=start,
+        end=end,
+        prehistory_start=dt.date(2018, 6, 1),
+        weekly_events_rows=[
+            make_weekly_event(
+                C13_CODES[0],
+                decision,
+                allowed_first=True,
+                allowed_dates=[decision],
+                data_date=decision,
+                first_level="critical",
+            ),
+            make_weekly_event(
+                C13_CODES[1],
+                decision,
+                allowed_first=False,
+                allowed_any=False,
+                allowed_dates=[],
+                data_date=decision,
+                first_level="critical",
+            ),
+        ],
+        daily_events_rows=[_daily_event(C13_CODES[2], decision)],
+    )
+    report = run_historical_recomputation(fixture["out_dir"], phases=("phase3", "phase4"))
+    inputs = report["results"]["phase3"]["inputs"]
+    assert inputs["research_window_start"] == start.isoformat()
+    assert inputs["research_window_end"] == end.isoformat()
+    assert inputs["calendar_open_days"] == len(fixture["days"])
+    years = report["results"]["phase3"]["years"]
+    assert sorted(years) == [str(year) for year in range(2020, 2027)]
+    assert {year: info["partial"] for year, info in years.items()} == {
+        **{str(year): False for year in range(2020, 2026)},
+        "2026": True,
+    }
+    for name in ("C1", "C2", "C3", "C4"):
+        candidate = report["results"]["phase4"]["candidates"][name]
+        assert sorted(candidate["capacity"]["per_year"]) == [str(year) for year in range(2020, 2027)]
+        assert sorted(candidate["nonoverlap_20"]["per_year"]) == [str(year) for year in range(2020, 2027)]
+        assert sorted(candidate["compounding"]["years"]) == [str(year) for year in range(2020, 2026)]
+        assert candidate["capacity"]["full_year_median"] is not None
+        assert candidate["compounding"]["compound_2020_2025"] is not None

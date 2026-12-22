@@ -8,6 +8,7 @@ not write business tables, run jobs or send directly.
 from __future__ import annotations
 
 import datetime as dt
+import re
 from typing import Any
 
 from sqlalchemy import select
@@ -23,6 +24,7 @@ from qp.signals.pipeline_alerts import evaluate as evaluate_pipeline_alerts
 
 SHADOW_JOB = "signals.shadow_outcomes"
 RESEARCH_JOBS = frozenset({"research.freeze_daily", "research.dual_engine"})
+_FAILURE_BODY_RE = re.compile(r"failed twice consecutively:\s*(\d+)/\S+\s+then\s+(\d+)/")
 
 
 def shadow_failure(run: JobRun) -> bool:
@@ -37,12 +39,50 @@ def shadow_failure(run: JobRun) -> bool:
     )
 
 
+def _is_skipped_run(run: JobRun) -> bool:
+    result = run.result if isinstance(run.result, dict) else None
+    return bool(result and result.get("skipped"))
+
+
 def _job_runs(session: Session, job_name: str, limit: int) -> list[JobRun]:
     stmt = select(JobRun).where(JobRun.job_name == job_name, JobRun.status.not_in(("skipped_locked", "skipped_dup")))
     if job_name == SHADOW_JOB or job_name in RESEARCH_JOBS:
         # A manual replay cannot confirm recovery of the scheduled collector or research job.
         stmt = stmt.where(JobRun.trigger == "timer")
+    if job_name in RESEARCH_JOBS:
+        # Holiday/closed-market skips (ok=true, skipped=...) are not business
+        # successes or failures and must not close a pending incident.
+        rows = list(session.scalars(stmt.order_by(JobRun.id.desc()).limit(max(limit, 200))))
+        return [run for run in rows if not _is_skipped_run(run)][:limit]
     return list(session.scalars(stmt.order_by(JobRun.id.desc()).limit(limit)))
+
+
+def _failure_notified_for_run(session: Session, name: str, mode: str, failed_run_id: int) -> bool:
+    key = f"job_consecutive:{name}"
+    prefix = f"ops.rule:{key}:"
+    rows = session.scalars(
+        select(Outbox)
+        .where(
+            Outbox.dedup_key.startswith(prefix, autoescape=True),
+            Outbox.mode == mode,
+        )
+        .order_by(Outbox.id)
+    ).all()
+    for row in rows:
+        match = _FAILURE_BODY_RE.search(str(row.body or ""))
+        if match and int(match.group(2)) == failed_run_id:
+            return True
+        stamp = row.dedup_key[len(prefix) :] if row.dedup_key.startswith(prefix) else ""
+        parts = stamp.split("-")
+        if (
+            len(parts) >= 3
+            and parts[0] == "runs"
+            and parts[1].isdigit()
+            and parts[2].isdigit()
+            and int(parts[2]) == failed_run_id
+        ):
+            return True
+    return False
 
 
 BUCKET_FORMATS = {"hour": "%Y%m%dT%H", "day": "%Y%m%d", "week": "%G-W%V"}
@@ -132,15 +172,7 @@ def _evaluate_research_job(
         and isinstance(runs[0].result, dict)
         and runs[0].result.get("ok") is True
     ):
-        prior_failure = session.scalar(
-            select(Outbox.id)
-            .where(
-                Outbox.dedup_key.startswith(f"ops.rule:{key}:", autoescape=True),
-                Outbox.mode == mode,
-            )
-            .limit(1)
-        )
-        if prior_failure is None:
+        if not _failure_notified_for_run(session, name, mode, runs[1].id):
             return
         recovery_key = f"job_recovered:{name}"
         stamp = f"runs-{runs[1].id}-{runs[0].id}-{mode}"

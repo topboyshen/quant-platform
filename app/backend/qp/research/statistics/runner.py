@@ -111,12 +111,12 @@ def _survivorship_audit(handle: FrozenDataset) -> dict[str, Any]:
     }
 
 
-def _expected_coverage(handle: FrozenDataset) -> dict[str, int]:
+def _expected_key_sets(handle: FrozenDataset) -> dict[str, list[tuple[Any, ...]]]:
     return {
-        "c3": len(set(expected_c3_keys(handle))),
-        "c13": len(set(expected_c13_keys(handle))),
-        "phase3": len(set(expected_phase3_keys(handle))),
-        "phase4": len(set(expected_phase4_keys(handle))),
+        "c3": expected_c3_keys(handle),
+        "c13": expected_c13_keys(handle),
+        "phase3": expected_phase3_keys(handle),
+        "phase4": expected_phase4_keys(handle),
     }
 
 
@@ -129,7 +129,12 @@ def run_statistical_validation(
     permutation_n: int = PERMUTATION_N,
 ) -> dict[str, Any]:
     handle = as_dataset(dataset)
-    validate_recomputation_report(recompute_report, expected_coverage=_expected_coverage(handle))
+    base_dir = Path(recompute_report_path).resolve().parent if recompute_report_path is not None else None
+    validate_recomputation_report(
+        recompute_report,
+        expected_keys=_expected_key_sets(handle),
+        report_base_dir=base_dir,
+    )
     reported_dataset = recompute_report.get("dataset")
     if not isinstance(reported_dataset, dict):
         raise StatisticsInputError("recomputation report lacks dataset metadata")

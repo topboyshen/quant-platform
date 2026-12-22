@@ -286,13 +286,19 @@ def test_freeze_receipt_validation_rejects_bad_status_identity_and_content(tmp_p
     handle = _Handle(manifest)
     base_result = {
         "ok": True,
+        "date": DAY.isoformat(),
         "as_of": DAY.isoformat(),
         "dataset_id": manifest["dataset_id"],
         "content_sha256": manifest["content_sha256"],
         "manifest_sha256": "b" * 64,
         "schedule_provenance": proof,
     }
-    good = {"job_name": "research.freeze_daily", "status": "succeeded", "result": base_result}
+    good = {
+        "job_name": "research.freeze_daily",
+        "trigger": "timer",
+        "status": "succeeded",
+        "result": base_result,
+    }
     assert freeze_receipt_problems(good, business_day=DAY, freeze_evidence=proof, manifest=manifest) == []
     assert (
         verify_natural_dataset_provenance(
@@ -302,7 +308,12 @@ def test_freeze_receipt_validation_rejects_bad_status_identity_and_content(tmp_p
     )
 
     for status in ("failed", "blocked", "skipped_dup", "skipped_locked"):
-        bad = {"job_name": "research.freeze_daily", "status": status, "result": base_result}
+        bad = {
+            "job_name": "research.freeze_daily",
+            "trigger": "timer",
+            "status": status,
+            "result": base_result,
+        }
         codes = {item["code"] for item in freeze_receipt_problems(bad, business_day=DAY, freeze_evidence=proof)}
         assert "freeze_receipt_status" in codes
         assert (
@@ -336,7 +347,12 @@ def test_freeze_receipt_validation_rejects_bad_status_identity_and_content(tmp_p
     }
 
     # A run that failed after writing the dataset still has a failed receipt.
-    failed_after_write = {"job_name": "research.freeze_daily", "status": "failed", "result": base_result}
+    failed_after_write = {
+        "job_name": "research.freeze_daily",
+        "trigger": "timer",
+        "status": "failed",
+        "result": base_result,
+    }
     assert (
         verify_natural_dataset_provenance(
             handle,
@@ -425,7 +441,16 @@ def test_freeze_job_receipt_feeds_dual_engine_observation_record(tmp_path, engin
 
 
 @pytest.mark.parametrize(
-    "bad_receipt", ["missing", "skipped_dup", "failed_after_write", "wrong_invocation", "wrong_dataset"]
+    "bad_receipt",
+    [
+        "missing",
+        "skipped_dup",
+        "failed_after_write",
+        "wrong_invocation",
+        "wrong_dataset",
+        "manual_trigger",
+        "wrong_date",
+    ],
 )
 def test_dual_engine_records_no_observation_without_valid_freeze_receipt(tmp_path, engine, monkeypatch, bad_receipt):
     from _research_validation_support import build_c13_dataset
@@ -452,6 +477,7 @@ def test_dual_engine_records_no_observation_without_valid_freeze_receipt(tmp_pat
     _seed_day(engine, DAY)
     result_payload = {
         "ok": True,
+        "date": DAY.isoformat(),
         "as_of": DAY.isoformat(),
         "dataset_id": manifest["dataset_id"],
         "content_sha256": manifest["content_sha256"],
@@ -465,18 +491,23 @@ def test_dual_engine_records_no_observation_without_valid_freeze_receipt(tmp_pat
                 "failed_after_write": "failed",
                 "wrong_invocation": "succeeded",
                 "wrong_dataset": "succeeded",
+                "manual_trigger": "succeeded",
+                "wrong_date": "succeeded",
             }[bad_receipt]
+            trigger = "manual" if bad_receipt == "manual_trigger" else "timer"
             result = copy.deepcopy(result_payload)
             if bad_receipt == "wrong_invocation":
                 result["schedule_provenance"]["service_invocation_id"] = "e" * 32
             elif bad_receipt == "wrong_dataset":
                 result["dataset_id"] = "natural-other"
+            elif bad_receipt == "wrong_date":
+                result["date"] = "1999-01-01"
             with Session(engine) as session:
                 session.add(
                     JobRun(
                         job_name="research.freeze_daily",
                         status=status,
-                        trigger="timer",
+                        trigger=trigger,
                         result=result,
                     )
                 )
@@ -488,3 +519,92 @@ def test_dual_engine_records_no_observation_without_valid_freeze_receipt(tmp_pat
         assert not (root / "experiments").exists()
     finally:
         _cleanup_research_rows(engine)
+
+
+def test_service_reuse_checks_current_calendar(tmp_path):
+    from unittest.mock import Mock
+
+    from test_natural_freeze import _small_natural_fixture
+
+    from qp.research.natural import service
+
+    days, root, args = _small_natural_fixture(tmp_path, "b1-calendar-reuse")
+    proof = make_provenance(args["as_of"], role="freeze")
+    args["code_version"] = {"natural_build": b.NATURAL_BUILD_VERSION, "schedule_provenance": proof}
+    b.run_daily_freeze(**args)
+
+    session = Mock()
+    session.scalars.return_value = days[1:]
+    with pytest.raises(NaturalBuildError):
+        service.build_daily_natural_dataset(
+            session=session,
+            root=root,
+            as_of=args["as_of"],
+            schedule_provenance=proof,
+            window_start=args["window_start"],
+            calendar_start=args["calendar_start"],
+            targets=args["targets"],
+        )
+    assert session.scalars.call_count >= 1
+
+
+@pytest.mark.parametrize("source_only", [False, True])
+def test_missing_binding_entry_and_truncated_events_rejected(tmp_path, source_only):
+    from test_natural_freeze import _small_natural_fixture
+
+    _days, root, args = _small_natural_fixture(tmp_path, "b1-binding-tamper")
+    proof = make_provenance(args["as_of"], role="freeze")
+    args["code_version"] = {"natural_build": b.NATURAL_BUILD_VERSION, "schedule_provenance": proof}
+    first = b.run_daily_freeze(**args)
+    if source_only:
+        b._cleanup(Path(first["path"]))
+    src = root / "sources" / args["as_of"].isoformat()
+    events = src / "weekly_macd_events.csv"
+    binding = src / "binding.json"
+    data = json.loads(binding.read_text())
+    del data["files"][events.name]
+    binding.chmod(0o600)
+    binding.write_text(json.dumps(data))
+    events.chmod(0o600)
+    events.write_text("\n".join(events.read_text().splitlines()[:-1]) + "\n")
+    with pytest.raises(NaturalBuildError):
+        b.run_daily_freeze(**args)
+
+
+@pytest.mark.parametrize("mutation", ["manual", "date", "unverified", "skip", "missing_digest"])
+def test_inconsistent_receipt_fields_rejected(tmp_path, mutation):
+    _root, args = _freeze_args(tmp_path, f"b1-receipt-{mutation}")
+    proof = make_provenance(args["as_of"], role="freeze")
+    args["code_version"] = {"natural_build": b.NATURAL_BUILD_VERSION, "schedule_provenance": proof}
+    first = b.run_daily_freeze(**args)
+    handle = open_frozen_dataset(first["path"])
+    receipt = {
+        "id": 1,
+        "job_name": "research.freeze_daily",
+        "trigger": "timer",
+        "status": "succeeded",
+        "result": dict(first, date=args["as_of"].isoformat(), schedule_provenance=copy.deepcopy(proof)),
+    }
+    finished = dict(proof, service_active_state="inactive", service_result="success", service_exec_main_status="0")
+
+    def verify():
+        return verify_natural_dataset_provenance(
+            handle,
+            business_day=args["as_of"],
+            freeze_evidence=finished,
+            freeze_receipt=receipt,
+            require_freeze_receipt=True,
+        )["ok"]
+
+    assert verify() is True
+    if mutation == "manual":
+        receipt["trigger"] = "manual"
+    elif mutation == "date":
+        receipt["result"]["date"] = "1999-01-01"
+    elif mutation == "unverified":
+        receipt["result"]["schedule_provenance"]["verified"] = False
+    elif mutation == "skip":
+        receipt["result"]["skipped"] = "market_closed"
+    else:
+        del receipt["result"]["manifest_sha256"]
+    assert verify() is False

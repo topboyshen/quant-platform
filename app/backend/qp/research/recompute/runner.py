@@ -84,7 +84,7 @@ def _write_verification_reports(
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("x", encoding="utf-8") as handle:
             handle.write(payload.decode("utf-8"))
-        entries[case][0]["path"] = str(path)
+        entries[case][0]["path"] = str(path.resolve())
 
 
 def run_historical_recomputation(

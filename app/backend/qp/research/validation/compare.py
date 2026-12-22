@@ -156,6 +156,149 @@ def _key_sort_value(value: Any) -> str:
     return json.dumps(normalized, ensure_ascii=False, sort_keys=True)
 
 
+_C3_ALLOWED_STATUSES = frozenset({"excluded", "pending", "missing_price", "unfillable", "matured"})
+_C3_MATURED_FIELDS = (
+    "entry_date",
+    "exit_date",
+    "entry_price",
+    "buy_price",
+    "shares",
+    "buy_amount",
+    "buy_fee",
+    "cash_after_buy",
+    "exit_price",
+    "sell_price",
+    "sell_amount",
+    "sell_fee",
+    "cash_final",
+    "gross_return",
+    "net_return",
+)
+_PHASE3_ALLOWED_STATUSES = frozenset({"pending", "missing_price", "unfillable", "matured", "missing_benchmark"})
+_PHASE3_MATURED_FIELDS = (
+    "entry_price",
+    "exit_price",
+    "gross_return",
+    "net_return",
+    "buy_price",
+    "shares",
+    "buy_amount",
+    "buy_fee",
+    "cash_after_buy",
+    "sell_price",
+    "sell_amount",
+    "sell_fee",
+    "cash_final",
+)
+_PHASE4_ALLOWED_STATUSES = frozenset({"pending", "missing_price", "unfillable", "matured"})
+_PHASE4_MATURED_FIELDS = _PHASE3_MATURED_FIELDS
+_C13_REBALANCE_REQUIRED_FIELDS = (
+    "signal_date",
+    "execute_date",
+    "target",
+    "eligible",
+    "missing",
+    "fills",
+    "traded",
+    "value_open",
+    "n_target",
+    "n_eligible",
+    "cash_after",
+    "shares_after",
+    "nav_close",
+)
+_C13_SUMMARY_REQUIRED_FIELDS = (
+    "return_status",
+    "initial_nav",
+    "final_nav",
+    "nav_count",
+    "rebalances_count",
+    "missing_events",
+)
+
+
+def _business_value_missing(value: Any) -> bool:
+    normalized = normalize_value(value)
+    return normalized is None or (isinstance(normalized, str) and not normalized.strip())
+
+
+def business_value_problems(case: str, row: Mapping[str, Any], compare_fields: Sequence[str]) -> list[dict[str, str]]:
+    """Return required-value problems for one reconciliation row under its business status."""
+
+    fields = set(compare_fields)
+    problems: list[dict[str, str]] = []
+
+    def present(field: str) -> bool:
+        return field in fields and field in row
+
+    def missing(field: str) -> bool:
+        return _business_value_missing(row.get(field))
+
+    def require(required_fields: Sequence[str], reason: str) -> None:
+        for field in required_fields:
+            if present(field) and missing(field):
+                problems.append({"field": field, "reason": reason})
+
+    def status_value(allowed: frozenset[str], label: str) -> str | None:
+        status = row.get("status")
+        if not present("status"):
+            return None
+        if not isinstance(status, str) or not status.strip():
+            problems.append({"field": "status", "reason": f"{label}_status_required"})
+            return None
+        if status not in allowed:
+            problems.append({"field": "status", "reason": f"unknown_{label}_status"})
+            return None
+        return status
+
+    if case == "c3_t20":
+        require(("code", "data_date", "decision_date"), "c3_required_identity_field")
+        status = status_value(_C3_ALLOWED_STATUSES, "c3")
+        if present("selected"):
+            selected = row.get("selected")
+            if not isinstance(selected, bool):
+                problems.append({"field": "selected", "reason": "c3_selected_must_be_boolean"})
+            elif selected is False:
+                if present("exclusion_reason") and missing("exclusion_reason"):
+                    problems.append({"field": "exclusion_reason", "reason": "excluded_row_requires_reason"})
+                if status is not None and status != "excluded":
+                    problems.append({"field": "status", "reason": "unselected_row_must_be_excluded"})
+            else:
+                if present("exclusion_reason") and not missing("exclusion_reason"):
+                    problems.append({"field": "exclusion_reason", "reason": "selected_row_must_not_have_reason"})
+                if status == "excluded":
+                    problems.append({"field": "status", "reason": "selected_row_cannot_be_excluded"})
+        if status == "matured":
+            require(_C3_MATURED_FIELDS, "c3_matured_row_requires_value")
+    elif case == "phase3_t5_t10_t20":
+        require(("code", "data_date", "decision_date"), "phase3_required_identity_field")
+        status = status_value(_PHASE3_ALLOWED_STATUSES, "phase3")
+        if status in {"missing_price", "unfillable", "matured", "missing_benchmark"}:
+            require(("entry_date", "exit_date"), "phase3_status_requires_dates")
+        if status in {"matured", "missing_benchmark"}:
+            require(_PHASE3_MATURED_FIELDS, "phase3_matured_row_requires_value")
+    elif case == "phase4_c1_c4":
+        require(("candidate", "code", "data_date", "decision_date"), "phase4_required_identity_field")
+        status = status_value(_PHASE4_ALLOWED_STATUSES, "phase4")
+        if status == "matured":
+            require(_PHASE4_MATURED_FIELDS, "phase4_matured_row_requires_value")
+    elif case == "c13_same_pool":
+        record_type = row.get("record_type")
+        if present("record_type"):
+            if _business_value_missing(record_type):
+                problems.append({"field": "record_type", "reason": "c13_record_type_required"})
+                record_type = None
+            elif record_type not in {"summary", "rebalance"}:
+                problems.append({"field": "record_type", "reason": "unknown_c13_record_type"})
+        if present("portfolio") and missing("portfolio"):
+            problems.append({"field": "portfolio", "reason": "c13_portfolio_required"})
+        if record_type == "rebalance":
+            require(_C13_REBALANCE_REQUIRED_FIELDS, "c13_rebalance_row_requires_value")
+        elif record_type == "summary":
+            require(_C13_SUMMARY_REQUIRED_FIELDS, "c13_summary_row_requires_value")
+    return problems
+
+
 def reconcile_results(
     case: str,
     *,
@@ -272,6 +415,25 @@ def reconcile_results(
                     }
                 )
             key = tuple(key_values)
+            for problem in business_value_problems(case, row, compare_fields):
+                integrity_errors.append(
+                    {
+                        "code": "invalid_business_value",
+                        "severity": "error",
+                        "table": case,
+                        "message": (
+                            f"output row has invalid business value for {problem['field']!r} in {name}: "
+                            f"{problem['reason']}"
+                        ),
+                        "details": {
+                            "engine": name,
+                            "row_index": row_index,
+                            "key": dict(zip(key_fields, key, strict=True)),
+                            "field": problem["field"],
+                            "reason": problem["reason"],
+                        },
+                    }
+                )
             counts[key] += 1
             if key not in indexed:
                 indexed[key] = dict(row)

@@ -173,3 +173,57 @@ def test_other_jobs_keep_hourly_consecutive_failure_notification_behavior(engine
     finally:
         JOBS.pop("test.other.timer", None)
         _clean(engine)
+
+
+@pytest.mark.parametrize("job_name", RESEARCH_JOBS)
+def test_holiday_skip_is_not_business_recovery(engine, monkeypatch, job_name):
+    _clean(engine)
+    monkeypatch.setenv("QP_NOTIFY_MODE", "shadow")
+    _run(engine, job_name, "failed")
+    _run(engine, job_name, "failed", day_offset=1)
+    failure_key = f"job_consecutive:{job_name}"
+    recovery_key = f"job_recovered:{job_name}"
+    try:
+        assert failure_key in _evaluate(engine, NOW + dt.timedelta(days=1))
+        _run(
+            engine,
+            job_name,
+            "succeeded",
+            trigger="timer",
+            result={"ok": True, "skipped": "market_closed"},
+            day_offset=2,
+        )
+        assert recovery_key not in _evaluate(engine, NOW + dt.timedelta(days=2))
+        assert len(_outbox(engine, f"ops.rule:{recovery_key}:")) == 0
+
+        _run(engine, job_name, "succeeded", trigger="timer", result={"ok": True}, day_offset=3)
+        assert recovery_key in _evaluate(engine, NOW + dt.timedelta(days=3))
+        assert recovery_key not in _evaluate(engine, NOW + dt.timedelta(days=3, minutes=5))
+        assert len(_outbox(engine, f"ops.rule:{recovery_key}:")) == 1
+    finally:
+        _clean(engine)
+
+
+@pytest.mark.parametrize("job_name", RESEARCH_JOBS)
+def test_resolved_incident_does_not_supply_recovery_for_isolated_failure(engine, monkeypatch, job_name):
+    _clean(engine)
+    monkeypatch.setenv("QP_NOTIFY_MODE", "shadow")
+    failure_key = f"job_consecutive:{job_name}"
+    recovery_key = f"job_recovered:{job_name}"
+    try:
+        _run(engine, job_name, "failed")
+        _run(engine, job_name, "failed", day_offset=1)
+        assert failure_key in _evaluate(engine, NOW + dt.timedelta(days=1))
+        _run(engine, job_name, "succeeded", trigger="timer", result={"ok": True}, day_offset=2)
+        assert recovery_key in _evaluate(engine, NOW + dt.timedelta(days=2))
+        assert len(_outbox(engine, f"ops.rule:{recovery_key}:")) == 1
+
+        # One isolated failure after a resolved incident has no first alert and
+        # therefore cannot trigger a recovery notification on the next success.
+        _run(engine, job_name, "failed", day_offset=3)
+        assert failure_key not in _evaluate(engine, NOW + dt.timedelta(days=3))
+        _run(engine, job_name, "succeeded", trigger="timer", result={"ok": True}, day_offset=4)
+        assert recovery_key not in _evaluate(engine, NOW + dt.timedelta(days=4))
+        assert len(_outbox(engine, f"ops.rule:{recovery_key}:")) == 1
+    finally:
+        _clean(engine)

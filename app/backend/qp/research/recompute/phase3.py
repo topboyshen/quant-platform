@@ -13,7 +13,7 @@ from qp.research.validation.python_engine import frozen_sqlite_connection
 from qp.research.validation.python_phase3 import load_phase3_bars
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION, compute_ledger
 
-from .common import require_accepted_report
+from .common import partial_year_flags, require_accepted_report
 from .errors import RecomputeInputError, RecomputeVerificationError
 
 PHASE3_NOTIONAL = 1_000_000.0
@@ -246,10 +246,11 @@ def recompute_phase3(
             row["holm"] = sector_holm.get(name)
         annual_medians = qa.annual_median_excess(primary20)
         year_rows = {}
+        partial_flags = partial_year_flags(calendar, window_start, window_end)
         cluster_years = {cluster["year"] for cluster in primary20}
-        for year in sorted({day.year for day in calendar} | cluster_years):
+        for year in sorted(set(partial_flags) | cluster_years):
             clusters_year = [cluster for cluster in primary20 if cluster["year"] == year]
-            partial_year = year == window_end.year
+            partial_year = partial_flags.get(year, False)
             if not clusters_year or annual_medians.get(str(year)) is None:
                 year_rows[str(year)] = {"no_sample": True, "partial": partial_year}
             else:
