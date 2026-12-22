@@ -66,6 +66,23 @@ def test_source_retry_with_same_trigger_is_idempotent_and_reports_events(tmp_pat
     again = b.run_daily_freeze(**(args | {"code_version": code_version}))
     assert again["reused"] is True and again["dataset_id"] == retry["dataset_id"]
     assert again["events"] == first["events"]
+    assert again["as_of"] == args["as_of"].isoformat()
+    reuse_receipt = {
+        "job_name": "research.freeze_daily",
+        "trigger": "timer",
+        "status": "succeeded",
+        "result": {**again, "date": args["as_of"].isoformat(), "schedule_provenance": proof},
+    }
+    assert (
+        freeze_receipt_problems(
+            reuse_receipt,
+            business_day=args["as_of"],
+            freeze_evidence=proof,
+            manifest=handle.manifest,
+            manifest_sha256=handle.manifest_sha256,
+        )
+        == []
+    )
 
 
 def test_source_binding_rejects_changed_source_content_on_both_reuse_paths(tmp_path):

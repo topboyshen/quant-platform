@@ -297,3 +297,44 @@ def test_default_main_window_recompute_preserves_frozen_protocol(tmp_path):
         assert sorted(candidate["compounding"]["years"]) == [str(year) for year in range(2020, 2026)]
         assert candidate["capacity"]["full_year_median"] is not None
         assert candidate["compounding"]["compound_2020_2025"] is not None
+
+
+def test_custom_end_window_compounding_lists_partial_year_trades(tmp_path):
+    start = dt.date(2020, 1, 2)
+    end = dt.date(2026, 12, 22)
+    decision = dt.date(2026, 10, 16)
+    fixture = build_c13_dataset(
+        tmp_path,
+        start=start,
+        end=end,
+        prehistory_start=start - dt.timedelta(days=560),
+        weekly_events_rows=[
+            make_weekly_event(
+                C13_CODES[0],
+                decision,
+                allowed_first=True,
+                allowed_dates=[decision],
+                data_date=decision,
+                first_level="critical",
+            ),
+            make_weekly_event(
+                C13_CODES[1],
+                decision,
+                allowed_first=False,
+                allowed_any=False,
+                allowed_dates=[],
+                data_date=decision,
+                first_level="critical",
+            ),
+        ],
+        daily_events_rows=[_daily_event(C13_CODES[2], decision)],
+    )
+    report = run_historical_recomputation(fixture["out_dir"], phases=("phase4",))
+    candidate = report["results"]["phase4"]["candidates"]["C1"]
+    assert candidate["n_matured"] == 1
+    assert candidate["capacity"]["per_year"]["2026"] == 1
+    compound = candidate["compounding"]
+    assert compound["n_selected"] == 1
+    assert compound["years"]["2026"]["n_trades"] == 1
+    assert sum(row["n_trades"] for row in compound["years"].values()) == compound["n_selected"]
+    assert compound["compound_2020_2025"] is not None

@@ -130,9 +130,10 @@ def run_statistical_validation(
 ) -> dict[str, Any]:
     handle = as_dataset(dataset)
     base_dir = Path(recompute_report_path).resolve().parent if recompute_report_path is not None else None
+    expected_keys = _expected_key_sets(handle)
     validate_recomputation_report(
         recompute_report,
-        expected_keys=_expected_key_sets(handle),
+        expected_keys=expected_keys,
         report_base_dir=base_dir,
     )
     reported_dataset = recompute_report.get("dataset")
@@ -151,6 +152,8 @@ def run_statistical_validation(
         recompute_report,
         bootstrap_n=bootstrap_n,
         permutation_n=permutation_n,
+        expected_keys=expected_keys,
+        report_base_dir=base_dir,
     )
     survivorship = _survivorship_audit(handle)
     analysis["results"]["dataset_audits"] = {"survivorship_bias": survivorship}

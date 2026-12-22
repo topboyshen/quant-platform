@@ -402,3 +402,83 @@ def test_statistics_loads_relative_verification_dir_from_other_cwd(evidence_bund
     second = run_statistical_validation(handle, data, recompute_report_path=out, bootstrap_n=20, permutation_n=20)
     assert first["summary"]["phase4_full_replication_ok"] == second["summary"]["phase4_full_replication_ok"]
     assert all(Path(report["verification"][case]["path"]).is_absolute() for case in ("c3", "c13", "phase3", "phase4"))
+
+
+@pytest.mark.parametrize("case", ["c3", "c13", "phase3", "phase4"])
+def test_statistics_rejects_empty_event_details_under_valid_keys(evidence_bundle, case):
+    fixture, original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    report = copy.deepcopy(original)
+    details = copy.deepcopy(report["verification"][case]["report"])
+    for event in details["events"]:
+        event["python"] = {}
+        event["sql"] = {}
+    report["verification"][case] = _verify_case(case, details, embed_report=True)[0]
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(handle, report, bootstrap_n=20, permutation_n=20)
+
+
+def test_statistics_rejects_event_key_disagreement_with_detail(evidence_bundle):
+    fixture, original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    report = copy.deepcopy(original)
+    details = copy.deepcopy(report["verification"]["c3"]["report"])
+    event = details["events"][0]
+    assert event["key"]["cost_model"] == event["sql"]["cost_model"]
+    event["sql"]["cost_model"] = "triple"
+    report["verification"]["c3"] = _verify_case("c3", details, embed_report=True)[0]
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(handle, report, bootstrap_n=20, permutation_n=20)
+
+
+@pytest.mark.parametrize("mode", ["embedded", "file"])
+def test_statistics_rejects_engine_disagreement_despite_match_label(evidence_bundle, tmp_path, mode):
+    fixture, original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    report = copy.deepcopy(original)
+    details = copy.deepcopy(report["verification"]["c3"]["report"])
+    event = next(row for row in details["events"] if row["python"]["status"] == "matured")
+    assert event["match"] is True
+    event["sql"]["net_return"] += 0.10
+    output = tmp_path / "c3.json" if mode == "file" else None
+    entry, payload = _verify_case("c3", details, embed_report=output is None)
+    if output is not None:
+        output.write_bytes(payload)
+        entry["path"] = str(output)
+    report["verification"]["c3"] = entry
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(handle, report, bootstrap_n=20, permutation_n=20)
+
+
+@pytest.mark.parametrize("case", ["phase3", "phase4"])
+def test_statistics_rejects_cost_parameter_disagreement(evidence_bundle, case):
+    fixture, original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    report = copy.deepcopy(original)
+    details = copy.deepcopy(report["verification"][case]["report"])
+    details["parameters"]["cost_models"]["primary"]["slippage"] += 0.01
+    report["verification"][case] = _verify_case(case, details, embed_report=True)[0]
+    with pytest.raises(StatisticsInputError):
+        run_statistical_validation(handle, report, bootstrap_n=20, permutation_n=20)
+
+
+def test_statistics_accepts_legacy_relative_verification_paths_across_cwd(evidence_bundle, tmp_path, monkeypatch):
+    fixture, _original, _root = evidence_bundle
+    handle = fixture["dataset"]
+    report = run_historical_recomputation(handle, verification_dir=tmp_path / "verification")
+    for case in ("c3", "c13", "phase3", "phase4"):
+        entry = report["verification"][case]
+        entry["path"] = str(Path(entry["path"]).relative_to(tmp_path))
+    report_path = tmp_path / "recompute.json"
+    write_recompute_result(report, report_path)
+    saved = json.loads(report_path.read_text(encoding="utf-8"))
+
+    monkeypatch.chdir(tmp_path)
+    first = run_statistical_validation(
+        handle, saved, recompute_report_path=report_path, bootstrap_n=20, permutation_n=20
+    )
+    monkeypatch.chdir(tmp_path / "verification")
+    second = run_statistical_validation(
+        handle, saved, recompute_report_path=report_path, bootstrap_n=20, permutation_n=20
+    )
+    assert first["summary"]["phase4_full_replication_ok"] == second["summary"]["phase4_full_replication_ok"]

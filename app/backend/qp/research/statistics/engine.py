@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from qp.research.recompute.common import RECOMPUTE_FORMAT, RECOMPUTE_SCHEMA_VERSION
-from qp.research.validation.compare import business_value_problems
+from qp.research.validation.compare import business_value_problems, reconcile_results
 from qp.research.validation.parameters import (
     C3_COMPARE_FIELDS,
     C13_REBALANCE_FIELDS,
@@ -1271,6 +1271,110 @@ def _load_actual_verification_report(
     return actual_report
 
 
+def _replay_verification_report(
+    case: str,
+    actual_report: Mapping[str, Any],
+    actual_summary: Mapping[str, Any],
+    *,
+    expected_keys: Mapping[str, Sequence[Sequence[Any]]] | None,
+) -> None:
+    """Recompute reconciliation from the original report details and compare its outcome."""
+
+    verification_case = RECOMPUTE_VERIFICATION_CASES[case]
+    key_fields = VERIFICATION_KEY_FIELDS[case]
+    compare_fields = VERIFICATION_COMPARE_FIELDS[case]
+    events = actual_report.get("events")
+    if not isinstance(events, list):
+        raise StatisticsInputError(f"original verification report events are missing for {case}")
+    required_fields = tuple(dict.fromkeys([*key_fields, *compare_fields]))
+    python_rows: list[Mapping[str, Any]] = []
+    sql_rows: list[Mapping[str, Any]] = []
+    derived_keys: list[tuple[Any, ...]] = []
+    for event in events:
+        if not isinstance(event, Mapping):
+            raise StatisticsInputError(f"original verification report event is not an object for {case}")
+        key = event.get("key")
+        if not isinstance(key, Mapping) or any(field not in key for field in key_fields):
+            raise StatisticsInputError(f"original verification report event key is malformed for {case}")
+        python_row = event.get("python")
+        sql_row = event.get("sql")
+        if not isinstance(python_row, Mapping) or not isinstance(sql_row, Mapping):
+            raise StatisticsInputError(f"original verification report event lacks python/sql details for {case}")
+        for engine_name, row in (("python", python_row), ("sql", sql_row)):
+            missing_fields = [field for field in required_fields if field not in row]
+            if missing_fields:
+                raise StatisticsInputError(
+                    f"original verification report event {engine_name} detail lacks fields for {case}: "
+                    f"{missing_fields[:5]}"
+                )
+            for field in key_fields:
+                if _json_normalize(row.get(field)) != _json_normalize(key.get(field)):
+                    raise StatisticsInputError(
+                        f"original verification report event {engine_name} key field {field!r} disagrees with "
+                        f"the outer key for {case}"
+                    )
+        python_rows.append(dict(python_row))
+        sql_rows.append(dict(sql_row))
+        derived_keys.append(tuple(key.get(field) for field in key_fields))
+    replay_expected: Sequence[Sequence[Any]] | None
+    if expected_keys is not None:
+        raw_expected = expected_keys.get(case)
+        if not isinstance(raw_expected, Sequence) or isinstance(raw_expected, (str, bytes)):
+            raise StatisticsInputError(f"frozen dataset has no expected key set for {case}")
+        replay_expected = raw_expected
+    else:
+        replay_expected = derived_keys
+    replayed = reconcile_results(
+        verification_case,
+        left_name="python",
+        left_rows=python_rows,
+        right_name="sql",
+        right_rows=sql_rows,
+        key_fields=key_fields,
+        compare_fields=compare_fields,
+        expected_keys=replay_expected,
+    )
+    replayed_summary = replayed.get("summary")
+    if not isinstance(replayed_summary, Mapping) or replayed_summary.get("accepted") is not True:
+        details = replayed_summary if isinstance(replayed_summary, Mapping) else {}
+        raise StatisticsInputError(
+            f"original verification report details do not reconcile for {case}: "
+            f"n_unexplained={details.get('n_unexplained')!r} "
+            f"integrity_errors={len(details.get('integrity_errors') or [])}"
+        )
+    if _json_normalize(replayed_summary) != _json_normalize(actual_summary):
+        raise StatisticsInputError(
+            f"original verification report summary disagrees with its recomputed details for {case}"
+        )
+    replayed_events = replayed.get("events")
+    if not isinstance(replayed_events, list):
+        raise StatisticsInputError(f"recomputed reconciliation lacks events for {case}")
+    replay_by_key: dict[tuple[Any, ...], Mapping[str, Any]] = {}
+    for entry in replayed_events:
+        if not isinstance(entry, Mapping):
+            continue
+        entry_key = entry.get("key")
+        if not isinstance(entry_key, Mapping):
+            continue
+        replay_by_key[tuple(_json_normalize(entry_key.get(field)) for field in key_fields)] = entry
+    for event in events:
+        key = event["key"]
+        normalized_key = tuple(_json_normalize(key.get(field)) for field in key_fields)
+        replay_event = replay_by_key.get(normalized_key)
+        if replay_event is None:
+            raise StatisticsInputError(f"recomputed reconciliation lacks event {normalized_key!r} for {case}")
+        if bool(event.get("match")) != bool(replay_event.get("match")):
+            raise StatisticsInputError(
+                f"original verification report match flag disagrees with recomputed details for {case}: "
+                f"{normalized_key!r}"
+            )
+        if _json_normalize(event.get("diffs")) != _json_normalize(replay_event.get("diffs")):
+            raise StatisticsInputError(
+                f"original verification report differences disagree with recomputed details for {case}: "
+                f"{normalized_key!r}"
+            )
+
+
 def validate_recomputation_report(
     report: Mapping[str, Any],
     *,
@@ -1342,11 +1446,11 @@ def validate_recomputation_report(
                 raise StatisticsInputError(f"original verification report dataset identity differs for {case}: {field}")
         if _json_normalize(actual_dataset.get("research_window")) != _json_normalize(dataset.get("research_window")):
             raise StatisticsInputError(f"original verification report research window differs for {case}")
-        if case == "c3":
+        if case in {"c3", "phase3", "phase4"}:
             actual_parameters = actual_report.get("parameters")
             actual_models = actual_parameters.get("cost_models") if isinstance(actual_parameters, Mapping) else None
             if not isinstance(actual_models, Mapping) or _json_normalize(actual_models) != _json_normalize(COST_MODELS):
-                raise StatisticsInputError("c3 verification report cost models differ from the frozen protocol")
+                raise StatisticsInputError(f"{case} verification report cost models differ from the frozen protocol")
         actual_summary = actual_report.get("summary")
         if not isinstance(actual_summary, Mapping):
             raise StatisticsInputError(f"original verification report lacks summary for {case}")
@@ -1384,6 +1488,7 @@ def validate_recomputation_report(
                         f"original verification report event {normalized_key!r} has invalid {engine_name} "
                         f"{problem['field']}: {problem['reason']}"
                     )
+        _replay_verification_report(case, actual_report, actual_summary, expected_keys=expected_keys)
         if expected_keys is not None:
             raw_expected = expected_keys.get(case)
             if not isinstance(raw_expected, Sequence) or isinstance(raw_expected, (str, bytes)):
@@ -1480,10 +1585,16 @@ def analyze_recomputation_report(
     *,
     bootstrap_n: int = BOOTSTRAP_N,
     permutation_n: int = PERMUTATION_N,
+    expected_keys: Mapping[str, Sequence[Sequence[Any]]] | None = None,
+    report_base_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     if int(bootstrap_n) <= 0 or int(permutation_n) <= 0:
         raise StatisticsInputError("bootstrap_n and permutation_n must be positive")
-    validate_recomputation_report(report)
+    validate_recomputation_report(
+        report,
+        expected_keys=expected_keys,
+        report_base_dir=report_base_dir,
+    )
     results = report["results"]
     phase4 = results["phase4"]
     candidates_result: dict[str, Any] = {}

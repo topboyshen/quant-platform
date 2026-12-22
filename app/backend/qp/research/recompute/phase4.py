@@ -384,11 +384,16 @@ def _rebase_year_summary(
     else:
         compound = None
     compounding = summary["compounding"]
-    if protocol_full_years:
+    default_main_window = window_start == dt.date(2020, 1, 2) and window_end == dt.date(2026, 11, 13)
+    if protocol_full_years and default_main_window:
+        # Preserve the frozen protocol's presentation for the default history:
+        # only the six complete years are listed in the annual compounding rows.
         compounding["years"] = {
             str(year): compounded_years[str(year)] for year in frozen_full_years if str(year) in compounded_years
         }
     else:
+        # Other windows list every calendar year in the manifest window so the
+        # annual rows account for all selected trades (including partial edge years).
         compounding["years"] = compounded_years
     compounding["compound_2020_2025"] = compound - 1.0 if compound is not None else None
     compounding["annualized_2020_2025"] = (

@@ -1220,6 +1220,8 @@ def _dataset_summary(
         "content_sha256": manifest["content_sha256"],
         "manifest_sha256": report["manifest_sha256"],
         "path": str(path),
+        "as_of": as_of.isoformat(),
+        "window_start": window_start.isoformat(),
         "tables": {name: info["rows"] for name, info in manifest["tables"].items()},
         "events": events,
         "warnings": [item["code"] for item in manifest["checks"]["warnings"]],
