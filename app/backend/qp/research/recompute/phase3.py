@@ -13,7 +13,7 @@ from qp.research.validation.python_engine import frozen_sqlite_connection
 from qp.research.validation.python_phase3 import load_phase3_bars
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION, compute_ledger
 
-from .common import require_accepted_report
+from .common import partial_year_flags, require_accepted_report
 from .errors import RecomputeInputError, RecomputeVerificationError
 
 PHASE3_NOTIONAL = 1_000_000.0
@@ -137,15 +137,23 @@ def recompute_phase3(
             f"phase3 validation rows do not cover frozen events: missing={missing} extra={extra}"
         )
     window = handle.manifest["parameters"]["research_window"]
+    window_start = dt.date.fromisoformat(str(window["start"]))
     window_end = dt.date.fromisoformat(str(window["end"]))
     connection = frozen_sqlite_connection(handle)
     try:
-        calendar = qa.load_calendar(connection)
+        calendar_rows = connection.execute(
+            "select date from calendar where is_open=1 and date between ? and ? order by date",
+            (window_start.isoformat(), window_end.isoformat()),
+        ).fetchall()
+        calendar = [dt.date.fromisoformat(str(row[0])[:10]) for row in calendar_rows]
         bars = load_phase3_bars(connection, qa, window_end)
     finally:
         connection.close()
     if not calendar:
         raise RecomputeInputError("frozen calendar has no open days")
+    bar_dates = sorted({day for series in bars.values() for day in series})
+    preheat_dates = [day for day in bar_dates if day < window_start]
+    decision_bar_dates = [day for day in bar_dates if window_start <= day <= window_end]
 
     benchmark_bars = bars.get(qa.BENCHMARK_CODE, {})
     with canonical_simulate_patch(qa):
@@ -238,15 +246,18 @@ def recompute_phase3(
             row["holm"] = sector_holm.get(name)
         annual_medians = qa.annual_median_excess(primary20)
         year_rows = {}
-        for year in range(2020, 2027):
+        partial_flags = partial_year_flags(calendar, window_start, window_end)
+        cluster_years = {cluster["year"] for cluster in primary20}
+        for year in sorted(set(partial_flags) | cluster_years):
             clusters_year = [cluster for cluster in primary20 if cluster["year"] == year]
+            partial_year = partial_flags.get(year, False)
             if not clusters_year or annual_medians.get(str(year)) is None:
-                year_rows[str(year)] = {"no_sample": True, "partial": year == 2026}
+                year_rows[str(year)] = {"no_sample": True, "partial": partial_year}
             else:
                 year_rows[str(year)] = {
                     "median_excess": annual_medians[str(year)],
                     "n_clusters": len(clusters_year),
-                    "partial": year == 2026,
+                    "partial": partial_year,
                 }
         classification = qa.classify(
             full=full20,
@@ -272,7 +283,17 @@ def recompute_phase3(
         },
         "inputs": {
             "events_rows": len(events),
+            "research_window_start": window_start.isoformat(),
+            "research_window_end": window_end.isoformat(),
             "calendar_open_days": len(calendar),
+            "calendar_first_open": calendar[0].isoformat(),
+            "calendar_last_open": calendar[-1].isoformat(),
+            "bar_first_date": bar_dates[0].isoformat() if bar_dates else None,
+            "bar_last_date": bar_dates[-1].isoformat() if bar_dates else None,
+            "preheat_bar_days": len(preheat_dates),
+            "preheat_bar_first_date": preheat_dates[0].isoformat() if preheat_dates else None,
+            "preheat_bar_last_date": preheat_dates[-1].isoformat() if preheat_dates else None,
+            "decision_window_bar_days": len(decision_bar_dates),
             "first_level_counts": dict(sorted(Counter(e.first_level for e in events).items())),
         },
         "full_sample": {

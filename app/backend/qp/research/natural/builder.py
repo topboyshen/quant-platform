@@ -23,6 +23,8 @@ from __future__ import annotations
 import bisect
 import csv
 import datetime as dt
+import fcntl
+import hashlib
 import json
 import math
 import os
@@ -31,6 +33,7 @@ import sqlite3
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -41,7 +44,7 @@ from qp.research.freeze import build_frozen_dataset
 from qp.research.freeze.reader import verify_frozen_dataset
 from qp.research.freeze.source import sha256_file
 from qp.signals.indicators import Bar, weekly_golden_cross
-from qp.signals.macro import CRUDE_OIL_BLOCK, evaluate_risk
+from qp.signals.macro import CRUDE_OIL_BLOCK, evaluate_risk, parse_fred_csv
 from qp.signals.risk import gate_action
 from qp.signals.universe import TARGETS, Target
 
@@ -53,6 +56,18 @@ DEFAULT_CALENDAR_START = dt.date(2024, 4, 30)
 WINDOW_BARS = 280
 MIN_DAILY_BARS = 65
 MACRO_OBSERVATION_MAX_AGE_SEC = 7 * 86400
+SOURCE_BINDING_FILE = "binding.json"
+SOURCE_BINDING_FORMAT = "qp-natural-source-binding"
+SOURCE_BINDING_SCHEMA_VERSION = "1.0"
+TRIGGER_IDENTITY_FIELDS = (
+    "role",
+    "business_day",
+    "timer_unit",
+    "timer_service_unit",
+    "timer_last_trigger",
+    "service_invocation_id",
+    "service_exec_start",
+)
 CST = dt.timezone(dt.timedelta(hours=8))
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"
 
@@ -206,6 +221,9 @@ def _parse_kline_rows(
     for raw in _kline_entries(payload, symbol=symbol, key=key):
         day, values = _parse_kline_row(raw, symbol=symbol, key=key)
         if start <= day <= end:
+            existing = out.get(day)
+            if existing is not None and existing != values:
+                raise NaturalSourceError(f"tencent {key} conflicting duplicate bar for {symbol}@{day.isoformat()}")
             out[day] = values
     if not out:
         raise NaturalSourceError(f"tencent {key} has no rows in range for {symbol}")
@@ -218,6 +236,7 @@ def _fetch_tencent_qfq(
     end: dt.date,
     *,
     fetch_fn: Callable[..., Any] = http_fetch,
+    raw_bars: Mapping[dt.date, BarValues] | None = None,
 ) -> dict[dt.date, BarValues]:
     """Fetch qfq bars newest-first in bounded count pages ending at ``end``.
 
@@ -225,15 +244,20 @@ def _fetch_tencent_qfq(
     (older sessions are silently dropped) and can serve stale cached ranges.
     The proxy ``newfqkline/get`` endpoint returns fresh qfq rows counted back
     from an explicit end date, so history is paged until the earliest returned
-    row reaches ``start`` or history is exhausted.  The caller still requires
-    the merged qfq date set to equal raw exactly, so any genuine qfq lag fails
-    closed instead of splicing raw prices into the adjusted series.
+    row reaches ``start`` or history is exhausted.  Each page is checked against
+    its explicit cursor cutoff, conflicting duplicate dates are rejected, and a
+    page-key switch between ``qfqday`` and ``day`` is refused unless the whole
+    history uses ``day`` and is provably identical to the raw bars (no dividend
+    adjustment in the range).  The caller still requires the merged qfq date set
+    to equal raw exactly, so any genuine qfq lag fails closed instead of
+    splicing raw prices into the adjusted series.
     """
 
     page_size = QFQ_PAGE_SIZE
     symbol = exchange_prefixed_code(code)
     headers = {"User-Agent": UA, "Referer": "https://gu.qq.com/"}
     merged: dict[dt.date, BarValues] = {}
+    page_keys: set[str] = set()
     cursor = end
     for _ in range(QFQ_MAX_PAGES):
         qfq_params = {"param": f"{symbol},day,,{cursor.isoformat()},{page_size},qfq"}
@@ -252,12 +276,43 @@ def _fetch_tencent_qfq(
         qfq_key = "qfqday" if isinstance(entry, Mapping) and entry.get("qfqday") else "day"
         rows = _kline_entries(payload, symbol=symbol, key=qfq_key)
         page_dates: list[dt.date] = []
+        page_values: dict[dt.date, BarValues] = {}
         for raw in rows:
             day, values = _parse_kline_row(raw, symbol=symbol, key=qfq_key)
+            previous = page_values.get(day)
+            if previous is not None and previous != values:
+                raise NaturalSourceError(
+                    f"tencent qfq page for {code} has conflicting duplicate rows at {day.isoformat()}"
+                )
+            page_values[day] = values
             page_dates.append(day)
+        earliest = min(page_dates)
+        if any(day > cursor for day in page_dates):
+            if earliest > cursor:
+                raise NaturalSourceError(
+                    f"tencent qfq pagination did not advance for {code}: page starts at {earliest.isoformat()} "
+                    f"after cursor {cursor.isoformat()}"
+                )
+            offending = sorted(day for day in page_dates if day > cursor)[0]
+            raise NaturalSourceError(
+                f"tencent qfq page for {code} contains {offending.isoformat()} beyond page cursor {cursor.isoformat()}"
+            )
+        page_keys.add(qfq_key)
+        if len(page_keys) > 1:
+            previous_key = sorted(page_keys - {qfq_key})[0]
+            offending_date = min(page_values)
+            raise NaturalSourceError(
+                f"tencent qfq price basis switch for {code} at {offending_date.isoformat()}: "
+                f"page key {qfq_key!r} cannot be proven equivalent to earlier {previous_key!r}"
+            )
+        for day, values in page_values.items():
+            existing = merged.get(day)
+            if existing is not None and existing != values:
+                raise NaturalSourceError(
+                    f"tencent qfq conflicting duplicate bar for {code}@{day.isoformat()}: {existing} != {values}"
+                )
             if start <= day <= end:
                 merged[day] = values
-        earliest = min(page_dates)
         if earliest <= start or len(rows) < page_size:
             break
         next_cursor = earliest - dt.timedelta(days=1)
@@ -268,6 +323,19 @@ def _fetch_tencent_qfq(
         raise NaturalSourceError(f"tencent qfq pagination exceeded {QFQ_MAX_PAGES} pages for {code}")
     if not merged:
         raise NaturalSourceError(f"tencent qfq has no rows in range for {symbol}")
+    if page_keys == {"day"}:
+        # The endpoint occasionally answers with key ``day`` for unadjusted ETFs.
+        # Accept it only when every row is provably identical to the raw series.
+        if raw_bars is None:
+            raise NaturalSourceError(
+                f"tencent qfq returned unadjusted 'day' rows for {code} without raw bars to prove equivalence"
+            )
+        for day in sorted(merged):
+            raw_values = raw_bars.get(day)
+            if raw_values is None or merged[day] != raw_values:
+                raise NaturalSourceError(
+                    f"tencent qfq unadjusted 'day' bar for {code}@{day.isoformat()} is not equivalent to raw bars"
+                )
     return merged
 
 
@@ -293,7 +361,7 @@ def fetch_tencent_bars(
         timeout=20,
     )
     raw = _parse_kline_rows(_response_json(raw_response), symbol=symbol, key="day", start=start, end=end)
-    qfq = _fetch_tencent_qfq(code, start, end, fetch_fn=fetch_fn)
+    qfq = _fetch_tencent_qfq(code, start, end, fetch_fn=fetch_fn, raw_bars=raw)
     if set(raw) != set(qfq):
         raw_only = sorted(set(raw) - set(qfq))[:3]
         qfq_only = sorted(set(qfq) - set(raw))[:3]
@@ -362,35 +430,17 @@ def fetch_macro_series(*, fetch_fn: Callable[..., Any] = http_fetch) -> dict[str
             timeout=30,
         )
         text = _response_text(response)
-        reader = csv.reader(text.splitlines())
-        rows: dict[dt.date, float] = {}
         try:
-            header = next(reader)
-        except StopIteration as exc:
-            raise NaturalSourceError(f"fred {series_id} response empty") from exc
-        if len(header) < 2:
-            raise NaturalSourceError(f"fred {series_id} header malformed: {header!r}")
-        for raw in reader:
-            if len(raw) < 2:
-                continue
-            value_text = raw[1].strip()
-            if not value_text or value_text == ".":
-                continue
-            try:
-                day = dt.date.fromisoformat(raw[0].strip()[:10])
-                close = float(value_text)
-            except ValueError as exc:
-                raise NaturalSourceError(f"fred {series_id} invalid row: {raw!r}") from exc
-            if not math.isfinite(close):
-                continue
-            rows[day] = close
-        if not rows:
+            observations = parse_fred_csv(text, series_id)
+        except ValueError as exc:
+            raise NaturalSourceError(str(exc)) from exc
+        if not observations:
             raise NaturalSourceError(f"fred {series_id} series empty")
-        ordered = sorted(rows)
+        ordered = [day for day, _value in observations]
         out[name] = MacroSeries(
             dates=ordered,
             opens=[None for _ in ordered],
-            closes=[rows[day] for day in ordered],
+            closes=[value for _day, value in observations],
         )
     return out
 
@@ -467,6 +517,8 @@ def build_risk_days(
             "crude_oil": state["crude_oil"],
             "oil_ambiguous": ambiguous,
             "level": state["level"],
+            "message": state["message"],
+            "triggers": list(state.get("triggers") or []),
             "missing": ",".join(state.get("missing_fields") or []),
         }
     return out
@@ -622,6 +674,274 @@ def _write_macro(path: Path, series: MacroSeries) -> None:
         writer.writerow(["date", "open", "close"])
         for day, open_, close in zip(series.dates, series.opens, series.closes, strict=True):
             writer.writerow([day.isoformat(), "" if open_ is None else f"{open_:.6f}", f"{close:.6f}"])
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _canonical_sha256(value: Any) -> str:
+    return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def _normalize_code_version(code_version: Mapping[str, Any] | None) -> dict[str, Any]:
+    if code_version is None:
+        return {"natural_build": NATURAL_BUILD_VERSION}
+    return json.loads(_canonical_json(dict(code_version)))
+
+
+def _trigger_identity(code_version: Mapping[str, Any] | None) -> dict[str, str | None] | None:
+    if not isinstance(code_version, Mapping):
+        return None
+    provenance = code_version.get("schedule_provenance")
+    if not isinstance(provenance, Mapping):
+        return None
+    return {
+        field: (None if provenance.get(field) is None else str(provenance.get(field)))
+        for field in TRIGGER_IDENTITY_FIELDS
+    }
+
+
+def _code_version_without_provenance(code_version: Any) -> dict[str, Any] | None:
+    if not isinstance(code_version, Mapping):
+        return None
+    return {key: value for key, value in code_version.items() if key != "schedule_provenance"}
+
+
+def _targets_payload(targets: Sequence[Target]) -> list[dict[str, str]]:
+    return [
+        {"code": str(target.code), "name": str(target.name), "sector": str(target.sector)}
+        for target in sorted(targets, key=lambda item: str(item.code))
+    ]
+
+
+def _bars_fingerprint(
+    bars_by_code: Mapping[str, tuple[Mapping[dt.date, BarValues], Mapping[dt.date, BarValues]]],
+) -> str | None:
+    if not bars_by_code:
+        return None
+
+    def serialize(rows: Mapping[dt.date, BarValues]) -> list[list[Any]]:
+        return [
+            [day.isoformat(), values.open, values.high, values.low, values.close, values.volume]
+            for day, values in sorted(rows.items())
+        ]
+
+    payload = [
+        {"code": str(code), "raw": serialize(bars_by_code[code][0]), "qfq": serialize(bars_by_code[code][1])}
+        for code in sorted(bars_by_code)
+    ]
+    return _canonical_sha256(payload)
+
+
+def _macro_fingerprint(macro: Mapping[str, MacroSeries]) -> str | None:
+    if not macro:
+        return None
+    payload = {
+        str(name): {
+            "dates": [day.isoformat() for day in series.dates],
+            "opens": list(series.opens),
+            "closes": list(series.closes),
+        }
+        for name, series in sorted(macro.items())
+    }
+    return _canonical_sha256(payload)
+
+
+def _open_dates_digest(open_dates: Sequence[dt.date], calendar_start: dt.date, as_of: dt.date) -> str:
+    days = sorted({day.isoformat() for day in open_dates if calendar_start <= day <= as_of})
+    return _canonical_sha256(days)
+
+
+def _build_parameters(
+    *, window_start: dt.date, calendar_start: dt.date, as_of: dt.date, dataset_name: str
+) -> dict[str, Any]:
+    return {
+        "build_version": NATURAL_BUILD_VERSION,
+        "window_bars": WINDOW_BARS,
+        "min_daily_bars": MIN_DAILY_BARS,
+        "bar_source": TENCENT_RAW_URL,
+        "adjust_source": TENCENT_QFQ_URL,
+        "macro_source": FRED_URL,
+        "macro_series": dict(FRED_SERIES),
+        "fred_start": FRED_START,
+        "oil_proxy": "prior_close",
+        "dataset_name": dataset_name,
+    }
+
+
+def _source_binding_payload(
+    *,
+    as_of: dt.date,
+    window_start: dt.date,
+    calendar_start: dt.date,
+    open_dates: Sequence[dt.date],
+    targets: Sequence[Target],
+    bars_by_code: Mapping[str, tuple[Mapping[dt.date, BarValues], Mapping[dt.date, BarValues]]],
+    macro: Mapping[str, MacroSeries],
+    code_version: Mapping[str, Any],
+    dataset_name: str,
+) -> dict[str, Any]:
+    return {
+        "format": SOURCE_BINDING_FORMAT,
+        "schema_version": SOURCE_BINDING_SCHEMA_VERSION,
+        "business_day": as_of.isoformat(),
+        "calendar_start": calendar_start.isoformat(),
+        "research_window": {"start": window_start.isoformat(), "end": as_of.isoformat()},
+        "calendar_open_dates_sha256": _open_dates_digest(open_dates, calendar_start, as_of),
+        "targets": _targets_payload(targets),
+        "build": _build_parameters(
+            window_start=window_start, calendar_start=calendar_start, as_of=as_of, dataset_name=dataset_name
+        ),
+        "code_version": dict(code_version),
+        "trigger": _trigger_identity(code_version),
+        "inputs": {
+            "bars_sha256": _bars_fingerprint(bars_by_code),
+            "macro_sha256": _macro_fingerprint(macro),
+        },
+    }
+
+
+def _binding_mismatches(
+    payload: Mapping[str, Any],
+    *,
+    as_of: dt.date,
+    window_start: dt.date,
+    calendar_start: dt.date,
+    targets: Sequence[Target],
+    code_version: Mapping[str, Any],
+    dataset_name: str,
+    open_dates: Sequence[dt.date] | None = None,
+    bars_by_code: Mapping[str, tuple[Mapping[dt.date, BarValues], Mapping[dt.date, BarValues]]] | None = None,
+    macro: Mapping[str, MacroSeries] | None = None,
+) -> list[str]:
+    mismatches: list[str] = []
+    if payload.get("format") != SOURCE_BINDING_FORMAT or payload.get("schema_version") != SOURCE_BINDING_SCHEMA_VERSION:
+        mismatches.append("binding: unsupported format")
+    for key, expected in (
+        ("business_day", as_of.isoformat()),
+        ("calendar_start", calendar_start.isoformat()),
+        ("research_window", {"start": window_start.isoformat(), "end": as_of.isoformat()}),
+    ):
+        if payload.get(key) != expected:
+            mismatches.append(f"{key}: found {payload.get(key)!r}, expected {expected!r}")
+    if payload.get("targets") != _targets_payload(targets):
+        found = [item.get("code") for item in payload.get("targets") or [] if isinstance(item, Mapping)]
+        expected = [item["code"] for item in _targets_payload(targets)]
+        mismatches.append(f"targets: found {found!r}, expected {expected!r}")
+    if payload.get("trigger") != _trigger_identity(code_version):
+        mismatches.append(f"trigger: found {payload.get('trigger')!r}, expected {_trigger_identity(code_version)!r}")
+    if _code_version_without_provenance(payload.get("code_version")) != _code_version_without_provenance(code_version):
+        mismatches.append("code_version: build configuration differs from source metadata")
+    expected_build = _build_parameters(
+        window_start=window_start, calendar_start=calendar_start, as_of=as_of, dataset_name=dataset_name
+    )
+    if payload.get("build") != expected_build:
+        mismatches.append("build: build parameters differ from source metadata")
+    if open_dates:
+        digest = _open_dates_digest(open_dates, calendar_start, as_of)
+        if payload.get("calendar_open_dates_sha256") != digest:
+            mismatches.append("calendar: open dates differ from source metadata")
+    inputs = payload.get("inputs") if isinstance(payload.get("inputs"), Mapping) else {}
+    if bars_by_code:
+        bars_digest = _bars_fingerprint(bars_by_code)
+        if inputs.get("bars_sha256") != bars_digest:
+            mismatches.append(f"inputs.bars_sha256: found {inputs.get('bars_sha256')!r}, expected {bars_digest!r}")
+    if macro:
+        macro_digest = _macro_fingerprint(macro)
+        if inputs.get("macro_sha256") != macro_digest:
+            mismatches.append(f"inputs.macro_sha256: found {inputs.get('macro_sha256')!r}, expected {macro_digest!r}")
+    return mismatches
+
+
+def _binding_document_digest(payload: Mapping[str, Any], files: Mapping[str, Any]) -> str:
+    return _canonical_sha256({"payload": payload, "files": files})
+
+
+def _required_source_files(payload: Mapping[str, Any]) -> set[str]:
+    build = payload.get("build") if isinstance(payload.get("build"), Mapping) else {}
+    macro_series = build.get("macro_series") if isinstance(build.get("macro_series"), Mapping) else {}
+    return {
+        "etf_master.sqlite",
+        "weekly_macd_events.csv",
+        *{f"macro/{name}.csv" for name in macro_series},
+    }
+
+
+def _load_source_binding(source_dir: Path) -> dict[str, Any]:
+    path = source_dir / SOURCE_BINDING_FILE
+    if not path.is_file():
+        raise NaturalBuildError(f"existing natural source bundle has no binding metadata: {source_dir}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise NaturalBuildError(f"existing natural source bundle binding unreadable: {source_dir}: {exc}") from exc
+    if (
+        not isinstance(data, dict)
+        or data.get("format") != SOURCE_BINDING_FORMAT
+        or data.get("schema_version") != SOURCE_BINDING_SCHEMA_VERSION
+    ):
+        raise NaturalBuildError(f"existing natural source bundle binding has unsupported format: {source_dir}")
+    payload = data.get("payload")
+    files = data.get("files")
+    if not isinstance(payload, dict) or not isinstance(files, dict) or not files:
+        raise NaturalBuildError(f"existing natural source bundle binding is incomplete: {source_dir}")
+    if data.get("binding_sha256") != _binding_document_digest(payload, files):
+        raise NaturalBuildError(f"existing natural source bundle binding checksum mismatch: {source_dir}")
+    required = _required_source_files(payload)
+    listed = set(files) if all(isinstance(key, str) for key in files) else set()
+    if listed != required:
+        missing_entries = sorted(required - listed)
+        extra_entries = sorted(listed - required)
+        raise NaturalBuildError(
+            f"existing natural source bundle binding file set mismatch: missing={missing_entries} extra={extra_entries}"
+        )
+    try:
+        actual_files = {
+            item.relative_to(source_dir).as_posix()
+            for item in source_dir.rglob("*")
+            if item.is_file() and item.relative_to(source_dir).as_posix() != SOURCE_BINDING_FILE
+        }
+    except OSError as exc:
+        raise NaturalBuildError(f"existing natural source bundle files unreadable: {source_dir}: {exc}") from exc
+    if actual_files != required:
+        missing_actual = sorted(required - actual_files)
+        unlisted_actual = sorted(actual_files - required)
+        raise NaturalBuildError(
+            f"existing natural source bundle file set mismatch: missing={missing_actual} unlisted={unlisted_actual}"
+        )
+    base = source_dir.resolve()
+    for relative, info in sorted(files.items()):
+        if not isinstance(relative, str) or not isinstance(info, dict):
+            raise NaturalBuildError(f"existing natural source bundle binding file entry malformed: {source_dir}")
+        file_path = source_dir / relative
+        try:
+            resolved = file_path.resolve()
+        except OSError as exc:
+            raise NaturalBuildError(f"existing natural source bundle file unresolvable: {relative}: {exc}") from exc
+        if resolved != base and base not in resolved.parents:
+            raise NaturalBuildError(f"existing natural source bundle binding path escapes bundle: {relative}")
+        if not file_path.is_file():
+            raise NaturalBuildError(f"existing natural source bundle file missing: {relative}")
+        actual = sha256_file(file_path)
+        if actual != info.get("sha256"):
+            raise NaturalBuildError(
+                f"existing natural source bundle file digest mismatch for {relative}: found {actual}, "
+                f"recorded {info.get('sha256')}"
+            )
+    return data
+
+
+@contextmanager
+def _freeze_lock(root: Path, as_of: dt.date):
+    root.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = root.parent / f".{root.name}-{as_of.isoformat()}.lock"
+    with lock_path.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _exchange(code: str) -> str:
@@ -788,15 +1108,21 @@ def _validate_source_meta(
 def _source_events_count(source_dir: Path, meta: Mapping[str, str] | None = None) -> int:
     meta = _read_source_meta(source_dir) if meta is None else meta
     raw = str(meta.get("events_count") or "").strip()
-    if raw.isdigit():
-        return int(raw)
     events_path = source_dir / "weekly_macd_events.csv"
     try:
         with events_path.open(encoding="utf-8-sig", newline="") as handle:
             rows = sum(1 for _ in csv.reader(handle))
     except OSError as exc:
         raise NaturalBuildError(f"existing natural source bundle events unreadable: {source_dir}: {exc}") from exc
-    return max(0, rows - 1)
+    actual = max(0, rows - 1)
+    if raw.isdigit():
+        expected = int(raw)
+        if actual != expected:
+            raise NaturalBuildError(
+                f"existing natural source bundle event count mismatch: metadata={expected}, file={actual}"
+            )
+        return expected
+    return actual
 
 
 def _dataset_summary(
@@ -805,6 +1131,12 @@ def _dataset_summary(
     as_of: dt.date,
     window_start: dt.date,
     calendar_start: dt.date,
+    targets: Sequence[Target] = TARGETS,
+    code_version: Mapping[str, Any] | None = None,
+    dataset_name: str = "natural",
+    open_dates: Sequence[dt.date] | None = None,
+    bars_by_code: Mapping[str, tuple[Mapping[dt.date, BarValues], Mapping[dt.date, BarValues]]] | None = None,
+    macro: Mapping[str, MacroSeries] | None = None,
 ) -> dict[str, Any]:
     report = verify_frozen_dataset(path)
     if not report.get("ok"):
@@ -828,6 +1160,37 @@ def _dataset_summary(
                 mismatches.append(
                     f"source.snapshot.meta.{key}: found {snapshot_meta.get(key)!r}, expected {expected!r}"
                 )
+        binding_raw = snapshot_meta.get("natural_source_binding")
+        binding_payload: dict[str, Any] | None = None
+        if not isinstance(binding_raw, str) or not binding_raw.strip():
+            mismatches.append("source binding: missing from snapshot metadata")
+        else:
+            try:
+                parsed_binding = json.loads(binding_raw)
+            except ValueError as exc:
+                mismatches.append(f"source binding: unreadable: {exc}")
+            else:
+                if not isinstance(parsed_binding, dict):
+                    mismatches.append("source binding: not an object")
+                else:
+                    binding_payload = parsed_binding
+                    if snapshot_meta.get("natural_source_binding_sha256") != _canonical_sha256(parsed_binding):
+                        mismatches.append("source binding: checksum mismatch")
+                    requested_code_version = _normalize_code_version(code_version)
+                    mismatches.extend(
+                        _binding_mismatches(
+                            parsed_binding,
+                            as_of=as_of,
+                            window_start=window_start,
+                            calendar_start=calendar_start,
+                            targets=targets,
+                            code_version=requested_code_version,
+                            dataset_name=dataset_name,
+                            open_dates=open_dates,
+                            bars_by_code=bars_by_code,
+                            macro=macro,
+                        )
+                    )
     if mismatches:
         raise NaturalBuildError("existing natural frozen dataset parameters mismatch: " + "; ".join(mismatches))
     events = int(((manifest.get("tables") or {}).get("events") or {}).get("rows") or 0)
@@ -835,7 +1198,21 @@ def _dataset_summary(
     if source_dir.is_dir():
         source_meta = _read_source_meta(source_dir)
         _validate_source_meta(source_meta, as_of=as_of, window_start=window_start, calendar_start=calendar_start)
-        events = _source_events_count(source_dir, source_meta)
+        try:
+            source_binding = _load_source_binding(source_dir)
+        except NaturalBuildError as exc:
+            raise NaturalBuildError(f"existing natural frozen dataset parameters mismatch: {exc}") from exc
+        if binding_payload is not None and source_binding.get("payload") != binding_payload:
+            raise NaturalBuildError(
+                "existing natural frozen dataset parameters mismatch: source bundle binding differs from manifest"
+            )
+        source_events = _source_events_count(source_dir, source_meta)
+        if source_events != events:
+            raise NaturalBuildError(
+                "existing natural frozen dataset parameters mismatch: source event count "
+                f"{source_events} differs from frozen manifest {events}"
+            )
+        events = source_events
     return {
         "ok": True,
         "reused": True,
@@ -843,6 +1220,8 @@ def _dataset_summary(
         "content_sha256": manifest["content_sha256"],
         "manifest_sha256": report["manifest_sha256"],
         "path": str(path),
+        "as_of": as_of.isoformat(),
+        "window_start": window_start.isoformat(),
         "tables": {name: info["rows"] for name, info in manifest["tables"].items()},
         "events": events,
         "warnings": [item["code"] for item in manifest["checks"]["warnings"]],
@@ -873,10 +1252,49 @@ def run_daily_freeze(
         raise NaturalBuildError("as_of, window_start and calendar_start must be dates")
     if calendar_start > window_start or window_start > as_of:
         raise NaturalBuildError("require calendar_start <= window_start <= as_of")
+    with _freeze_lock(root, as_of):
+        return _run_daily_freeze_locked(
+            as_of=as_of,
+            root=root,
+            open_dates=open_dates,
+            bars_by_code=bars_by_code,
+            macro=macro,
+            window_start=window_start,
+            calendar_start=calendar_start,
+            targets=targets,
+            code_version=code_version,
+            dataset_name=dataset_name,
+        )
 
+
+def _run_daily_freeze_locked(
+    *,
+    as_of: dt.date,
+    root: Path,
+    open_dates: Sequence[dt.date],
+    bars_by_code: Mapping[str, tuple[Mapping[dt.date, BarValues], Mapping[dt.date, BarValues]]],
+    macro: Mapping[str, MacroSeries],
+    window_start: dt.date,
+    calendar_start: dt.date,
+    targets: Sequence[Target],
+    code_version: Mapping[str, Any] | None,
+    dataset_name: str,
+) -> dict[str, Any]:
+    effective_code_version = _normalize_code_version(code_version)
     dataset_dir = root / "datasets" / as_of.isoformat()
     if dataset_dir.exists() or dataset_dir.is_symlink():
-        return _dataset_summary(dataset_dir, as_of=as_of, window_start=window_start, calendar_start=calendar_start)
+        return _dataset_summary(
+            dataset_dir,
+            as_of=as_of,
+            window_start=window_start,
+            calendar_start=calendar_start,
+            targets=targets,
+            code_version=effective_code_version,
+            dataset_name=dataset_name,
+            open_dates=None if not open_dates else open_dates,
+            bars_by_code=bars_by_code or None,
+            macro=macro or None,
+        )
 
     open_set = {day for day in open_dates if calendar_start <= day <= as_of}
     if as_of not in open_set:
@@ -892,6 +1310,39 @@ def run_daily_freeze(
             raise NaturalBuildError(f"existing natural source bundle is incomplete: {source_dir}")
         source_meta = _read_source_meta(source_dir)
         _validate_source_meta(source_meta, as_of=as_of, window_start=window_start, calendar_start=calendar_start)
+        try:
+            source_binding = _load_source_binding(source_dir)
+        except NaturalBuildError as exc:
+            raise NaturalBuildError(f"existing natural source bundle parameters mismatch: {exc}") from exc
+        binding_payload = source_binding["payload"]
+        mismatches = _binding_mismatches(
+            binding_payload,
+            as_of=as_of,
+            window_start=window_start,
+            calendar_start=calendar_start,
+            targets=targets,
+            code_version=effective_code_version,
+            dataset_name=dataset_name,
+            open_dates=sorted(open_set),
+            bars_by_code=bars_by_code or None,
+            macro=macro or None,
+        )
+        try:
+            meta_binding_payload = json.loads(str(source_meta.get("natural_source_binding") or ""))
+        except ValueError:
+            meta_binding_payload = None
+        if meta_binding_payload != binding_payload:
+            mismatches.append("source binding: snapshot metadata differs from binding.json")
+        if source_meta.get("natural_source_binding_sha256") != _canonical_sha256(binding_payload):
+            mismatches.append("source binding: snapshot metadata checksum mismatch")
+        if mismatches:
+            raise NaturalBuildError("existing natural source bundle parameters mismatch: " + "; ".join(mismatches))
+        stored_code_version = binding_payload.get("code_version")
+        if not isinstance(stored_code_version, dict):
+            raise NaturalBuildError("existing natural source bundle parameters mismatch: code_version missing")
+        # Rebuild with the originally bound code_version/trigger identity: a
+        # credential-less source bundle can never acquire a fresh timer identity.
+        effective_code_version = stored_code_version
         events_count = _source_events_count(source_dir, source_meta)
     else:
         temporary = source_dir.parent / f".{source_dir.name}.tmp-{uuid.uuid4().hex}"
@@ -910,6 +1361,17 @@ def run_daily_freeze(
             events_count = len(events)
             events_path = temporary / "weekly_macd_events.csv"
             _write_weekly_events(events_path, events)
+            binding_payload = _source_binding_payload(
+                as_of=as_of,
+                window_start=window_start,
+                calendar_start=calendar_start,
+                open_dates=sorted(open_set),
+                targets=targets,
+                bars_by_code=bars_by_code,
+                macro=macro,
+                code_version=effective_code_version,
+                dataset_name=dataset_name,
+            )
             meta = {
                 "snapshot_id": f"natural-etf-{as_of.isoformat()}",
                 "build_version": NATURAL_BUILD_VERSION,
@@ -923,6 +1385,8 @@ def run_daily_freeze(
                 "oil_proxy": "prior_close",
                 "events_count": str(len(events)),
                 "decision_days": str(len(decision_dates)),
+                "natural_source_binding": _canonical_json(binding_payload),
+                "natural_source_binding_sha256": _canonical_sha256(binding_payload),
                 **macro_meta,
             }
             snapshot_path = temporary / "etf_master.sqlite"
@@ -935,6 +1399,31 @@ def run_daily_freeze(
                 bars_by_code=bars_by_code,
                 targets=targets,
                 meta=meta,
+            )
+            source_files: dict[str, dict[str, Any]] = {
+                "etf_master.sqlite": {
+                    "sha256": sha256_file(snapshot_path),
+                    "bytes": snapshot_path.stat().st_size,
+                },
+                "weekly_macd_events.csv": {
+                    "sha256": sha256_file(events_path),
+                    "bytes": events_path.stat().st_size,
+                },
+            }
+            for name in sorted(macro):
+                relative = f"macro/{name}.csv"
+                macro_path = temporary / relative
+                source_files[relative] = {"sha256": sha256_file(macro_path), "bytes": macro_path.stat().st_size}
+            binding_doc = {
+                "format": SOURCE_BINDING_FORMAT,
+                "schema_version": SOURCE_BINDING_SCHEMA_VERSION,
+                "binding_sha256": _binding_document_digest(binding_payload, source_files),
+                "payload": binding_payload,
+                "files": source_files,
+            }
+            (temporary / SOURCE_BINDING_FILE).write_text(
+                json.dumps(binding_doc, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n",
+                encoding="utf-8",
             )
             _make_readonly(temporary)
             os.rename(temporary, source_dir)
@@ -952,7 +1441,7 @@ def run_daily_freeze(
             research_start=window_start,
             research_end=as_of,
             dataset_name=dataset_name,
-            code_version=dict(code_version) if code_version else {"natural_build": NATURAL_BUILD_VERSION},
+            code_version=effective_code_version,
         )
     except Exception as exc:
         if isinstance(exc, NaturalBuildError):

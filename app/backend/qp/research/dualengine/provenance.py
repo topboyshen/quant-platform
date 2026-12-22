@@ -94,7 +94,7 @@ def parse_systemd_timestamp(value: Any) -> dt.datetime | None:
 def read_systemd_properties(unit: str, *, runner: Callable[..., Any] = subprocess.run) -> dict[str, str]:
     properties = (
         "Id,Unit,ActiveState,Result,LastTriggerUSec,LastTriggerUSecMonotonic,"
-        "InvocationID,ExecMainStartTimestamp,ExecMainStartTimestampMonotonic,Environment"
+        "InvocationID,ExecMainStartTimestamp,ExecMainStartTimestampMonotonic,ExecMainStatus,Environment"
     )
     try:
         completed = runner(
@@ -206,11 +206,36 @@ def verify_systemd_schedule(
 
     if service_props.get("Id") != spec.service_unit:
         errors.append(_error("service_unit_mismatch", f"expected {spec.service_unit}, got {service_props.get('Id')!r}"))
-    # qp-job@.service is Type=oneshot: systemd reports ActiveState=activating
-    # while ExecStart is running. Accept active/activating, but reject inactive,
-    # failed, deactivating, dead and any other non-running state.
-    if require_service_active and service_props.get("ActiveState") not in {"active", "activating"}:
-        errors.append(_error("service_not_active", f"service ActiveState is {service_props.get('ActiveState')!r}"))
+    service_state = str(service_props.get("ActiveState") or "").strip()
+    service_result = str(service_props.get("Result") or "").strip()
+    service_exit_status = str(service_props.get("ExecMainStatus") or "").strip()
+    if require_service_active:
+        # qp-job@.service is Type=oneshot: systemd reports ActiveState=activating
+        # while ExecStart is running. Accept active/activating, but reject inactive,
+        # failed, deactivating, dead and any other non-running state.
+        if service_state not in {"active", "activating"}:
+            errors.append(_error("service_not_active", f"service ActiveState is {service_state!r}"))
+        elif service_result not in {"", "success"}:
+            errors.append(_error("service_result_not_success", f"service Result is {service_result!r}"))
+    else:
+        # A completed oneshot service must have exited cleanly before downstream
+        # jobs may treat its output as successful evidence.
+        if service_state != "inactive":
+            errors.append(
+                _error(
+                    "service_not_finished",
+                    f"service ActiveState is {service_state!r}, expected completed 'inactive'",
+                )
+            )
+        if service_result != "success":
+            errors.append(_error("service_result_not_success", f"service Result is {service_result!r}"))
+        if service_exit_status != "0":
+            errors.append(
+                _error(
+                    "service_exit_status_not_zero",
+                    f"service ExecMainStatus is {service_exit_status!r}, expected '0'",
+                )
+            )
 
     service_start: dt.datetime | None = None
     raw_start = service_props.get("ExecMainStartTimestamp", "").strip()
@@ -275,6 +300,9 @@ def verify_systemd_schedule(
         "service_unit": spec.service_unit,
         "service_invocation_id": invocation_id or None,
         "service_exec_start": service_start.astimezone(CST).isoformat() if service_start is not None else None,
+        "service_active_state": service_state or None,
+        "service_result": service_result or None,
+        "service_exec_main_status": service_exit_status or None,
         "service_environment_trigger": env_trigger or None,
         "checked_at": local_now.isoformat(),
         "errors": errors,
@@ -344,6 +372,12 @@ def schedule_provenance_problems(
     invocation = evidence.get("service_invocation_id")
     if not isinstance(invocation, str) or not _INVOCATION_RE.match(invocation):
         errors.append(_error("schedule_provenance_invocation", "service invocation id is invalid"))
+    stored_exit = evidence.get("service_exec_main_status")
+    if stored_exit not in (None, "", "0"):
+        errors.append(_error("schedule_provenance_service_exit", "service exit status is not a clean success"))
+    stored_result = evidence.get("service_result")
+    if stored_result not in (None, "", "success"):
+        errors.append(_error("schedule_provenance_service_result", "service Result is not success"))
     checked_at: dt.datetime | None = None
     try:
         checked_at = parse_aware_timestamp(evidence.get("checked_at"), field="checked_at")
@@ -359,12 +393,92 @@ def schedule_provenance_problems(
     return errors
 
 
+def freeze_receipt_problems(
+    receipt: Any,
+    *,
+    business_day: dt.date | str,
+    freeze_evidence: Mapping[str, Any] | None = None,
+    manifest: Mapping[str, Any] | None = None,
+    manifest_sha256: str | None = None,
+) -> list[dict[str, str]]:
+    """Validate the freeze job's application receipt (ops.job_run) against the schedule evidence."""
+
+    day = parse_date_text(business_day, field="business_day") if not isinstance(business_day, dt.date) else business_day
+    if not isinstance(receipt, Mapping):
+        return [_error("freeze_receipt_missing", "no application receipt exists for the freeze job")]
+    errors: list[dict[str, str]] = []
+    job_name = receipt.get("job_name")
+    if job_name != "research.freeze_daily":
+        errors.append(_error("freeze_receipt_job_mismatch", f"receipt job_name is {job_name!r}"))
+    trigger = receipt.get("trigger")
+    if trigger != "timer":
+        errors.append(_error("freeze_receipt_trigger", f"freeze job receipt trigger is {trigger!r}, expected 'timer'"))
+    status = receipt.get("status")
+    if status != "succeeded":
+        errors.append(_error("freeze_receipt_status", f"freeze job receipt status is {status!r}, expected 'succeeded'"))
+    result = receipt.get("result")
+    if not isinstance(result, Mapping):
+        errors.append(_error("freeze_receipt_result_missing", "freeze job receipt has no result object"))
+        return errors
+    if result.get("ok") is not True:
+        errors.append(_error("freeze_receipt_result_not_ok", f"freeze job result.ok is {result.get('ok')!r}"))
+    if result.get("skipped") not in (None, "", False):
+        errors.append(_error("freeze_receipt_skipped", f"freeze job result is skipped: {result.get('skipped')!r}"))
+    receipt_provenance = result.get("schedule_provenance")
+    if not isinstance(receipt_provenance, Mapping):
+        errors.append(_error("freeze_receipt_provenance_missing", "freeze job receipt lacks schedule_provenance"))
+    else:
+        if receipt_provenance.get("business_day") != day.isoformat():
+            errors.append(
+                _error(
+                    "freeze_receipt_business_day",
+                    "freeze job receipt provenance business_day does not match the frozen session",
+                )
+            )
+        for item in schedule_provenance_problems(receipt_provenance, role="freeze", business_day=day):
+            errors.append(_error("freeze_receipt_provenance_invalid", f"{item['code']}: {item['message']}"))
+        if freeze_evidence is not None:
+            for field in ("business_day", "timer_last_trigger", "service_invocation_id", "service_exec_start"):
+                if receipt_provenance.get(field) != freeze_evidence.get(field):
+                    code = (
+                        "freeze_receipt_invocation_mismatch"
+                        if field == "service_invocation_id"
+                        else "freeze_receipt_provenance_mismatch"
+                    )
+                    errors.append(
+                        _error(code, f"freeze job receipt {field} differs from the systemd freeze timer evidence")
+                    )
+    if str(result.get("as_of") or "") != day.isoformat():
+        errors.append(_error("freeze_receipt_business_day", "freeze job receipt as_of does not match business day"))
+    if str(result.get("date") or "") != day.isoformat():
+        errors.append(_error("freeze_receipt_business_day", "freeze job receipt date does not match business day"))
+    if manifest is not None:
+        for field in ("dataset_id", "content_sha256"):
+            if result.get(field) != manifest.get(field):
+                errors.append(
+                    _error(
+                        "freeze_receipt_dataset_mismatch",
+                        f"freeze job receipt {field} differs from the frozen dataset identity",
+                    )
+                )
+        if manifest_sha256 is not None and result.get("manifest_sha256") != manifest_sha256:
+            errors.append(
+                _error(
+                    "freeze_receipt_dataset_mismatch",
+                    "freeze job receipt manifest_sha256 differs from the frozen dataset identity",
+                )
+            )
+    return errors
+
+
 def verify_natural_dataset_provenance(
     handle: Any,
     *,
     business_day: dt.date | str,
     now: dt.datetime | None = None,
     freeze_evidence: Mapping[str, Any] | None = None,
+    freeze_receipt: Mapping[str, Any] | None = None,
+    require_freeze_receipt: bool = False,
 ) -> dict[str, Any]:
     """Check that a frozen natural dataset was built by a verified freeze timer run."""
 
@@ -401,6 +515,15 @@ def verify_natural_dataset_provenance(
                         f"dataset provenance {field} differs from the systemd freeze timer evidence",
                     )
                 )
+    if require_freeze_receipt or freeze_receipt is not None:
+        for item in freeze_receipt_problems(
+            freeze_receipt,
+            business_day=day,
+            freeze_evidence=freeze_evidence,
+            manifest=manifest,
+            manifest_sha256=getattr(handle, "manifest_sha256", None),
+        ):
+            errors.append(_error("dataset_receipt_invalid", f"{item['code']}: {item['message']}"))
     return {
         "ok": not errors,
         "errors": errors,

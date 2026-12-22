@@ -18,6 +18,7 @@ from _research_validation_support import build_c13_dataset  # noqa: E402
 
 from qp.jobs.registry import JOBS, JobContext  # noqa: E402
 from qp.models.market import TradingDay  # noqa: E402
+from qp.models.ops import JobRun  # noqa: E402
 from qp.research.dualengine import (  # noqa: E402
     SessionCalendar,
     evaluate_window,
@@ -57,6 +58,29 @@ def _seed(engine, day: dt.date, is_open: bool) -> None:
 def _cleanup(engine) -> None:
     with Session(engine) as session:
         session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.source == "dual_engine_test"))
+        session.execute(delete(JobRun).where(JobRun.job_name.in_(("research.freeze_daily", "research.dual_engine"))))
+        session.commit()
+
+
+def _seed_freeze_receipt(engine, fixture, day: dt.date = DAY) -> None:
+    manifest = fixture["dataset"].manifest
+    with Session(engine) as session:
+        session.add(
+            JobRun(
+                job_name="research.freeze_daily",
+                status="succeeded",
+                trigger="timer",
+                result={
+                    "ok": True,
+                    "date": day.isoformat(),
+                    "as_of": day.isoformat(),
+                    "dataset_id": manifest["dataset_id"],
+                    "content_sha256": manifest["content_sha256"],
+                    "manifest_sha256": fixture["dataset"].manifest_sha256,
+                    "schedule_provenance": make_provenance(day, role="freeze"),
+                },
+            )
+        )
         session.commit()
 
 
@@ -65,6 +89,7 @@ def test_dual_engine_job_records_natural_observation_with_db_calendar(tmp_path, 
 
     fixture = _scheduled_fixture(tmp_path, "job-real")
     _patch_systemd(monkeypatch)
+    _seed_freeze_receipt(engine, fixture)
     root = tmp_path / "dual-engine"
     monkeypatch.setenv("QP_DUAL_ENGINE_DATASET", str(fixture["out_dir"]))
     monkeypatch.setenv("QP_DUAL_ENGINE_ROOT", str(root))
@@ -227,6 +252,7 @@ def test_dual_engine_job_fails_when_window_failed(tmp_path, engine, monkeypatch)
 
     fixture = _scheduled_fixture(tmp_path, "job-window-fail")
     _patch_systemd(monkeypatch)
+    _seed_freeze_receipt(engine, fixture)
     root = tmp_path / "dual-engine"
     previous = dt.date(2020, 3, 30)
     monkeypatch.setenv("QP_DUAL_ENGINE_DATASET", str(fixture["out_dir"]))

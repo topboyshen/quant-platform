@@ -156,6 +156,149 @@ def _key_sort_value(value: Any) -> str:
     return json.dumps(normalized, ensure_ascii=False, sort_keys=True)
 
 
+_C3_ALLOWED_STATUSES = frozenset({"excluded", "pending", "missing_price", "unfillable", "matured"})
+_C3_MATURED_FIELDS = (
+    "entry_date",
+    "exit_date",
+    "entry_price",
+    "buy_price",
+    "shares",
+    "buy_amount",
+    "buy_fee",
+    "cash_after_buy",
+    "exit_price",
+    "sell_price",
+    "sell_amount",
+    "sell_fee",
+    "cash_final",
+    "gross_return",
+    "net_return",
+)
+_PHASE3_ALLOWED_STATUSES = frozenset({"pending", "missing_price", "unfillable", "matured", "missing_benchmark"})
+_PHASE3_MATURED_FIELDS = (
+    "entry_price",
+    "exit_price",
+    "gross_return",
+    "net_return",
+    "buy_price",
+    "shares",
+    "buy_amount",
+    "buy_fee",
+    "cash_after_buy",
+    "sell_price",
+    "sell_amount",
+    "sell_fee",
+    "cash_final",
+)
+_PHASE4_ALLOWED_STATUSES = frozenset({"pending", "missing_price", "unfillable", "matured"})
+_PHASE4_MATURED_FIELDS = _PHASE3_MATURED_FIELDS
+_C13_REBALANCE_REQUIRED_FIELDS = (
+    "signal_date",
+    "execute_date",
+    "target",
+    "eligible",
+    "missing",
+    "fills",
+    "traded",
+    "value_open",
+    "n_target",
+    "n_eligible",
+    "cash_after",
+    "shares_after",
+    "nav_close",
+)
+_C13_SUMMARY_REQUIRED_FIELDS = (
+    "return_status",
+    "initial_nav",
+    "final_nav",
+    "nav_count",
+    "rebalances_count",
+    "missing_events",
+)
+
+
+def _business_value_missing(value: Any) -> bool:
+    normalized = normalize_value(value)
+    return normalized is None or (isinstance(normalized, str) and not normalized.strip())
+
+
+def business_value_problems(case: str, row: Mapping[str, Any], compare_fields: Sequence[str]) -> list[dict[str, str]]:
+    """Return required-value problems for one reconciliation row under its business status."""
+
+    fields = set(compare_fields)
+    problems: list[dict[str, str]] = []
+
+    def present(field: str) -> bool:
+        return field in fields and field in row
+
+    def missing(field: str) -> bool:
+        return _business_value_missing(row.get(field))
+
+    def require(required_fields: Sequence[str], reason: str) -> None:
+        for field in required_fields:
+            if present(field) and missing(field):
+                problems.append({"field": field, "reason": reason})
+
+    def status_value(allowed: frozenset[str], label: str) -> str | None:
+        status = row.get("status")
+        if not present("status"):
+            return None
+        if not isinstance(status, str) or not status.strip():
+            problems.append({"field": "status", "reason": f"{label}_status_required"})
+            return None
+        if status not in allowed:
+            problems.append({"field": "status", "reason": f"unknown_{label}_status"})
+            return None
+        return status
+
+    if case == "c3_t20":
+        require(("code", "data_date", "decision_date"), "c3_required_identity_field")
+        status = status_value(_C3_ALLOWED_STATUSES, "c3")
+        if present("selected"):
+            selected = row.get("selected")
+            if not isinstance(selected, bool):
+                problems.append({"field": "selected", "reason": "c3_selected_must_be_boolean"})
+            elif selected is False:
+                if present("exclusion_reason") and missing("exclusion_reason"):
+                    problems.append({"field": "exclusion_reason", "reason": "excluded_row_requires_reason"})
+                if status is not None and status != "excluded":
+                    problems.append({"field": "status", "reason": "unselected_row_must_be_excluded"})
+            else:
+                if present("exclusion_reason") and not missing("exclusion_reason"):
+                    problems.append({"field": "exclusion_reason", "reason": "selected_row_must_not_have_reason"})
+                if status == "excluded":
+                    problems.append({"field": "status", "reason": "selected_row_cannot_be_excluded"})
+        if status == "matured":
+            require(_C3_MATURED_FIELDS, "c3_matured_row_requires_value")
+    elif case == "phase3_t5_t10_t20":
+        require(("code", "data_date", "decision_date"), "phase3_required_identity_field")
+        status = status_value(_PHASE3_ALLOWED_STATUSES, "phase3")
+        if status in {"missing_price", "unfillable", "matured", "missing_benchmark"}:
+            require(("entry_date", "exit_date"), "phase3_status_requires_dates")
+        if status in {"matured", "missing_benchmark"}:
+            require(_PHASE3_MATURED_FIELDS, "phase3_matured_row_requires_value")
+    elif case == "phase4_c1_c4":
+        require(("candidate", "code", "data_date", "decision_date"), "phase4_required_identity_field")
+        status = status_value(_PHASE4_ALLOWED_STATUSES, "phase4")
+        if status == "matured":
+            require(_PHASE4_MATURED_FIELDS, "phase4_matured_row_requires_value")
+    elif case == "c13_same_pool":
+        record_type = row.get("record_type")
+        if present("record_type"):
+            if _business_value_missing(record_type):
+                problems.append({"field": "record_type", "reason": "c13_record_type_required"})
+                record_type = None
+            elif record_type not in {"summary", "rebalance"}:
+                problems.append({"field": "record_type", "reason": "unknown_c13_record_type"})
+        if present("portfolio") and missing("portfolio"):
+            problems.append({"field": "portfolio", "reason": "c13_portfolio_required"})
+        if record_type == "rebalance":
+            require(_C13_REBALANCE_REQUIRED_FIELDS, "c13_rebalance_row_requires_value")
+        elif record_type == "summary":
+            require(_C13_SUMMARY_REQUIRED_FIELDS, "c13_summary_row_requires_value")
+    return problems
+
+
 def reconcile_results(
     case: str,
     *,
@@ -165,6 +308,7 @@ def reconcile_results(
     right_rows: Sequence[Mapping[str, Any]],
     key_fields: Sequence[str],
     compare_fields: Sequence[str],
+    expected_keys: Sequence[Sequence[Any]] | None = None,
     engines: Mapping[str, Any] | None = None,
     dataset_info: Mapping[str, Any] | None = None,
     parameters: Mapping[str, Any] | None = None,
@@ -173,12 +317,123 @@ def reconcile_results(
     right_metadata: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     integrity_errors: list[dict[str, Any]] = []
+    expected_set: set[tuple[Any, ...]] | None = None
+    if expected_keys is not None:
+        expected_set = set()
+        for expected_key in expected_keys:
+            if len(expected_key) != len(key_fields):
+                raise ValueError("expected key length does not match key_fields")
+            expected_set.add(tuple(normalize_value(value) for value in expected_key))
 
     def index_rows(name: str, rows: Sequence[Mapping[str, Any]]) -> tuple[dict[tuple[Any, ...], dict], Counter]:
         indexed: dict[tuple[Any, ...], dict] = {}
         counts: Counter = Counter()
-        for row in rows:
-            key = tuple(normalize_value(row.get(field)) for field in key_fields)
+        for row_index, row in enumerate(rows):
+            if not isinstance(row, Mapping):
+                integrity_errors.append(
+                    {
+                        "code": "invalid_row",
+                        "severity": "error",
+                        "table": case,
+                        "message": f"output row is not an object in {name}",
+                        "details": {"engine": name, "row_index": row_index, "type": type(row).__name__},
+                    }
+                )
+                continue
+            key_values: list[Any] = []
+            empty_components: list[str] = []
+            for field in key_fields:
+                if field not in row:
+                    integrity_errors.append(
+                        {
+                            "code": "empty_key",
+                            "severity": "error",
+                            "table": case,
+                            "message": f"output row lacks key field {field!r} in {name}",
+                            "details": {
+                                "engine": name,
+                                "row_index": row_index,
+                                "field": field,
+                                "reason": "missing_key_field",
+                            },
+                        }
+                    )
+                    empty_components.append(field)
+                    key_values.append(normalize_value(None))
+                    continue
+                value = normalize_value(row.get(field))
+                if value is None:
+                    # C13 summary rows legitimately carry a null execute_date; every
+                    # other null key component is an empty key and must be rejected.
+                    nullable_summary_key = field == "execute_date" and str(row.get("record_type") or "") == "summary"
+                    if not nullable_summary_key:
+                        empty_components.append(field)
+                        integrity_errors.append(
+                            {
+                                "code": "empty_key",
+                                "severity": "error",
+                                "table": case,
+                                "message": f"output row has a null key field {field!r} in {name}",
+                                "details": {
+                                    "engine": name,
+                                    "row_index": row_index,
+                                    "field": field,
+                                    "reason": "null_key_field",
+                                },
+                            }
+                        )
+                elif isinstance(value, str) and not value.strip():
+                    empty_components.append(field)
+                    integrity_errors.append(
+                        {
+                            "code": "empty_key",
+                            "severity": "error",
+                            "table": case,
+                            "message": f"output row has a blank key field {field!r} in {name}",
+                            "details": {
+                                "engine": name,
+                                "row_index": row_index,
+                                "field": field,
+                                "reason": "blank_key_field",
+                            },
+                        }
+                    )
+                key_values.append(value)
+            if len(empty_components) == len(key_fields):
+                integrity_errors.append(
+                    {
+                        "code": "empty_key",
+                        "severity": "error",
+                        "table": case,
+                        "message": f"output row has an all-empty key in {name}",
+                        "details": {
+                            "engine": name,
+                            "row_index": row_index,
+                            "key_fields": list(key_fields),
+                            "reason": "all_key_fields_empty",
+                        },
+                    }
+                )
+            key = tuple(key_values)
+            for problem in business_value_problems(case, row, compare_fields):
+                integrity_errors.append(
+                    {
+                        "code": "invalid_business_value",
+                        "severity": "error",
+                        "table": case,
+                        "message": (
+                            f"output row has invalid business value for {problem['field']!r} in {name}: "
+                            f"{problem['reason']}"
+                        ),
+                        "details": {
+                            "engine": name,
+                            "row_index": row_index,
+                            "key": dict(zip(key_fields, key, strict=True)),
+                            "field": problem["field"],
+                            "reason": problem["reason"],
+                        },
+                    }
+                )
             counts[key] += 1
             if key not in indexed:
                 indexed[key] = dict(row)
@@ -213,6 +468,39 @@ def reconcile_results(
                 "details": {"left_rows": len(left_rows), "right_rows": len(right_rows)},
             }
         )
+    missing_expected_keys: list[tuple[Any, ...]] = []
+    unexpected_keys: list[tuple[Any, ...]] = []
+    if expected_set is not None:
+        actual_keys = set(all_keys)
+        for expected_key in sorted(expected_set - actual_keys, key=_key_sort_value):
+            missing_expected_keys.append(expected_key)
+            integrity_errors.append(
+                {
+                    "code": "missing_expected_key",
+                    "severity": "error",
+                    "table": case,
+                    "message": "expected reconciliation key is missing from both engines",
+                    "details": {
+                        "key_fields": list(key_fields),
+                        "key": dict(zip(key_fields, expected_key, strict=True)),
+                    },
+                }
+            )
+        for unexpected_key in sorted(actual_keys - expected_set, key=_key_sort_value):
+            unexpected_keys.append(unexpected_key)
+            integrity_errors.append(
+                {
+                    "code": "unexpected_key",
+                    "severity": "error",
+                    "table": case,
+                    "message": "reconciliation key is not part of the expected key set",
+                    "details": {
+                        "key_fields": list(key_fields),
+                        "key": dict(zip(key_fields, unexpected_key, strict=True)),
+                    },
+                }
+            )
+    no_events = not all_keys or (expected_set is not None and not expected_set)
 
     events: list[dict[str, Any]] = []
     differences: list[dict[str, Any]] = []
@@ -242,8 +530,24 @@ def reconcile_results(
             diffs.append(diff)
         else:
             for field in compare_fields:
-                left_value = normalize_value(left.get(field))
-                right_value = normalize_value(right.get(field))
+                if field not in left or field not in right:
+                    integrity_errors.append(
+                        {
+                            "code": "missing_field",
+                            "severity": "error",
+                            "table": case,
+                            "message": f"required field {field!r} is missing from one or both engines",
+                            "details": {
+                                "key": key_dict,
+                                "field": field,
+                                left_name + "_has_field": field in left,
+                                right_name + "_has_field": field in right,
+                            },
+                        }
+                    )
+                    continue
+                left_value = normalize_value(left[field])
+                right_value = normalize_value(right[field])
                 diff_type = _diff_type(field, left_value, right_value)
                 if diff_type is None:
                     continue
@@ -293,6 +597,11 @@ def reconcile_results(
         "n_unexplained": unexplained_count,
         "field_diff_counts": dict(sorted(field_counts.items())),
         "diff_type_counts": dict(sorted(type_counts.items())),
+        "n_expected_keys": len(expected_set) if expected_set is not None else None,
+        "n_missing_expected_keys": len(missing_expected_keys),
+        "n_unexpected_keys": len(unexpected_keys),
+        "coverage_complete": expected_set is None or (not missing_expected_keys and not unexpected_keys),
+        "no_events": bool(no_events),
         "integrity_errors": integrity_errors,
         "accepted": unexplained_count == 0 and not integrity_errors,
     }
