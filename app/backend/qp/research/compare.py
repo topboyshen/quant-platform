@@ -13,6 +13,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator
@@ -401,7 +402,18 @@ def _hour_stamp(value: str) -> bool:
     return len(value) == 11 and value[8] == "T" and value[:8].isdigit() and value[9:].isdigit()
 
 
+# R10 explicitly approves these two producers' recovery keys. Adding another
+# job to the alert scheduler must not silently grant it a live exception.
+_RESEARCH_RECOVERY = re.compile(
+    r"ops\.rule:job_recovered:research\.(?:freeze_daily|dual_engine):runs-([1-9][0-9]{0,18})-([1-9][0-9]{0,18})-live"
+)
+
+
 def _approved_ops_alert(job_name: str, dedup_key: str) -> bool:
+    if job_name == "ops.healthcheck" and dedup_key.startswith("ops.rule:job_recovered:"):
+        # The scheduler reads the latest two runs by descending bigint id.
+        pair = _RESEARCH_RECOVERY.fullmatch(dedup_key)
+        return pair is not None and int(pair[1]) < int(pair[2]) < 2**63
     if job_name == "ops.telegram_egress":
         prefix = "telegram.egress:recovered:"
         suffix = dedup_key.removeprefix(prefix)
@@ -434,15 +446,15 @@ def _check_notify(session: Session) -> dict[str, Any]:
     allowed: list[str] = []
     approved_ops: list[str] = []
     for outbox, job_name in rows:
-        ok = False
-        if job_name is not None:
-            if job_name in ALLOWED_LIVE_JOBS:
-                ok = True
-            elif _approved_ops_alert(job_name, outbox.dedup_key):
-                ok = True
-                approved_ops.append(outbox.dedup_key)
+        if job_name is None:
+            ok = outbox.dedup_key.startswith(ALLOWED_LIVE_PREFIXES)
+        elif job_name in ALLOWED_LIVE_JOBS:
+            # Live signal/report jobs cannot impersonate an operational alert.
+            ok = not outbox.dedup_key.startswith(("ops.rule:", "alert:"))
         else:
-            ok = any(outbox.dedup_key.startswith(prefix) for prefix in ALLOWED_LIVE_PREFIXES)
+            ok = outbox.mode == "live" and _approved_ops_alert(job_name, outbox.dedup_key)
+            if ok:
+                approved_ops.append(outbox.dedup_key)
         target = f"{outbox.dedup_key} ({outbox.mode}/{outbox.status}, source={job_name or 'none'})"
         (allowed if ok else unexpected).append(target)
     attempts = session.scalar(select(func.count()).select_from(DeliveryAttempt)) or 0
@@ -589,6 +601,8 @@ def _run_entry(result: dict[str, Any], token: str, json_path: Path, md_path: Pat
         "trigger": result.get("trigger"),
         "generated_at": result.get("generated_at"),
         "overall": result.get("overall"),
+        "business_overall": result.get("business_overall"),
+        "notification_overall": result.get("notification_overall"),
         "gate_ok": result.get("gate_ok"),
         "counts": result.get("counts") or {},
         "summary": _summary_text(result),

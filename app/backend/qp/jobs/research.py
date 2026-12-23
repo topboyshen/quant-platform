@@ -340,7 +340,13 @@ def compare_job(ctx: JobContext) -> dict:
             if reader is not None:
                 reader.close()
     files = write_report(result, os.getenv("QP_RESEARCH_REPORT_DIR", DEFAULT_REPORT_DIR))
-    return {"overall": result["overall"], "counts": result["counts"], "files": files}
+    return {
+        "overall": result["overall"],
+        "business_overall": result["business_overall"],
+        "notification_overall": result["notification_overall"],
+        "counts": result["counts"],
+        "files": files,
+    }
 
 
 @job(

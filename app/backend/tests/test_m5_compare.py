@@ -13,11 +13,12 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from qp.cli import main
+from qp.jobs.alert_rules import _evaluate_research_job
 from qp.models.base import Base
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.ops import JobRun
 from qp.models.research import Forecast, LlmCall
-from qp.research.compare import compare_research, write_report
+from qp.research.compare import _approved_ops_alert, compare_research, write_report
 from qp.research.importer import (
     import_ai,
     import_backtests,
@@ -290,6 +291,83 @@ def test_compare_allows_documented_ops_alerts(engine):
         assert result["business_overall"] == result["notification_overall"] == "PASS"
     finally:
         cleanup(engine)
+
+
+@pytest.mark.parametrize("task", ["research.freeze_daily", "research.dual_engine"])
+def test_recovery_key_requires_exact_source_task_and_live_run_pair(task):
+    key = f"ops.rule:job_recovered:{task}:runs-10-12-live"
+    assert _approved_ops_alert("ops.healthcheck", key)
+    for source in ("ops.inventory", "research.import_ledger", task, "signals.watchdog"):
+        assert not _approved_ops_alert(source, key)
+    for other in ("research.unknown", task + ".extra", "researchXdual_engine", "research.compare"):
+        assert not _approved_ops_alert("ops.healthcheck", key.replace(task, other))
+    assert not _approved_ops_alert("ops.healthcheck", key.replace("ops.rule:", "alert:"))
+    for stamp in (
+        "20261222T18",
+        "runs-10-12-shadow",
+        "runs-10-12-live:extra",
+        "runs-10-12-live\n",
+        "runs-0-12-live",
+        "runs-01-12-live",
+        "runs-10-１２-live",
+        "runs-10-10-live",
+        "runs-12-10-live",
+        "runs-10-9223372036854775808-live",
+    ):
+        assert not _approved_ops_alert("ops.healthcheck", key.replace("runs-10-12-live", stamp))
+
+
+def test_compare_replays_real_recovery_alerts_and_rejects_spoofs(configured_sources, engine, monkeypatch):
+    reader = configured_sources
+    monkeypatch.setenv("QP_NOTIFY_MODE", "live")
+    with Session(engine) as session:
+        source = JobRun(job_name="ops.healthcheck", status="succeeded", trigger="timer", result={})
+        watchdog = JobRun(job_name="signals.watchdog", status="succeeded", trigger="timer", result={})
+        session.add_all([source, watchdog])
+        session.flush()
+        recovered = []
+        for task in ("research.freeze_daily", "research.dual_engine"):
+            runs = [
+                JobRun(job_name=task, status=status, trigger="timer", result={"ok": status == "succeeded"})
+                for status in ("failed", "blocked", "succeeded")
+            ]
+            session.add_all(runs)
+            session.flush()
+            for pair in ([runs[1], runs[0]], [runs[2], runs[1]]):
+                _evaluate_research_job(session, task, pair, run_id=source.id, now=NOW, enqueued=[])
+            recovered.append(f"ops.rule:job_recovered:{task}:runs-{runs[1].id}-{runs[2].id}-live")
+
+        result = compare_research(session, ledger=reader, phase2=reader, qd=reader)
+        assert result["overall"] == result["business_overall"] == result["notification_overall"] == "PASS"
+        details = next(c["details"] for c in result["checks"] if c["id"] == "R10")
+        assert details["live_rows"] == 4
+        assert set(recovered) <= set(details["approved_ops_alerts"])
+
+        # The general live producer allowlist must not bypass the recovery contract.
+        for source_id, suffix in (
+            (watchdog.id, "research.freeze_daily:runs-10001-10002-live"),
+            (source.id, "research.import_ledger:runs-10001-10002-live"),
+            (source.id, "research.dual_engine:runs-10001-10002-shadow"),
+        ):
+            session.add(
+                Outbox(
+                    channel="telegram",
+                    recipient="ops",
+                    dedup_key=f"ops.rule:job_recovered:{suffix}",
+                    body="x",
+                    mode="live",
+                    status="sent",
+                    source_job_run_id=source_id,
+                )
+            )
+        result = compare_research(session, ledger=reader, phase2=reader, qd=reader)
+        assert result["business_overall"] == "PASS"
+        assert result["overall"] == result["notification_overall"] == "FAIL"
+        assert not result["gate_ok"]
+        details = next(c["details"] for c in result["checks"] if c["id"] == "R10")
+        assert details["live_rows"] == 7
+        assert len(details["unexpected_live"]) == 3
+        assert set(recovered) <= set(details["approved_ops_alerts"])
 
 
 PRODUCTION_MARKET_HEALTH_ALERTS = [
@@ -585,7 +663,8 @@ def test_job_persists_blocked_report(configured_sources, tmp_path, monkeypatch, 
     job = json.loads(capsys.readouterr().out)
     assert job["status"] == "succeeded"
     result = job["result"]
-    assert set(result) == {"counts", "overall", "files"}
+    assert result["business_overall"] == "BLOCKED"
+    assert result["notification_overall"] == "PASS"
     files = [Path(p) for p in result["files"]]
     assert {p.parent for p in files} == {tmp_path}
     jpath = next(p for p in files if p.name.endswith(".research-compare.json"))
@@ -603,6 +682,8 @@ def test_job_persists_blocked_report(configured_sources, tmp_path, monkeypatch, 
     assert index["latest_run"]["run_id"] == job["id"]
     assert index["first_run"]["trigger"] == "timer"
     assert index["first_run"]["overall"] == "BLOCKED"
+    assert index["first_run"]["business_overall"] == "BLOCKED"
+    assert index["first_run"]["notification_overall"] == "PASS"
 
 
 def test_independent_failure_outranks_blocked_source(configured_sources, engine, monkeypatch, capsys):

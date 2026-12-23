@@ -153,11 +153,15 @@ sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
 
 报告内容：
 
-- 顶层同时给出 `business_overall`（R1–R3、可选 R2P、R5–R9）与 `notification_overall`（R10），
+- 报告顶层、作业结果与当日索引的运行记录同时给出 `business_overall`（R1–R3、可选 R2P、R5–R9）与 `notification_overall`（R10），
   通知策略失败不会掩盖业务结论；`overall` 仍包含 R10，供门禁使用
 - R1 台账行数、R2 状态分布、R2P phase2 血缘行数
 - R3 回测计数与权益/盈亏汇总、R5 AI 记录、R6 项目结构。保留历史编号，旧报告中的 R4 仅供追溯。
 - R7 LLM 仅回放、R8 源只读与导入状态、R9 自然键唯一、R10 live 通知仅限已批准的信号/报告生产者；`ops.healthcheck` 的已登记告警族、`ops.inventory` 的 `alert:<family>:<stamp>`、`market.health` 的 `alert:market:health:<check>:<stamp>` 以及 `market.compare` 的 `alert:market:compare:<item>:<stamp>`（仅已登记 check/item）按“来源作业 + 键族”窄范围放行，未知来源、未知键族和冒用前缀仍判 FAIL；研究导入保持 shadow
+- R10 仅接受 `ops.healthcheck` 发出的研究恢复通知。去重键需完整匹配
+  `ops.rule:job_recovered:<任务>:runs-<失败作业ID>-<恢复作业ID>-live`，任务限
+  `research.freeze_daily` 与 `research.dual_engine`。两个 ID 为无前导零的正整数，恢复 ID 必须更大。
+  复查读取全部非影子通知，保留历史记录，来源不符或键格式异常时 R10 和总门禁均失败。
 
 判定：全 PASS 记通过；WARN 只允许来源/文本差异；FAIL 需人工裁决；BLOCKED（源未配置/不可达）
 最多 2 天，连续 2 天视为未通过。
