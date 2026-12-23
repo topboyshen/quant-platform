@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -12,6 +14,7 @@ pytestmark = pytest.mark.assets
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "app" / "deploy" / "bin" / "qp-release-activate"
+VERIFY = SCRIPT.with_name("qp-verify-release")
 
 
 def _fake_release(path: Path) -> None:
@@ -48,3 +51,40 @@ def test_script_has_atomic_switch_health_and_rollback():
     assert "qp-release-activate" in text
     assert "DB_CHECK_FAILED" in text and "DB_CHECK_OK" in text
     assert text.index("DB_CHECK_FAILED") < text.index('echo "ACTIVATE_START')
+
+
+def test_verify_release_checks_contents_and_rebuilt_sources(tmp_path):
+    release, checkout = tmp_path / "release", tmp_path / "checkout"
+    manifest = {}
+    for name, origin in [
+        ("backend/qp.py", "app/backend/qp.py"),
+        ("deploy/units.md", "app/deploy/units.md"),
+        ("research/replay.py", "research/replay.py"),
+        ("frontend/index.html", "app/frontend/dist/index.html"),
+    ]:
+        for path in (release / name, checkout / origin):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(name)
+        manifest[name] = hashlib.sha256(name.encode()).hexdigest()
+    (release / "CONTENT.sha256.json").write_text(json.dumps(manifest, indent=2))
+    digest = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    (release / "RELEASE_SHA").write_text(digest + "\n")
+
+    def check(error=None):
+        result = subprocess.run([VERIFY, release, "--checkout", checkout], text=True, capture_output=True)
+        if error is None:
+            assert result.returncode == 0 and "Verified 4 files" in result.stdout
+        else:
+            assert result.returncode != 0 and error in result.stderr
+
+    check()
+    extra = release / "backend/extra.py"
+    extra.write_text("extra")
+    check("file list differs")
+    extra.unlink()
+    (checkout / "app/frontend/dist/index.html").write_text("different build")
+    check("checkout mismatch")
+    (release / "backend/qp.py").write_text("drift")
+    check("release mismatch")
+    (release / "RELEASE_SHA").write_text("wrong digest")
+    check("manifest digest differs")

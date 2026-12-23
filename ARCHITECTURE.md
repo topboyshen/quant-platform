@@ -1,14 +1,14 @@
-# quant-platform architecture (2026-11-25; version status refreshed 2026-12-07)
+# quant-platform architecture (release baseline checked 2026-12-23)
 
 This repository is a monorepo that imports the nnG8 trading-radar / QuantDinger /
 research stacks as historical snapshots **and** carries the new unified kernel in
 `app/`. Runtime paths on nnG8 are unchanged: services still run from their
 original locations, and nothing in this repository writes to them.
 
-- New kernel status: `0.3.143-r10-market-health-f402429a` deployed (source `38bb369`, DB `0018`); ETF research scores are a read-only shadow.
+- On 2026-12-23 the installed kernel was `0.3.166-rule-shadow-coverage-061ee63bed6e` (source `3c2d950e`, migration head `0022`). [Release verification and acceptance checks](app/deploy/REVIEW-2026-12-23.md) distinguish this baseline from the subsequent fixes. ETF research scores remain a read-only shadow.
 - Freeze/observation baseline: [`app/deploy/FREEZE-BASELINE-2026-11-24.md`](app/deploy/FREEZE-BASELINE-2026-11-24.md) (single source for the current release, freeze start and review date).
 - Legacy module status: see [`app/deploy/DECOMMISSION-ROADMAP.md`](app/deploy/DECOMMISSION-ROADMAP.md).
-- Feature freeze started at 2026-11-25 11:03 CST; `.117`–`.143` are in-freeze correctness fixes; no M9 Phase 2 stop has been executed.
+- The feature freeze started on 2026-11-25 at 11:03 CST. The research observation window has its own start date and engine fingerprint.
 - No strategy in `app/` is promoted to a trade signal; execution stays outside.
 
 ## 1. Repository map
@@ -49,8 +49,8 @@ FastAPI application with a single PostgreSQL 16 database, split by schema:
 | `execution` | reserved execution mirror |
 | `archive` | reserved |
 
-Migrations are Alembic (`qp db upgrade`); the current production head is `0018`
-(`0018_target_decision_reference_price_basis`, applied with `.141`; `.142` and `.143` keep `0018`).
+Alembic migrations end at [`0022_retire_profit_radar`](app/backend/migrations/versions/0022_retire_profit_radar.py).
+Use `qp db check` to verify a particular database against the release before activation.
 
 ### 2.2 Jobs and timers
 
@@ -167,23 +167,29 @@ ETF 20d/5d shadow + C13 rotation
 | 15:36 | `qp-signals-shadow-record.timer` | shadow record |
 | 15:37 / 16:00 | `qp-signals-rule-shadow.timer` | rule shadow v2, retry only for missing coverage or a new EOD batch |
 | 15:40 | `qp-signals-watchdog.timer` | market/risk/signal audit |
-| 15:47 | `qp-signals-repair.timer` | turnover repair |
+| 15:47 / 15:57 | `qp-signals-repair.timer` | turnover repair |
 | 15:48 | `qp-signals-eod-retry.timer` | EOD retry |
 | 15:50 | `qp-signals-watchdog.timer` (second slot) | EOD report |
-| 15:50 | `qp-signals-rotation-shadow.timer` | C13 rotation |
+| 15:50 / 16:40 | `qp-signals-rotation-shadow.timer` | C13 rotation |
 | 15:55 | `qp-signals-chain-snapshot.timer` | chain snapshot |
 | 16:10 | `qp-signals-outcomes.timer` | outcome collection |
 | 16:12 | `qp-signals-chain-window.timer` | 5-day window table |
-| 16:15 / 16:17 | shadow/rule outcomes | shadow maturity |
-| 16:30 | `qp-market-index_close.timer` | index close mirror |
-| 16:40 | `qp-research-ledger.timer` | research ledger import |
+| 16:15 / 16:45 | `qp-signals-shadow-outcomes.timer` | shadow maturity |
+| 16:17 | `qp-signals-rule-shadow-outcomes.timer` | rule shadow maturity |
+| 16:30 / 16:40 | `qp-market-index_close.timer` | index close mirror |
+| 09:40 / 16:40 | `qp-research-ledger.timer` | research ledger import |
+| 16:45 | `qp-research-phase2.timer` | phase 2 import |
 | 16:45 | `qp-etf-score-daily.timer` | 20d/5d offline score |
-| 16:55 | `qp-research-etf-score.timer` | score import |
-| 17:30–18:10 | research backtests/AI/projects/compare | read-only imports |
+| 16:55 / 17:25 | `qp-research-etf-score.timer` | score import |
+| 17:30–17:50 | research backtests/AI/projects | read-only imports |
 | 17:40 | `qp-research-etf-shadow.timer` | ETF research observation |
+| 17:50 | `qp-signals-acceptance.timer` | signal chain acceptance |
+| 18:10 | `qp-research-compare.timer` | business and R10 notification checks, daily |
+| 18:15 | `qp-research-freeze-daily.timer` | freeze inputs with scheduler evidence on open weekdays |
+| 18:30 | `qp-research-dual-engine.timer` | Python/DuckDB C3 and C13 reconciliation on open weekdays |
 
-A failed run is retried by the next slot; failures are recorded in
-`ops.job_run` and are not removed from the observation denominator.
+Retries use the slots configured for each timer. Failures remain in
+`ops.job_run` and in the observation denominator.
 
 ## 5. Failure semantics
 
@@ -200,10 +206,7 @@ A failed run is retried by the next slot; failures are recorded in
 
 ## 6. Testing and CI
 
-- Backend: `pytest` with an embedded PostgreSQL 16 (`pgserver`). On 2026-11-21
-  the default unit suite was **425 passed, 45 skipped** (44 repo-asset tests +
-  1 conditional skip); `pytest --run-assets` was **469 passed, 1 skipped**.
-  Coverage floor is 80% (measured 85%).
+- Backend tests use `pytest` with embedded PostgreSQL (`pgserver`). The [CI workflow](.github/workflows/ci.yml) enforces an 85% coverage floor.
 - Test isolation: `tests/conftest.py` pins runtime switches to test defaults
   (`QP_JOB_GATES=0`, shadow notification modes, `QP_RECORD_CHAIN=0`, ...), so a
   production release tree cannot change assertions through its environment.
@@ -221,7 +224,7 @@ A failed run is retried by the next slot; failures are recorded in
   scan. Dependency audit is blocking under
   [`app/deploy/DEPENDENCY-POLICY.md`](app/deploy/DEPENDENCY-POLICY.md), with
   time-boxed exceptions. Mypy blocks on a whitelist of critical modules plus
-  `qp/market`, `qp/reports` and `qp/models`; `qp/jobs` and `qp/signals` remain
+  `qp/market`, `qp/reports` and `qp/models`. Other jobs and signals modules remain
   report-only. Baseline and gate check:
   [`app/deploy/TYPE-CHECK-BASELINE.md`](app/deploy/TYPE-CHECK-BASELINE.md).
 
