@@ -18,9 +18,9 @@ import statistics
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
-from qp.research.recompute.common import RECOMPUTE_FORMAT, RECOMPUTE_SCHEMA_VERSION
+from qp.research.recompute.common import RECOMPUTE_FORMAT, RECOMPUTE_SCHEMA_VERSION, values_close
 from qp.research.validation.compare import business_value_problems, reconcile_results
 from qp.research.validation.parameters import (
     C3_COMPARE_FIELDS,
@@ -39,18 +39,14 @@ from .common import (
     BOOTSTRAP_ROBUSTNESS_MAX_DRAWS,
     BOOTSTRAP_ROBUSTNESS_SEEDS,
     BOOTSTRAP_SEED,
-    FULL_YEARS,
+    HISTORICAL_WINDOW,
     MIN_SPLIT_CLUSTERS,
     PAIRED_COMPARISONS,
-    PARTIAL_YEAR,
     PERMUTATION_N,
     PERMUTATION_SEED,
     ROLLING_OOS_PURGE_RULE,
-    ROLLING_OOS_TEST_YEARS,
-    ROLLING_WINDOWS,
-    SPLITS,
-    STATISTICS_METHOD_VERSION,
-    WALK_YEARS,
+    StatisticsWindow,
+    statistics_parameters,
 )
 from .errors import StatisticsInputError, StatisticsVerificationError
 
@@ -422,6 +418,7 @@ def _rolling_summary(
     start_year: int,
     end_year: int,
     *,
+    window: StatisticsWindow,
     min_clusters: int,
 ) -> dict[str, Any]:
     subset = [cluster for cluster in usable if start_year <= cluster["year"] <= end_year]
@@ -442,7 +439,7 @@ def _rolling_summary(
         "positive_mean_net": bool(mean_net is not None and mean_net > 0),
         "positive_mean_excess": bool(mean_excess is not None and mean_excess > 0),
         "sample_ok": len(net_values) >= int(min_clusters),
-        "includes_partial_2026": end_year >= PARTIAL_YEAR,
+        **window.rolling_flags(start_year, end_year),
     }
 
 
@@ -480,6 +477,7 @@ def _leave_one_year_out_clusters(
     usable: Sequence[Mapping[str, Any]],
     *,
     min_clusters: int,
+    window: StatisticsWindow = HISTORICAL_WINDOW,
 ) -> dict[str, Any]:
     years = sorted({int(cluster["year"]) for cluster in usable if cluster.get("net") is not None})
     folds: dict[str, dict[str, Any]] = {}
@@ -491,7 +489,7 @@ def _leave_one_year_out_clusters(
         mean_excess = statistics.mean(excess_values) if excess_values else None
         folds[str(year)] = {
             "dropped_year": year,
-            "partial_dropped": year == PARTIAL_YEAR,
+            "partial_dropped": year in window.partial_years,
             "n_clusters": len(net_values),
             "n_events": sum(int(cluster["n_events"]) for cluster in rest),
             "n_matured": sum(int(cluster["n_matured"]) for cluster in rest),
@@ -579,12 +577,13 @@ def _rolling_oos_candidate(
     nboot: int,
     nperm: int,
     min_clusters: int,
+    window: StatisticsWindow = HISTORICAL_WINDOW,
 ) -> dict[str, Any]:
     rows = [row for row in events if row.get("candidate") == candidate and row.get("cost_model") == cost_model]
     folds: list[dict[str, Any]] = []
     leakage_checks_ok = True
     pooled_test_rows: list[Mapping[str, Any]] = []
-    for year in ROLLING_OOS_TEST_YEARS:
+    for year in window.oos_test_years:
         start = dt.date(year, 1, 1)
         end = dt.date(year, 12, 31)
         train_rows: list[Mapping[str, Any]] = []
@@ -662,11 +661,12 @@ def _rolling_oos_candidate(
     return {
         "method": "purged_expanding_walk_forward_diagnostic",
         "purge_rule": ROLLING_OOS_PURGE_RULE,
-        "test_years": list(ROLLING_OOS_TEST_YEARS),
-        "excluded_partial_year": PARTIAL_YEAR,
+        "test_years": list(window.oos_test_years),
+        "excluded_partial_year": window.partial_year,
+        "excluded_partial_years": list(window.partial_years),
         "folds": folds,
         "pooled_oos": {
-            "years": list(ROLLING_OOS_TEST_YEARS),
+            "years": list(window.oos_test_years),
             "n_events": len(pooled_test_rows),
             "n_clusters": len(usable_pooled),
             "primary": pooled_metrics,
@@ -680,12 +680,14 @@ def _rolling_oos_candidate(
     }
 
 
-def _portfolio_leave_one_year_out(yearly_values: Mapping[str, float]) -> dict[str, Any]:
+def _portfolio_leave_one_year_out(
+    yearly_values: Mapping[str, float], *, window: StatisticsWindow = HISTORICAL_WINDOW
+) -> dict[str, Any]:
     folds: dict[str, dict[str, Any]] = {}
-    for dropped in FULL_YEARS:
-        remaining = [year for year in FULL_YEARS if year != dropped]
+    for dropped in window.full_years:
+        remaining = [year for year in window.full_years if year != dropped]
         missing = [year for year in remaining if str(year) not in yearly_values]
-        if missing:
+        if missing or not remaining:
             folds[str(dropped)] = {
                 "dropped_year": dropped,
                 "available": False,
@@ -704,8 +706,9 @@ def _portfolio_leave_one_year_out(yearly_values: Mapping[str, float]) -> dict[st
         }
     available = [item for item in folds.values() if item["available"]]
     return {
-        "base_years": list(FULL_YEARS),
-        "partial_year_excluded": PARTIAL_YEAR,
+        "base_years": list(window.full_years),
+        "partial_year_excluded": window.partial_year,
+        "partial_years_excluded": list(window.partial_years),
         "folds": folds,
         "all_available_folds_positive": bool(available) and all(item["positive"] for item in available),
     }
@@ -719,6 +722,7 @@ def _analyze_candidate(
     min_clusters: int,
     nboot: int,
     nperm: int,
+    window: StatisticsWindow = HISTORICAL_WINDOW,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     primary_rows = [row for row in events if row.get("candidate") == candidate and row.get("cost_model") == "primary"]
     if not primary_rows:
@@ -769,10 +773,11 @@ def _analyze_candidate(
     consistency = _compare_published(pairs)
 
     yearly = [
-        _cluster_year_stats(usable_primary, usable_double, year, min_clusters=min_clusters) for year in WALK_YEARS
+        _cluster_year_stats(usable_primary, usable_double, year, min_clusters=min_clusters) for year in window.years
     ]
     rolling = [
-        _rolling_summary(usable_primary, start, end, min_clusters=min_clusters) for start, end in ROLLING_WINDOWS
+        _rolling_summary(usable_primary, start, end, min_clusters=min_clusters, window=window)
+        for start, end in window.rolling_windows
     ]
     splits = {
         name: _split_summary(
@@ -783,7 +788,7 @@ def _analyze_candidate(
             nperm=nperm,
             min_clusters=MIN_SPLIT_CLUSTERS,
         )
-        for name, years in SPLITS.items()
+        for name, years in window.splits.items()
     }
     positive_years = [item["year"] for item in yearly if item["positive_mean_net"]]
     stability = {
@@ -794,10 +799,10 @@ def _analyze_candidate(
             f"{item['start_year']}-{item['end_year']}" for item in rolling if item["positive_mean_net"]
         ],
         "positive_rolling_3y_count": sum(1 for item in rolling if item["positive_mean_net"]),
-        "early_positive_mean_net": splits["early_2020_2022"]["positive_mean_net"],
-        "late_positive_mean_net": splits["late_2023_2025"]["positive_mean_net"],
-        "early_sample_ok": splits["early_2020_2022"]["sample_ok"],
-        "late_sample_ok": splits["late_2023_2025"]["sample_ok"],
+        "early_positive_mean_net": splits.get("early_2020_2022", {}).get("positive_mean_net"),
+        "late_positive_mean_net": splits.get("late_2023_2025", {}).get("positive_mean_net"),
+        "early_sample_ok": splits.get("early_2020_2022", {}).get("sample_ok"),
+        "late_sample_ok": splits.get("late_2023_2025", {}).get("sample_ok"),
     }
     entry = {
         "candidate": candidate,
@@ -814,8 +819,10 @@ def _analyze_candidate(
         "rolling_3y": rolling,
         "splits": splits,
         "stability": stability,
-        "leave_one_year_out": _leave_one_year_out_clusters(usable_primary, min_clusters=min_clusters),
-        "leave_one_year_out_double_cost": _leave_one_year_out_clusters(usable_double, min_clusters=min_clusters),
+        "leave_one_year_out": _leave_one_year_out_clusters(usable_primary, min_clusters=min_clusters, window=window),
+        "leave_one_year_out_double_cost": _leave_one_year_out_clusters(
+            usable_double, min_clusters=min_clusters, window=window
+        ),
         "rolling_oos": _rolling_oos_candidate(
             events,
             candidate,
@@ -823,6 +830,7 @@ def _analyze_candidate(
             nboot=nboot,
             nperm=nperm,
             min_clusters=min_clusters,
+            window=window,
         ),
         "bootstrap_robustness": _bootstrap_robustness(usable_primary, nboot=nboot),
     }
@@ -940,13 +948,18 @@ def _portfolio_interval_returns(portfolio: Mapping[str, Any]) -> list[dict[str, 
 
 
 def _analyze_portfolio(
-    name: str, portfolio: Mapping[str, Any], *, nboot: int, nperm: int
+    name: str,
+    portfolio: Mapping[str, Any],
+    *,
+    nboot: int,
+    nperm: int,
+    window: StatisticsWindow = HISTORICAL_WINDOW,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     yearly_values = _yearly_values(portfolio)
     years = sorted(int(year) for year in yearly_values)
     positive_years = [year for year in years if yearly_values[str(year)] > 0]
-    metrics = portfolio.get("metrics") if isinstance(portfolio.get("metrics"), Mapping) else {}
-    published_total = metrics.get("total_return")
+    metrics = portfolio.get("metrics")
+    published_total = metrics.get("total_return") if isinstance(metrics, Mapping) else None
     compounded_total = math.prod(1.0 + value for value in yearly_values.values()) - 1.0 if yearly_values else None
     diff = (
         abs(float(compounded_total) - float(published_total))
@@ -972,7 +985,7 @@ def _analyze_portfolio(
     }
 
     rolling_windows = []
-    for start, end in ROLLING_WINDOWS:
+    for start, end in window.rolling_windows:
         window_years = tuple(range(start, end + 1))
         cumulative = _compounded(yearly_values, window_years)
         rolling_windows.append(
@@ -982,7 +995,7 @@ def _analyze_portfolio(
                 "available": cumulative is not None,
                 "cumulative_return": cumulative,
                 "annualized": _annualize(cumulative, len(window_years)),
-                "includes_partial_2026": end >= PARTIAL_YEAR,
+                **window.rolling_flags(start, end),
             }
         )
     rolling_3y = {
@@ -995,7 +1008,7 @@ def _analyze_portfolio(
         ],
     }
     split_results = {}
-    for split_name, split_years in SPLITS.items():
+    for split_name, split_years in window.splits.items():
         cumulative = _compounded(yearly_values, split_years)
         missing = [year for year in split_years if str(year) not in yearly_values]
         split_results[split_name] = {
@@ -1051,14 +1064,16 @@ def _analyze_portfolio(
             "positive_years": positive_years,
             "n_years": len(years),
             "n_positive_years": len(positive_years),
-            "partial_year": PARTIAL_YEAR,
-            "partial_year_return": yearly_values.get(str(PARTIAL_YEAR)),
+            "partial_year": window.partial_year,
+            "partial_year_return": yearly_values.get(str(window.partial_year)),
+            "partial_years": list(window.partial_years),
+            "partial_year_returns": {str(y): yearly_values.get(str(y)) for y in window.partial_years},
         },
         "yearly_consistency": yearly_consistency,
         "rolling_3y_calendar": rolling_3y,
         "splits": split_results,
         "period_returns": period_returns,
-        "leave_one_year_out": _portfolio_leave_one_year_out(yearly_values),
+        "leave_one_year_out": _portfolio_leave_one_year_out(yearly_values, window=window),
     }
     errors = [] if yearly_ok else [{"scope": f"phase5.{name}.yearly_consistency", **yearly_consistency}]
     return entry, errors
@@ -1161,7 +1176,7 @@ def _verification_report_bytes(payload: Mapping[str, Any]) -> bytes:
     return (text + "\n").encode("utf-8")
 
 
-def _strict_int(value: Any) -> bool:
+def _strict_int(value: object) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -1375,6 +1390,66 @@ def _replay_verification_report(
             )
 
 
+def _require_verified_fields(
+    label: str,
+    row: Mapping[str, Any],
+    verified: Mapping[str, Any],
+    fields: Sequence[str],
+) -> None:
+    # These are copies of the Python rows, not a fresh comparison against SQL.
+    # The cross-engine tolerance was already applied during reconciliation.
+    for field in fields:
+        if field not in row or not values_close(row[field], verified[field], tolerance=0.0):
+            raise StatisticsInputError(f"{label} {field} differs from verified detail")
+
+
+def _bind_phase4_events(
+    events: Sequence[Mapping[str, Any]],
+    verified: Sequence[Mapping[str, Any]],
+) -> None:
+    key_fields = VERIFICATION_KEY_FIELDS["phase4"]
+    remaining = {tuple(row[field] for field in key_fields): row for row in verified}
+    for row in events:
+        key = tuple(row.get(field) for field in key_fields)
+        if not all(isinstance(value, str) for value in key) or key not in remaining:
+            raise StatisticsInputError(f"phase4 duplicate or unverified event: {key!r}")
+        expected = remaining.pop(key)
+        if row.get("event_key") != f"{expected['code']}@{expected['data_date']}":
+            raise StatisticsInputError(f"phase4 event_key differs from verified detail for {key!r}")
+        _require_verified_fields(f"phase4 event {key!r}", row, expected, PHASE4_COMPARE_FIELDS)
+    if remaining:
+        raise StatisticsInputError(f"phase4 missing verified event: {next(iter(remaining))!r}")
+
+
+def _bind_phase5_portfolios(
+    portfolios: Mapping[str, Any],
+    verified: Sequence[Mapping[str, Any]],
+) -> None:
+    remaining = {(row["record_type"], row["portfolio"], row["execute_date"]): row for row in verified}
+    metric_fields = ("total_return", "cagr", "vol", "sharpe", "max_drawdown")
+    summary_fields = [field for field in C13_SUMMARY_FIELDS if field != "portfolio" and field not in metric_fields]
+    rebalance_fields = [field for field in C13_REBALANCE_FIELDS if field != "portfolio"]
+    for name, portfolio in portfolios.items():
+        label = f"phase5 portfolio {name}"
+        summary = remaining.pop(("summary", name, None), None)
+        metrics = portfolio.get("metrics")
+        rebalances = portfolio.get("rebalances")
+        if summary is None or not isinstance(metrics, Mapping) or not isinstance(rebalances, list):
+            raise StatisticsInputError(f"{label} lacks verified summary, metrics or rebalances")
+        _require_verified_fields(label, portfolio, summary, summary_fields)
+        _require_verified_fields(label, metrics, summary, metric_fields)
+        if not _strict_int(summary["rebalances_count"]) or len(rebalances) != summary["rebalances_count"]:
+            raise StatisticsInputError(f"{label} rebalance count differs from verified detail")
+        for row in rebalances:
+            day = row.get("execute_date") if isinstance(row, Mapping) else None
+            key = ("rebalance", name, day)
+            if not isinstance(day, str) or key not in remaining:
+                raise StatisticsInputError(f"{label} duplicate or unverified rebalance: {day!r}")
+            _require_verified_fields(f"{label} rebalance {day}", row, remaining.pop(key), rebalance_fields)
+    if remaining:
+        raise StatisticsInputError(f"phase5 missing verified detail: {next(iter(remaining))!r}")
+
+
 def validate_recomputation_report(
     report: Mapping[str, Any],
     *,
@@ -1397,6 +1472,7 @@ def validate_recomputation_report(
     verification = report.get("verification")
     if not isinstance(verification, Mapping):
         raise StatisticsInputError("recomputation report lacks verification metadata")
+    verified_rows: dict[str, list[Mapping[str, Any]]] = {}
     for case in ("c3", "c13", "phase4", "phase3"):
         entry = verification.get(case)
         if not isinstance(entry, Mapping) or entry.get("accepted") is not True:
@@ -1516,7 +1592,7 @@ def validate_recomputation_report(
             if summary.get("n_expected_keys") is not None and summary.get("n_expected_keys") != expected:
                 raise StatisticsInputError(f"recomputation report expected coverage differs for {case}")
         elif expected_coverage is not None:
-            expected = expected_coverage.get(case)
+            expected = expected_coverage.get(case, 0)
             if not _strict_int(expected) or expected <= 0:
                 raise StatisticsInputError(f"frozen dataset has no expected coverage for {case}")
             if summary["n_keys"] != expected:
@@ -1526,6 +1602,8 @@ def validate_recomputation_report(
                 )
             if summary.get("n_expected_keys") is not None and summary.get("n_expected_keys") != expected:
                 raise StatisticsInputError(f"recomputation report expected coverage differs for {case}")
+        if case in ("phase4", "c13"):
+            verified_rows[case] = [event["python"] for event in events]
     results = report.get("results")
     if not isinstance(results, Mapping):
         raise StatisticsInputError("recomputation report lacks results")
@@ -1563,11 +1641,13 @@ def validate_recomputation_report(
                         )
     phase5 = results["phase5"]
     portfolios = phase5.get("portfolios")
-    if not isinstance(portfolios, Mapping) or not all(name in portfolios for name in PORTFOLIOS):
+    if not isinstance(portfolios, Mapping) or set(portfolios) != set(PORTFOLIOS):
         raise StatisticsInputError("phase5 portfolios are required for statistical validation")
     for name in PORTFOLIOS:
         if not isinstance(portfolios.get(name), Mapping):
             raise StatisticsInputError(f"phase5 portfolio {name} must be a JSON object")
+    _bind_phase4_events(events, verified_rows["phase4"])
+    _bind_phase5_portfolios(portfolios, verified_rows["c13"])
     phase3 = results["phase3"]
     full_sample = phase3.get("full_sample")
     timing_slices = phase3.get("timing_slices")
@@ -1595,6 +1675,7 @@ def analyze_recomputation_report(
         expected_keys=expected_keys,
         report_base_dir=report_base_dir,
     )
+    window = StatisticsWindow.from_manifest(report["dataset"].get("research_window"))
     results = report["results"]
     phase4 = results["phase4"]
     candidates_result: dict[str, Any] = {}
@@ -1608,6 +1689,7 @@ def analyze_recomputation_report(
             min_clusters=min_clusters,
             nboot=int(bootstrap_n),
             nperm=int(permutation_n),
+            window=window,
         )
         candidates_result[candidate] = entry
         consistency_errors.extend(errors)
@@ -1634,7 +1716,7 @@ def analyze_recomputation_report(
                 family_size=len(CANDIDATES),
                 alpha=ALPHA,
             )
-            for split_name in SPLITS
+            for split_name in window.splits
         },
     }
     candidate_verdicts = {}
@@ -1642,8 +1724,14 @@ def analyze_recomputation_report(
         rolling_oos = candidates_result[candidate]["rolling_oos"]
         candidate_verdicts[candidate] = {
             "full_sample_permutation_holm_reject": holm["full_sample"][candidate]["reject"],
-            "early_split_permutation_holm_reject": holm["splits"]["early_2020_2022"][candidate]["reject"],
-            "late_split_permutation_holm_reject": holm["splits"]["late_2023_2025"][candidate]["reject"],
+            "early_split_permutation_holm_reject": holm["splits"]
+            .get("early_2020_2022", {})
+            .get(candidate, {})
+            .get("reject"),
+            "late_split_permutation_holm_reject": holm["splits"]
+            .get("late_2023_2025", {})
+            .get(candidate, {})
+            .get("reject"),
             "rolling_oos_positive_test_years": rolling_oos["positive_test_year_count"],
             "rolling_oos_pooled_permutation_p": rolling_oos["pooled_oos"]["primary"]["permutation"]["p_two_sided"],
             "confirmed_v2": False,
@@ -1657,6 +1745,7 @@ def analyze_recomputation_report(
             results["phase5"]["portfolios"][name],
             nboot=int(bootstrap_n),
             nperm=int(permutation_n),
+            window=window,
         )
         portfolios_result[name] = entry
         consistency_errors.extend(errors)
@@ -1704,8 +1793,8 @@ def analyze_recomputation_report(
         "same_data_exploration": True,
         "warnings": [
             "candidates_and_pool_were_selected_on_the_same_full_sample_not_blind_oos",
-            "no_unseen_holdout_or_2027_live_sample_available",
-            "2026_is_a_partial_year_through_2026-11-13",
+            "no_independent_unseen_holdout",
+            *[f"{year}_is_a_partial_year_in_research_window" for year in window.partial_years],
             "portfolio_period_returns_are_rebalance_close_to_close_intervals_not_daily_nav",
             "period_returns_exclude_initial_stub_and_final_segment_after_last_rebalance",
             "paired_comparisons_use_common_rebalance_intervals_and_dependent_family_holm_is_exploratory",
@@ -1714,30 +1803,7 @@ def analyze_recomputation_report(
         ],
     }
     return {
-        "parameters": {
-            "method_version": STATISTICS_METHOD_VERSION,
-            "return_convention": RETURN_CONVENTION_VERSION,
-            "bootstrap_n": int(bootstrap_n),
-            "bootstrap_seed": BOOTSTRAP_SEED,
-            "permutation_n": int(permutation_n),
-            "permutation_seed": PERMUTATION_SEED,
-            "block_length": BLOCK_LENGTH,
-            "alpha": ALPHA,
-            "walk_forward_years": list(WALK_YEARS),
-            "rolling_windows": [list(window) for window in ROLLING_WINDOWS],
-            "splits": {name: list(years) for name, years in SPLITS.items()},
-            "full_years": list(FULL_YEARS),
-            "partial_year": PARTIAL_YEAR,
-            "min_split_clusters": MIN_SPLIT_CLUSTERS,
-            "rolling_oos_test_years": list(ROLLING_OOS_TEST_YEARS),
-            "rolling_oos_purge_rule": ROLLING_OOS_PURGE_RULE,
-            "bootstrap_robustness_seeds": list(BOOTSTRAP_ROBUSTNESS_SEEDS),
-            "bootstrap_robustness_max_draws": BOOTSTRAP_ROBUSTNESS_MAX_DRAWS,
-            "survivorship_audit": "single_as_of_pool_check_and_disclosure",
-            "same_data_exploration": True,
-            "independent_unseen_holdout": False,
-            "promotion_allowed": False,
-        },
+        "parameters": statistics_parameters(bootstrap_n=bootstrap_n, permutation_n=permutation_n, window=window),
         "results": {
             "phase4_candidates": {
                 "candidates": candidates_result,
