@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -238,6 +239,55 @@ def test_overview_returns_business_modules(engine, client, monkeypatch):
         cleanup(engine)
 
 
+@pytest.mark.parametrize(
+    ("job_status", "verdict", "status", "gap"),
+    [
+        (None, None, "warning", "missing"),
+        ("failed", None, "failed", "failed"),
+        ("blocked", "PASS", "warning", "blocked"),
+        ("running", None, "warning", "incomplete"),
+        ("succeeded", "BLOCKED", "warning", "blocked"),
+        ("succeeded", "FAIL", "failed", "fail"),
+        ("succeeded", "WARN", "warning", "warn"),
+        ("succeeded", None, "warning", "unverified"),
+        ("succeeded", "PASS", "warning", "stale"),
+    ],
+)
+def test_overview_research_requires_completed_current_pass(
+    engine, client, monkeypatch, job_status, verdict, status, gap
+):
+    monkeypatch.setattr("qp.research.etf_score.expected_session", lambda _: DAY)
+    cleanup(engine)
+    try:
+        seed(engine)
+        with Session(engine) as session:
+            session.execute(delete(JobRun).where(JobRun.job_name == "research.compare"))
+            if job_status:
+                result = {"overall": verdict} if verdict else {}
+                if verdict == "FAIL":
+                    result.update(business_overall="PASS", notification_overall="FAIL")
+                row = _add_job(session, "research.compare", result, status=job_status)
+                if gap == "stale":
+                    row.started_at = row.finished_at = NOW - dt.timedelta(days=1)
+                if job_status == "running":
+                    row.finished_at = None
+            session.commit()
+        monkeypatch.setattr("qp.api.overview._now", lambda: NOW.replace(minute=9))
+        before = _get(client, engine, ["research:read"])["modules"]["research"]
+        assert before["status"] == "pending" and not before["gaps"]
+        monkeypatch.setattr("qp.api.overview._now", lambda: NOW.replace(minute=10))
+        data = _get(client, engine, ["research:read"])
+        card = data["modules"]["research"]
+        assert card["status"] == status and card["gaps"] == [f"research_compare_{gap}"]
+        assert card["metrics"]["compare_status"] == job_status
+        assert [item["id"] for item in data["pending"]] == [f"research:research_compare_{gap}"]
+        if verdict == "FAIL":
+            assert card["metrics"]["business_overall"] == "PASS"
+            assert card["metrics"]["notification_overall"] == "FAIL"
+    finally:
+        cleanup(engine)
+
+
 def test_overview_filters_domains_by_scope(engine, client, monkeypatch):
     monkeypatch.setattr("qp.api.overview._now", lambda: NOW)
     monkeypatch.setattr("qp.research.etf_score.expected_session", lambda _: DAY)
@@ -364,6 +414,27 @@ def test_overview_marks_same_day_recovered_failures(engine, client, monkeypatch)
         assert matched and matched[0]["result_failed"] is True
         assert matched[0]["status"] == "succeeded"
         assert matched[0]["recovered_by_run_id"]
+    finally:
+        cleanup(engine)
+
+
+def test_research_recovery_requires_a_completed_pass(engine, client, monkeypatch):
+    monkeypatch.setattr("qp.api.overview._now", lambda: NOW)
+    cleanup(engine)
+    try:
+        with Session(engine) as session:
+            session.add(TradingDay(origin="qp", date=DAY, is_open=True, source="test"))
+            blocked = _add_job(session, "research.compare", {"overall": "BLOCKED"})
+            _add_job(session, "research.compare", {})
+            blocked_id = blocked.id
+            session.commit()
+        assert not _get(client, engine, ["research:read"])["same_day_failures"]
+        with Session(engine) as session:
+            recovered_id = _add_job(session, "research.compare", {"overall": "PASS"}).id
+            session.commit()
+        (failure,) = _get(client, engine, ["research:read"])["same_day_failures"]
+        assert failure["run_id"] == blocked_id
+        assert failure["recovered_by_run_id"] == recovered_id
     finally:
         cleanup(engine)
 

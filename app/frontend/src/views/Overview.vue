@@ -26,7 +26,7 @@
             <n-alert v-for="item in data.same_day_failures" :key="`${item.job_name}:${item.run_id}`"
                      type="warning" :show-icon="true">
               <n-space align="center" size="small" :wrap="true">
-                <n-tag size="small" type="warning">{{ item.result_failed ? 'result FAIL' : item.status }}</n-tag>
+                <n-tag size="small" type="warning">{{ item.result_failed ? '检查未通过' : item.status }}</n-tag>
                 <n-text strong>{{ item.job_name }}</n-text>
                 <n-text depth="3">run {{ item.run_id }} · {{ fmt(item.started_at) }}</n-text>
                 <n-text depth="3">后续成功 run {{ item.recovered_by_run_id }}</n-text>
@@ -42,7 +42,7 @@
                      :show-icon="true">
               <n-space align="center" size="small" :wrap="true">
                 <n-tag size="small">{{ SCOPE_LABEL[issue.scope] || issue.scope }}</n-tag>
-                <n-text strong>{{ issue.summary }}</n-text>
+                <n-text strong>{{ issue.scope === 'research' && issue.reason ? RESEARCH_GAPS[issue.reason] || issue.summary : issue.summary }}</n-text>
               </n-space>
               <n-text depth="3" style="display: block; margin-top: 4px">
                 影响：{{ issue.impact || '—' }} · 原因：{{ issue.reason || '—' }}
@@ -66,12 +66,19 @@
                   <n-text depth="3">截止 {{ module(item.key).deadline || '—' }}</n-text>
                 </n-space>
                 <n-text style="display: block; margin-top: 8px">{{ module(item.key).summary }}</n-text>
+                <n-space v-if="item.key === 'research' && researchChecks.length" size="small"
+                         style="margin-top: 8px">
+                  <n-tag v-for="check in researchChecks" :key="check.name" size="small"
+                         :type="check.verdict === 'PASS' ? 'success' : check.verdict === 'FAIL' ? 'error' : 'warning'">
+                    {{ check.name }} {{ check.verdict }}
+                  </n-tag>
+                </n-space>
                 <n-text v-if="module(item.key).actual_at" depth="3" style="display: block">
                   最近完成 {{ fmt(module(item.key).actual_at) }}
                 </n-text>
                 <n-space v-if="module(item.key).gaps?.length" size="small" style="margin-top: 8px">
                   <n-tag v-for="gap in module(item.key).gaps" :key="gap" size="small" type="warning">
-                    {{ gap }}
+                    {{ item.key === 'research' ? RESEARCH_GAPS[gap] || gap : gap }}
                   </n-tag>
                 </n-space>
                 <n-button v-if="evidenceApi(item.key)" text type="primary"
@@ -201,6 +208,16 @@ const BUSINESS_MODULES = [
   { key: 'signals', label: '信号链' },
   { key: 'research', label: 'ETF 研究' },
 ]
+const RESEARCH_GAPS: Record<string, string> = {
+  research_compare_missing: '缺少研究比对记录',
+  research_compare_stale: '研究比对记录已过期',
+  research_compare_failed: '研究比对任务执行失败',
+  research_compare_incomplete: '研究比对任务尚未完成',
+  research_compare_blocked: '研究比对受阻',
+  research_compare_fail: '研究比对未通过',
+  research_compare_warn: '研究比对有警告',
+  research_compare_unverified: '缺少有效的研究比对结论',
+}
 const QUALITY_LABEL: Record<string, string> = {
   natural: '自然通过', retry_recovered: '重试恢复', manual_recovered: '手工恢复',
   reassessed: '事后评估', unverified: '证据不足',
@@ -224,6 +241,14 @@ const refreshLabel = computed(() => {
 function module(key: string): ModuleData {
   return data.value?.modules[key] || { available: false, status: 'unknown' }
 }
+const researchChecks = computed(() => {
+  const research = module('research')
+  if (!research.available || research.status === 'pending' || research.gaps?.includes('research_compare_stale')) return []
+  return [
+    { name: '业务比对', verdict: research.metrics?.business_overall },
+    { name: '通知检查（R10）', verdict: research.metrics?.notification_overall },
+  ].filter(check => check.verdict)
+})
 function statusType(status?: string): 'success' | 'warning' | 'error' | 'default' {
   if (status === 'ok') return 'success'
   if (status === 'warning' || status === 'pending') return 'warning'
