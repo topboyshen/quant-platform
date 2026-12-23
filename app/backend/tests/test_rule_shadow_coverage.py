@@ -4,7 +4,7 @@ import datetime as dt
 from dataclasses import replace
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 from test_eod_retry_gate_p1 import CODE, DAY, NOW, _job
 from test_eod_retry_gate_p1 import ctx as ctx
@@ -91,6 +91,22 @@ def test_gated_scan_checks_both_ma60_windows_against_open_days(ctx, monkeypatch)
         out = rule_shadow.generate(session, day=DAY, eod_run_id=run_id, fetcher=fetcher)
         assert (out["checked"], out["insufficient_history"], out["inserted"]) == (39, 1, 0)
         assert [(i["code"], i["error"]) for i in out["issues"]] == [(CODE, "session_mismatch")]
+
+
+@pytest.mark.parametrize("short", [True, False])
+def test_scan_requires_a_complete_calendar_even_when_prices_match(ctx, monkeypatch, short):
+    run_id, fetcher = _scheduled_scan(ctx, monkeypatch)
+    bars = flat_bars(DAY, count=66)
+    with Session(ctx.engine) as session:
+        # In the interior-gap case every source agrees with the bad calendar.
+        dates = [bar.date for bar in bars[:-1]] if short else [bars[-30].date]
+        session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date.in_(dates)))
+        fetcher.mapping = {t.code: result(bars[:-30] + bars[-29:]) for t in TARGETS}
+        out = rule_shadow.generate(session, day=DAY, eod_run_id=run_id, fetcher=fetcher)
+        assert not rule_shadow.generation_ok(out)
+        assert out["blocked"] == "rule_shadow_incomplete_calendar"
+        assert out["checked"] == out["inserted"] == 0
+        assert not fetcher.calls
 
 
 def test_incomplete_scan_rolls_back_then_retries_the_whole_universe(ctx, monkeypatch):

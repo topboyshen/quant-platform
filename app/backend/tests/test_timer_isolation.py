@@ -8,6 +8,7 @@ from test_eod_retry_gate_p1 import ctx as ctx
 from test_m4_eod import FakeFetcher, breakout_bars, flat_bars, macro_ok, result, risk
 
 from qp.jobs import signals
+from qp.models.market import TradingDay
 from qp.models.signals import RiskState, RuleShadowSignal, TargetDecision, TrendSignal
 from qp.signals import eod, rule_shadow, watchdog
 from qp.signals.chain_base import scheduled_run
@@ -15,6 +16,13 @@ from qp.signals.universe import Target
 
 
 def _conflicting_runs(ctx, monkeypatch, *, manual_first=False):
+    # Gated scans need enough known sessions for both MA60 windows.
+    with Session(ctx.engine) as session:
+        session.add_all(
+            TradingDay(origin="qp", date=bar.date, is_open=True, source="test") for bar in flat_bars(DAY)[:-1]
+        )
+        session.commit()
+
     def offline(session, **kwargs):
         manual = kwargs["batch_source"] == "manual"
         return eod.run_eod(

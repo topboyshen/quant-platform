@@ -21,7 +21,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from qp.market.kline import KlineFetcher, KlineResult
-from qp.market.trading_calendar import list_open_days
+from qp.market.trading_calendar import list_open_days, weekday_gaps
 from qp.models.market import TradingDay
 from qp.models.signals import RuleShadowOutcome, RuleShadowSignal, TargetDecision
 from qp.signals.chain_base import lock_scheduled_day, scheduled_run
@@ -38,7 +38,7 @@ from qp.signals.outcomes import (
     normalise_bars,
 )
 from qp.signals.return_roles import COUNTERFACTUAL_UNGATED, stamp
-from qp.signals.shadow_quotes import Series, fetch_series, select_series
+from qp.signals.shadow_quotes import Series, SettlementWindow, fetch_series, select_series, settlement_window
 from qp.signals.universe import TARGETS, Target
 
 V2_RULE = "qp-swing.v2"
@@ -191,6 +191,11 @@ def generate(
         window = list_open_days(
             session, start=day - dt.timedelta(days=120), end=day, limit=MA_LONG + 1, descending=True
         )[::-1]
+        if len(window) != MA_LONG + 1 or window[-1] != day or weekday_gaps(session, start=window[0], as_of=day):
+            # A shorter calendar would silently shorten the date comparison in _scan_target.
+            summary["blocked"] = "rule_shadow_incomplete_calendar"
+            summary["calendar_sessions"] = len(window)
+            return summary
     for target in targets:
         try:
             triggered, diag, issue = _scan_target(fetcher, target.code, day, frames, window)
@@ -451,19 +456,17 @@ def collect(
         return summary
 
     # Count every missing maturity before applying the per-run sample budget.
-    entries: dict[int, dt.date] = {}
-    exits: dict[int, dict[int, dt.date]] = {}
+    windows: dict[int, SettlementWindow] = {}
     for sid, (day, outstanding) in candidates.items():
         start = bisect_right(sessions, day)
-        due = {h: sessions[start + h - 1] for h in outstanding if start + h <= len(sessions)}
-        if not due:
+        window = settlement_window(day, sessions[start : start + max(HORIZONS)], outstanding)
+        if window is None:
             summary["not_mature"] += 1
             continue
-        summary["due"] += len(due)
-        if len(exits) < max(1, int(limit)):
-            entries[sid] = sessions[start]
-            exits[sid] = due
-    if not exits:
+        summary["due"] += len(window.exits)
+        if len(windows) < max(1, int(limit)):
+            windows[sid] = window
+    if not windows:
         summary["benchmark_ok"] = summary["ok"] = True
         return summary
     summary["remaining"] = summary["due"]
@@ -471,7 +474,7 @@ def collect(
     pending = list(
         session.scalars(
             select(RuleShadowSignal)
-            .where(RuleShadowSignal.id.in_(list(exits)))
+            .where(RuleShadowSignal.id.in_(list(windows)))
             .order_by(RuleShadowSignal.decision_date, RuleShadowSignal.code)
         )
     )
@@ -480,7 +483,7 @@ def collect(
     prior: dict[int, set[tuple[dt.date, Decimal]]] = {}
     for sid, entry_date, price in session.execute(
         select(RuleShadowOutcome.signal_id, RuleShadowOutcome.entry_date, RuleShadowOutcome.entry_price).where(
-            RuleShadowOutcome.signal_id.in_(list(exits)), RuleShadowOutcome.horizon_sessions.in_(HORIZONS)
+            RuleShadowOutcome.signal_id.in_(list(windows)), RuleShadowOutcome.horizon_sessions.in_(HORIZONS)
         )
     ):
         if entry_date is not None and price is not None:
@@ -489,11 +492,11 @@ def collect(
     needed: dict[str, set[dt.date]] = {settings.benchmark_code: set()}
     known: dict[str, dict[dt.date, Decimal | None]] = {}
     for signal in pending:
-        dates = {entries[signal.id], *exits[signal.id].values()}
-        needed[settings.benchmark_code].update(dates)
-        needed.setdefault(signal.code, set()).update(dates | {signal.decision_date})
+        window = windows[signal.id]
+        needed[settings.benchmark_code].update(window.benchmark_dates)
+        needed.setdefault(signal.code, set()).update(window.target_dates)
         prices = known.setdefault(signal.code, {})
-        prices.setdefault(entries[signal.id], None)
+        prices.setdefault(window.entry, None)
         prices.update(prior.get(signal.id, set()))
 
     invalid: list[dict[str, Any]] = []
@@ -537,10 +540,10 @@ def collect(
                     )
                 continue
             stage = "evaluate"
-            entry = entries[signal.id]
-            due = exits[signal.id]
+            window = windows[signal.id]
+            entry, due = window.entry, window.exits
             gaps: list[dict[str, Any]] = []
-            frame = select_series(series, signal.decision_date, entry, due, prior.get(signal.id, set()), gaps)
+            frame = select_series(series, window, prior.get(signal.id, set()), gaps)
             # Keep each trade on one series, including when the ETF is itself the benchmark.
             benchmark = (
                 frame

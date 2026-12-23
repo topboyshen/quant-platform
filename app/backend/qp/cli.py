@@ -358,6 +358,10 @@ def cmd_signals_rule_shadow(a) -> int:
         elif a.since:
             out = rule_shadow.backfill(s, since=dt.date.fromisoformat(a.since), until=cutoff)
             out["ok"] = rule_shadow.generation_ok(out)
+            if not out["ok"]:
+                # A partial replay would affect the five-session cooldown on retry.
+                s.rollback()
+                out.update(inserted=0, details=[])
         else:
             day = dt.date.fromisoformat(a.date) if a.date else now.date()
             if day > shadow.closed_through(now):

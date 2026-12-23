@@ -2,6 +2,7 @@
 
 import datetime as dt
 from collections import Counter
+from dataclasses import replace
 
 import pytest
 from sqlalchemy import delete, select
@@ -98,13 +99,68 @@ def test_previously_settled_entry_is_binding_for_a_retry(db):
     sample(db)
     assert rule_shadow.collect(db, as_of=ENTRY, fetcher=Quotes())["ok"]
     quotes = Quotes()
-    quotes.results[CODE] = [series("incompatible", DAY, ENTRY, THIRD, price=11)]
+    quotes.results[CODE] = [series("incompatible", DAY, ENTRY, SECOND, THIRD, price=11)]
     blocked = rule_shadow.collect(db, as_of=THIRD, fetcher=quotes)
     assert blocked["data_gaps"][0]["reason"] == "target_entry_conflict"
     assert not blocked["ok"] and blocked["inserted"] == 0
-    quotes.results[CODE].append(series("consistent", DAY, ENTRY, THIRD))
+    quotes.results[CODE].append(series("consistent", DAY, ENTRY, SECOND, THIRD))
     assert rule_shadow.collect(db, as_of=THIRD, fetcher=quotes)["ok"]
     assert [row.entry_price for row in outcomes(db)] == [10, 10]
+
+
+@pytest.mark.parametrize("source", ["primary", "backup", "neither"])
+def test_limit_down_exit_needs_the_previous_session_from_the_same_source(db, source):
+    sample(db)
+    quotes = Quotes()
+    full = series("full", DAY, ENTRY, SECOND, THIRD)
+    full.bars[2] = replace(full.bars[2], open=11, high=11, low=11, close=11)
+    full.bars[3] = replace(full.bars[3], open=9.9, high=9.9, low=9.9, close=9.9)
+    sparse = replace(full, source="sparse", bars=[b for b in full.bars if b.date != SECOND])
+    quotes.results[CODE] = {
+        "primary": [full, sparse],
+        "backup": [sparse, full],
+        "neither": [sparse, replace(sparse, source="other")],
+    }[source]
+
+    result = rule_shadow.collect(db, as_of=THIRD, fetcher=quotes)
+    if source == "neither":
+        assert not result["ok"]
+        assert result["remaining"] == result["waiting_data"] == result["data_gap_count"] == 1
+        gap = result["data_gaps"][0]
+        assert (gap["horizon"], gap["date"], gap["sides"]) == (3, SECOND.isoformat(), ["previous_close"])
+        (first,) = outcomes(db)
+        assert first.horizon_sessions == 1 and first.fill_status == "filled"
+        quotes.results[CODE] = [sparse, full]
+        result = rule_shadow.collect(db, as_of=THIRD, fetcher=quotes)
+        assert result["inserted"] == 1 and outcomes(db)[0].id == first.id
+    assert result["ok"] and result["remaining"] == 0
+    _, third = outcomes(db)
+    assert third.horizon_sessions == 3 and third.fill_status == "unfilled"
+    assert third.fill_reason == "limit_down_no_executable_liquidity" and third.net_return is None
+
+
+def test_one_session_exit_requires_a_valid_decision_day_quote(db):
+    sample(db)
+    quotes = Quotes()
+    earlier = DAY - dt.timedelta(days=3)
+    quotes.results[CODE] = [series(source, earlier, ENTRY) for source in ("first", "second")]
+    result = rule_shadow.collect(db, as_of=ENTRY, fetcher=quotes)
+    assert not result["ok"] and result["waiting_data"] == 1 and not outcomes(db)
+    (gap,) = result["data_gaps"]
+    assert (gap["horizon"], gap["date"], gap["sides"]) == (1, DAY.isoformat(), ["previous_close"])
+
+
+def test_prior_close_from_another_entry_cannot_complete_a_sparse_trade(db):
+    sample(db)
+    quotes = Quotes()
+    quotes.results[CODE] = [
+        series("sparse", DAY, ENTRY, THIRD),
+        series("other-entry", DAY, ENTRY, SECOND, THIRD, price=11),
+    ]
+    result = rule_shadow.collect(db, as_of=THIRD, fetcher=quotes)
+    assert not result["ok"] and result["waiting_data"] == result["remaining"] == 1
+    (first,) = outcomes(db)
+    assert first.horizon_sessions == 1 and first.entry_price == 10
 
 
 def test_explicit_price_basis_conflict_uses_the_signal_and_retains_uncertainty(db):

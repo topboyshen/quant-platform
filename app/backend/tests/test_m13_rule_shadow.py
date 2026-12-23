@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
+from types import SimpleNamespace
 
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
@@ -142,6 +144,28 @@ def test_backfill_replays_open_days(engine):
         assert out["inserted"] == 1
         assert out["no_bar"] == 1
         assert out["details"] == [{"day": DAY.isoformat(), "inserted": 1}]
+    finally:
+        cleanup(engine)
+
+
+def test_incomplete_cli_backfill_does_not_start_cooldown(engine, monkeypatch, capsys):
+    from qp import cli
+    from qp.signals import eod
+
+    cleanup(engine)
+    try:
+        calendar(engine, [DAY, AFTER[0]])
+        fetcher = FakeFetcher({CODE: cross_bars()})
+        monkeypatch.setattr(rule_shadow, "KlineFetcher", lambda **_: fetcher)
+        monkeypatch.setattr(eod, "now_cst", lambda: dt.datetime.combine(DAY, dt.time(17), tzinfo=eod.CST))
+        args = SimpleNamespace(outcomes=False, since=DAY.isoformat(), until=DAY.isoformat())
+        assert cli.cmd_signals_rule_shadow(args) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["checked"] == 1 and result["no_bar"] > 0
+        assert result["inserted"] == 0 and result["details"] == []
+        with Session(engine) as session:
+            assert session.scalar(select(RuleShadowSignal.id)) is None
+            assert rule_shadow._cooldown_ok(session, rule_version=rule_shadow.V2_RULE, code=CODE, day=AFTER[0])
     finally:
         cleanup(engine)
 

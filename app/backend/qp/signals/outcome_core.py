@@ -10,6 +10,8 @@ days later. The execution model follows the legacy ``SwingOutcomeEvaluator``.
 * commission is 0.03% (minimum 5 CNY), slippage 0.05%, stamp duty 0 for ETFs;
 * a missing entry/exit bar or an unexecutable limit-up gap is recorded as
   ``unfilled`` with a reason - never as a zero return;
+* a missing or rejected previous session's close for a multi-day exit leaves
+  the horizon pending. An earlier quote cannot establish a limit-down exit;
 * a stored ``reference_close`` that does not quantize to the same price as the
   valid same-symbol decision-day close is not a fill: the horizon is
   ``uncertain`` with reason ``price_basis_conflict`` and a null net return.
@@ -297,13 +299,12 @@ def _filled(
     exit_close = float(exit_bar.close)
     params = {
         "notional": settings.notional,
-        "lot_size": settings.lot_size,
         "commission_rate": settings.commission_rate,
         "min_commission": settings.min_commission,
         "slippage_rate": settings.slippage_rate,
         "stamp_duty_rate": settings.stamp_duty_rate,
     }
-    ledger = compute_ledger(entry_open, exit_close, **params)
+    ledger = compute_ledger(entry_open, exit_close, lot_size=settings.lot_size, **params)
     if ledger is None:
         return _unfilled(
             decision,
@@ -316,7 +317,9 @@ def _filled(
     entry_fill = ledger.entry_fill
     exit_fill = ledger.exit_fill
     shares = ledger.shares
-    benchmark_result = compute_benchmark_return(float(benchmark_entry.open), float(benchmark_exit.close), **params)
+    benchmark_result = compute_benchmark_return(
+        float(benchmark_entry.open), float(benchmark_exit.close), lot_size=settings.lot_size, **params
+    )
     benchmark_ledger = benchmark_result.ledger
     benchmark_return = benchmark_result.net_return
     gross_return = ledger.gross_return
@@ -391,6 +394,11 @@ def _window_dates(
 ) -> list[dt.date]:
     source = sessions if sessions is not None else [bar.date for bar in benchmark_bars]
     return sorted({day for day in source if decision_date < day <= as_of})
+
+
+def previous_exit_date(decision_date: dt.date, window: Sequence[dt.date], horizon: int) -> dt.date:
+    """The session preceding the exit, using the same calendar as the horizon."""
+    return window[horizon - 2] if horizon > 1 else decision_date
 
 
 def _missing_bar_reason(
@@ -670,11 +678,11 @@ def evaluate_decision(
     entry_date = window[0]
     entry_bar = code_by_date.get(entry_date)
     reference = decision.get("reference_close")
-    prior_rows = [bar for bar in code_bars if bar.date <= decision_date]
+    decision_bar = _decision_day_close(code_bars, decision_date)
     if reference is not None:
         prior_close: float | None = float(reference)
-    elif prior_rows:
-        prior_close = float(prior_rows[-1].close)
+    elif decision_bar is not None:
+        prior_close = float(decision_bar.close)
     else:
         prior_close = None
 
@@ -769,7 +777,6 @@ def evaluate_decision(
                 )
             )
             continue
-        previous_exit_close = next((float(bar.close) for bar in reversed(code_bars) if bar.date < exit_bar.date), None)
         benchmark_entry = benchmark_by_date[entry_date]
         benchmark_exit = benchmark_by_date[exit_date]
         assert prior_close is not None and entry_bar is not None
@@ -790,7 +797,28 @@ def evaluate_decision(
                 )
             )
             continue
-        if previous_exit_close is not None and _sealed_limit_down(exit_bar, previous_exit_close, settings):
+        previous_date = previous_exit_date(decision_date, window, horizon)
+        previous_bar = code_by_date.get(previous_date)
+        # The stored reference is the decision-day close and can only serve
+        # as the previous close for the same-session round trip.
+        if horizon == 1:
+            previous_exit_close = float(decision_bar.close) if decision_bar is not None else prior_close
+        elif previous_bar is None or bar_invalid_reason(previous_bar) is not None:
+            if data_gaps is not None:
+                invalid = previous_bar is not None or previous_date in (code_rejections or {})
+                data_gaps.append(
+                    {
+                        "decision_id": decision["decision_id"],
+                        "horizon": horizon,
+                        "date": previous_date.isoformat(),
+                        "sides": ["previous_close"],
+                        "reason": "target_previous_close_invalid" if invalid else "target_previous_close_missing",
+                    }
+                )
+            continue
+        else:
+            previous_exit_close = float(previous_bar.close)
+        if _sealed_limit_down(exit_bar, previous_exit_close, settings):
             results.append(
                 _pending_exit(
                     decision,
