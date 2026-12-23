@@ -179,7 +179,7 @@ ETF 20d/5d shadow + C13 rotation
 | 16:40 | `qp-research-ledger.timer` | research ledger import |
 | 16:45 | `qp-etf-score-daily.timer` | 20d/5d offline score |
 | 16:55 | `qp-research-etf-score.timer` | score import |
-| 17:30–18:10 | research backtests/AI/profit/projects/compare | read-only imports |
+| 17:30–18:10 | research backtests/AI/projects/compare | read-only imports |
 | 17:40 | `qp-research-etf-shadow.timer` | ETF research observation |
 
 A failed run is retried by the next slot; failures are recorded in

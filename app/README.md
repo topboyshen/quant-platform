@@ -26,8 +26,8 @@ SameSite=Lax, Path=/next/.
   dual-writes `signals.chain_*`, builds the 15:55 snapshot and the 16:12
   five-session window. `signals/chain.py` is a compatibility facade over
   `chain_base`, `chain_writer` and `chain_snapshot`.
-- **Research** — read-only imports (ledger, phase2, backtests, AI, profit,
-  projects), ETF score import (20d/5d), research comparison and the read-only
+- **Research** — read-only imports (ledger, phase2, backtests, AI, projects),
+  ETF score import (20d/5d), research comparison and the read-only
   ETF/rotation/rule shadows. Research never creates orders or formal decisions.
 - **Reports** — 15:50 EOD daily report and 17:40 ETF research shadow report are
   separate production deliveries. The combined-report mode exists but its
@@ -87,7 +87,7 @@ live in `backend/requirements-runtime.lock`; the test lock additionally carries
 - [`deploy/M4-LIVE-RUNBOOK.md`](deploy/M4-LIVE-RUNBOOK.md) — live notification
   switch/stop and rollback.
 - [`deploy/M5-SHADOW-RUNBOOK.md`](deploy/M5-SHADOW-RUNBOOK.md) — research imports
-  and R1–R10 comparison.
+  and reconciliation checks.
 - [`deploy/RELEASE-ACTIVATION.md`](deploy/RELEASE-ACTIVATION.md),
   [`deploy/DEPLOY-LOCK.md`](deploy/DEPLOY-LOCK.md),
   [`deploy/BACKUP-RESTORE-RUNBOOK.md`](deploy/BACKUP-RESTORE-RUNBOOK.md).

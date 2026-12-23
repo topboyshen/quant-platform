@@ -1,8 +1,8 @@
 """M6.5 shadow delivery: record a report delivery and a shadow outbox row.
 
 Nothing is sent.  ``notify.outbox`` keeps the cross-module view, while
-``reports.report_delivery`` keeps the report-specific send result.  A recipient
-receipt is recorded separately by :mod:`qp.reports.receipts`.
+``reports.report_delivery`` keeps the report-specific send result.  Recipient
+receipts are stored separately in ``reports.report_receipt``.
 """
 
 from __future__ import annotations

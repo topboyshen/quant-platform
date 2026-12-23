@@ -1,4 +1,4 @@
-"""M6 report shadow comparator (S1-S8).
+"""M6 report shadow comparator (S1-S3, S5-S8).
 
 Read-only: legacy files are opened read-only and qp tables are only read; the
 optional JSON/Markdown report under ``--out`` is the only write.
@@ -19,7 +19,6 @@ from sqlalchemy.orm import Session
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.reports import Report, ReportDelivery, ReportReceipt, ReportSource
 from qp.models.signals import ExecutionDigest
-from qp.reports.hermes import find_envelope, read_body
 from qp.reports.legacy import (
     digest,
     file_sha256,
@@ -30,7 +29,6 @@ from qp.reports.legacy import (
 
 UTC = dt.UTC
 STATUS_ORDER = {"PASS": 0, "WARN": 1, "BLOCKED": 2, "FAIL": 3}
-HERMES_JOBS = {"profit_summary": "ec6c86fd856c", "profit_radar_health": "026a1083d9e0"}
 SECTION_KEYS = ("index_closes", "index_close_cache", "macro", "strategies")
 
 
@@ -121,37 +119,6 @@ def _s3_execution(session: Session, day: dt.date) -> dict[str, Any]:
     )
 
 
-def _s4_hermes(session: Session, day: dt.date, originals: str | Path | None) -> dict[str, Any]:
-    if originals is None:
-        return _blocked("S4", "hermes originals dir not configured")
-    diffs, warnings, checked = [], [], {}
-    for kind, job_id in HERMES_JOBS.items():
-        report = _latest_report(session, kind, day)
-        if report is None:
-            diffs.append(f"missing_report:{kind}")
-            continue
-        payload = report.payload if isinstance(report.payload, dict) else {}
-        envelope = find_envelope(originals, job_id, day)
-        if envelope is None:
-            diffs.append(f"missing_envelope:{kind}")
-            continue
-        checked[kind] = {"report_version": report.version, "envelope_body_sha256": envelope.get("bodySha256")}
-        if envelope.get("bodySha256") != payload.get("bodySha256"):
-            warnings.append(f"newer_legacy_run_not_archived:{kind}")
-            continue
-        body = read_body(envelope)
-        if body != payload.get("text"):
-            diffs.append(f"body_differs:{kind}")
-    status = "FAIL" if diffs else ("WARN" if warnings else "PASS")
-    return _check(
-        "S4",
-        status,
-        "hermes summaries match their legacy envelopes" + ("" if not diffs else " differ"),
-        diffs=diffs + warnings,
-        details=checked,
-    )
-
-
 def _s5_frozen(session: Session) -> dict[str, Any]:
     reports = session.scalars(select(Report)).all()
     diffs = [f"content_sha256_mismatch:{r.id}" for r in reports if r.content_sha256 != digest(r.payload)]
@@ -209,8 +176,9 @@ def _s7_receipts(session: Session) -> dict[str, Any]:
 
 def _s8_sources(session: Session) -> dict[str, Any]:
     diffs, checked = [], 0
-    for source in session.scalars(select(ReportSource)).all():
-        if source.source not in ("legacy_daily_summary", "hermes_cron") or not source.locator:
+    sources = select(ReportSource).where(ReportSource.source == "legacy_daily_summary")
+    for source in session.scalars(sources):
+        if not source.locator:
             continue
         checked += 1
         path = Path(source.locator)
@@ -343,7 +311,6 @@ def compare_reports(
     day: dt.date,
     daily_dir: str | Path | None = None,
     digest_path: str | Path | None = None,
-    hermes_originals: str | Path | None = None,
     now: dt.datetime | None = None,
 ) -> dict[str, Any]:
     now = now or dt.datetime.now(UTC)
@@ -351,7 +318,6 @@ def compare_reports(
         _s1_daily(session, day, daily_dir),
         _s2_research(session, day, digest_path),
         _s3_execution(session, day),
-        _s4_hermes(session, day, hermes_originals),
         _s5_frozen(session),
         _s6_shadow(session),
         _s7_receipts(session),

@@ -17,10 +17,6 @@ from qp.models.research import (
     BacktestRun,
     BacktestTrade,
     Branch,
-    ProfitObservation,
-    ProfitPick,
-    ProfitRun,
-    ProfitRunAttempt,
     Project,
 )
 
@@ -139,89 +135,6 @@ def backtest_detail(
     }
 
 
-@router.get("/profit/runs")
-def profit_runs(
-    limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
-    p: Principal = Depends(require_auth),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    total = db.scalar(select(func.count()).select_from(ProfitRun)) or 0
-    rows = list(
-        db.execute(
-            select(ProfitRun).order_by(ProfitRun.signal_date.desc(), ProfitRun.id.desc()).limit(limit).offset(offset)
-        ).scalars()
-    )
-    attempts: dict[int, ProfitRunAttempt] = {}
-    ids = [r.id for r in rows]
-    if ids:
-        latest = db.execute(
-            select(ProfitRunAttempt)
-            .where(ProfitRunAttempt.run_id.in_(ids))
-            .order_by(ProfitRunAttempt.run_id, ProfitRunAttempt.generated_at.desc())
-        ).scalars()
-        for a in latest:
-            if a.run_id is not None:
-                attempts.setdefault(a.run_id, a)
-
-    def _blocked(r: ProfitRun) -> dict[str, Any]:
-        attempt = attempts.get(r.id)
-        doc = attempt.result_document if attempt and isinstance(attempt.result_document, dict) else {}
-        diag = doc.get("diagnostics") if isinstance(doc.get("diagnostics"), dict) else {}
-        suspended = diag.get("kind") == "oos_holding_interval_gap" and bool(diag.get("missing_end"))
-        return {
-            "suspended": suspended,
-            "blocked_symbol": diag.get("symbol") if suspended else None,
-            "blocked_interval_start": diag.get("interval_start") if suspended else None,
-            "blocked_interval_end": diag.get("interval_end") if suspended else None,
-        }
-
-    return {
-        "total": total,
-        "rows": [
-            {
-                "id": r.id,
-                "signal_date": r.signal_date,
-                "status": r.status,
-                "candidate_count": r.candidate_count,
-                "universe_count": r.universe_count,
-                "data_ready": r.data_ready,
-                "reason": r.reason,
-                "created_at": r.created_at,
-                **_blocked(r),
-            }
-            for r in rows
-        ],
-    }
-
-
-@router.get("/profit/runs/{run_id}/picks")
-def profit_picks(run_id: int, p: Principal = Depends(require_auth), db: Session = Depends(get_db)) -> dict[str, Any]:
-    if db.get(ProfitRun, run_id) is None:
-        raise HTTPException(status_code=404, detail="profit run not found")
-    picks = db.execute(
-        select(ProfitPick).where(ProfitPick.run_id == run_id).order_by(ProfitPick.rank, ProfitPick.id)
-    ).scalars()
-    return {
-        "rows": [
-            {
-                "id": k.id,
-                "symbol": k.symbol,
-                "name": k.name,
-                "rank": k.rank,
-                "state": k.state,
-                "signal_price": _num(k.signal_price),
-                "realized_return": _num(k.realized_return),
-                "latest_unrealized_return": _num(k.latest_unrealized_return),
-                "excess_return": _num(k.excess_return),
-                "entry_date": k.entry_date,
-                "exit_date": k.exit_date,
-            }
-            for k in picks
-        ]
-    }
-
-
 @router.get("/projects")
 def projects(p: Principal = Depends(require_auth), db: Session = Depends(get_db)) -> dict[str, Any]:
     rows = db.execute(select(Project).order_by(Project.id)).scalars()
@@ -308,24 +221,3 @@ def ai_messages(session_id: str, p: Principal = Depends(require_auth), db: Sessi
         select(AiMessage).where(AiMessage.session_id == session_id).order_by(AiMessage.id).limit(500)
     ).scalars()
     return {"rows": [{"id": m.id, "role": m.role, "content": m.content, "created_at": m.created_at} for m in rows]}
-
-
-@router.get("/profit/observations")
-def profit_observations(
-    limit: int = Query(200, ge=1, le=500), p: Principal = Depends(require_auth), db: Session = Depends(get_db)
-) -> dict[str, Any]:
-    rows = db.execute(select(ProfitObservation).order_by(ProfitObservation.id.desc()).limit(limit)).scalars()
-    return {
-        "rows": [
-            {
-                "id": o.id,
-                "pick_id": o.pick_id,
-                "trade_date": o.trade_date,
-                "event": o.event,
-                "net_return": _num(o.net_return),
-                "benchmark_return": _num(o.benchmark_return),
-                "excess_return": _num(o.excess_return),
-            }
-            for o in rows
-        ]
-    }

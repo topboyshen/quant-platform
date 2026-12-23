@@ -26,7 +26,6 @@ from qp.research.importer import (
     import_backtests,
     import_ledger,
     import_phase2,
-    import_profit,
     import_projects,
 )
 from qp.research.sources import LedgerReader, Phase2Reader, QDReader
@@ -305,23 +304,6 @@ def import_ai_job(ctx: JobContext) -> dict:
 
 
 @job(
-    "research.import_profit",
-    "Mirror QuantDinger profit-research history into research.* (read-only; never triggers a run)",
-    schedule_hint="daily 17:45 CST (qp-research-profit.timer)",
-)
-def import_profit_job(ctx: JobContext) -> dict:
-    dsn = os.getenv("QP_QD_DSN", "").strip()
-    if not dsn:
-        return {"ok": True, "skipped": "QP_QD_DSN is not configured"}
-    reader = QDReader(dsn)
-    try:
-        counts = import_profit(ctx.engine, reader)
-    finally:
-        reader.close()
-    return {"ok": True, "counts": counts}
-
-
-@job(
     "research.import_projects",
     "Mirror QuantDinger research projects/branches into research.* (read-only; writes stay with QD during shadow)",
     schedule_hint="daily 17:50 CST (qp-research-projects.timer)",
@@ -340,7 +322,7 @@ def import_projects_job(ctx: JobContext) -> dict:
 
 @job(
     "research.compare",
-    "R1-R10 research shadow comparison (read-only; report only)",
+    "Research shadow comparison (read-only; report only)",
     schedule_hint="daily 18:10 CST (qp-research-compare.timer)",
 )
 def compare_job(ctx: JobContext) -> dict:

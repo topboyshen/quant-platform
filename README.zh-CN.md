@@ -117,7 +117,7 @@ ETF 记录链是 `target_decision` 的受控后继：
 
 - 总览：市场、信号、研究、报告、运维五个业务模块的截止时间、完成状态、缺口与证据；
 - 行情：健康、标的、日历、指数收盘、覆盖、导入；
-- 研究：回测、收益观察、AI、项目、ETF 评分；
+- 研究：回测、AI 分析、研究项目、ETF 评分；
 - 信号：运行、ETF 池、趋势、结果、影子、规则影子、轮动影子、链对比、策略横向对比；
 - 报告：报告中心、投递记录；
 - 运维：任务、监控、告警、对比、服务、覆盖、令牌；
@@ -242,7 +242,7 @@ npm run smoke    # Playwright 冒烟（需要可登录的真实数据库）
 - `app/deploy/RELEASE-ACTIVATION.md` — 发布激活与回滚语义。
 - `app/deploy/CHAIN-SHADOW-RUNBOOK.md` — 链快照、对比、归因命令。
 - `app/deploy/M4-LIVE-RUNBOOK.md` — 通知 live/shadow 切换与停止。
-- `app/deploy/M5-SHADOW-RUNBOOK.md` — 研究导入与 R1–R10 对比。
+- `app/deploy/M5-SHADOW-RUNBOOK.md` — 研究导入与对账。
 - `app/deploy/JOB-GATES.md` — 同日上游门禁与回退。
 - `app/deploy/EVIDENCE-MANIFEST.md` — 外部模型/输入/导出的证据清单。
 - `archive/README.md` — 归档政策。

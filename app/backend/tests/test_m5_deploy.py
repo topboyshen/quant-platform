@@ -16,7 +16,6 @@ TIMERS = {
     "qp-research-phase2.timer": ("qp-job@research.import_phase2.service", "16:45"),
     "qp-research-backtests.timer": ("qp-job@research.import_backtests.service", "17:30"),
     "qp-research-ai.timer": ("qp-job@research.import_ai.service", "17:40"),
-    "qp-research-profit.timer": ("qp-job@research.import_profit.service", "17:45"),
     "qp-research-projects.timer": ("qp-job@research.import_projects.service", "17:50"),
     "qp-research-compare.timer": ("qp-job@research.compare.service", "18:10"),
 }
@@ -34,6 +33,11 @@ def test_research_timers_target_registered_jobs():
         assert "Asia/Shanghai" in text and "Persistent=false" in text, name
         job = unit.split("@", 1)[1].removesuffix(".service")
         assert job in JOBS and job.startswith("research."), job
+
+
+def test_retired_profit_import_has_no_timer_or_job():
+    assert not (DEPLOY / "systemd" / "qp-research-profit.timer").exists()
+    assert "research.import_profit" not in JOBS
 
 
 def test_no_research_timer_can_backfill_missed_runs():

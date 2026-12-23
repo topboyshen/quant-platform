@@ -11,27 +11,21 @@ from qp.jobs.registry import JOBS
 pytestmark = pytest.mark.assets
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
-HISTORICAL_TIMERS = {
-    "qp-reports-daily.timer": "reports.import_daily",
-    "qp-reports-research-digest.timer": "reports.import_research_digest",
-    "qp-reports-execution-digest.timer": "reports.import_execution_digest",
-    "qp-reports-profit.timer": "reports.import_profit_summary",
-    "qp-reports-health.timer": "reports.import_health_summary",
-    "qp-reports-shadow-deliver.timer": "reports.shadow_deliver",
-    "qp-reports-receipts.timer": "reports.import_receipts",
-    "qp-reports-compare.timer": "reports.compare",
-}
 
 
 def test_report_timers_are_removed_from_repo():
-    for name in HISTORICAL_TIMERS:
-        assert not (DEPLOY / "systemd" / name).exists(), name
     assert not list((DEPLOY / "systemd").glob("qp-reports-*.timer"))
 
 
-def test_report_jobs_remain_registered_for_manual_runs():
-    for job in HISTORICAL_TIMERS.values():
-        assert job in JOBS and job.startswith("reports."), job
+def test_only_manual_archive_jobs_are_registered():
+    assert {name for name in JOBS if name.startswith("reports.")} == {
+        "reports.import_daily",
+        "reports.import_research_digest",
+        "reports.import_execution_digest",
+        "reports.import_morning_chain",
+        "reports.shadow_deliver",
+        "reports.compare",
+    }
 
 
 def test_runbook_documents_removed_timers_and_manual_operation():
@@ -49,9 +43,7 @@ def test_env_example_lists_m6_keys():
     for key in (
         "QP_LEGACY_DAILY_DIR",
         "QP_RESEARCH_DIGEST_JSON",
-        "QP_HERMES_ORIGINALS_DIR",
-        "QP_HERMES_DELIVERIES_DB",
-        "QP_HERMES_EXECUTIONS_DB",
         "QP_REPORTS_REPORT_DIR",
     ):
         assert f"{key}=" in text, key
+    assert "QP_HERMES_" not in text

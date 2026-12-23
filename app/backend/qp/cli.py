@@ -112,9 +112,7 @@ def cmd_reports_compare(a) -> int:
         print(json.dumps({"ok": False, "error": "bad_date"}))
         return 2
     with Session(get_engine()) as session:
-        result = compare_reports(
-            session, day=day, daily_dir=a.daily_dir, digest_path=a.digest_json, hermes_originals=a.hermes_originals
-        )
+        result = compare_reports(session, day=day, daily_dir=a.daily_dir, digest_path=a.digest_json)
     files = write_report(result, a.out) if a.out else []
     print(
         json.dumps(
@@ -560,7 +558,6 @@ def main(argv: list[str] | None = None) -> int:
     rpc.add_argument("--out", default=None)
     rpc.add_argument("--daily-dir", default=os.getenv("QP_LEGACY_DAILY_DIR"))
     rpc.add_argument("--digest-json", default=os.getenv("QP_RESEARCH_DIGEST_JSON"))
-    rpc.add_argument("--hermes-originals", default=os.getenv("QP_HERMES_ORIGINALS_DIR"))
     rpc.set_defaults(fn=cmd_reports_compare)
     ch = sub.add_parser("chain").add_subparsers(dest="sub", required=True)
     ci = ch.add_parser("import-history")

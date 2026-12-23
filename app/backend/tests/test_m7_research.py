@@ -1,4 +1,4 @@
-"""M7.2 research read APIs: backtests, profit research, AI records, projects."""
+"""M7.2 research read APIs: backtests, AI records, projects."""
 
 from __future__ import annotations
 
@@ -15,9 +15,6 @@ from qp.models.research import (
     BacktestRun,
     BacktestTrade,
     Branch,
-    ProfitPick,
-    ProfitRun,
-    ProfitRunAttempt,
     Project,
 )
 
@@ -30,9 +27,6 @@ def cleanup(engine) -> None:
             BacktestEquity,
             BacktestTrade,
             BacktestRun,
-            ProfitPick,
-            ProfitRun,
-            ProfitRunAttempt,
             AiMessage,
             AiSession,
             AiTask,
@@ -63,58 +57,6 @@ def seed(engine) -> None:
         session.add(
             BacktestTrade(
                 run_id=7, trade_index=0, trade_time="2026-08-01", side="buy", price=4.1, amount=1000, profit=12.5
-            )
-        )
-        session.add(
-            ProfitRun(
-                id=47,
-                signal_date=dt.date(2026, 11, 2),
-                status="PAPER_CANDIDATES",
-                candidate_count=3,
-                universe_count=5668,
-                data_ready=True,
-            )
-        )
-        session.add(
-            ProfitPick(
-                id=108,
-                run_id=47,
-                symbol="sh600000",
-                name="浦发银行",
-                rank=1,
-                state="OPEN",
-                signal_price=10.5,
-                realized_return=0.01,
-                latest_unrealized_return=0.02,
-                excess_return=0.005,
-            )
-        )
-        session.add(
-            ProfitRun(
-                id=48,
-                signal_date=dt.date(2026, 11, 10),
-                status="DATA_BLOCKED",
-                candidate_count=0,
-                data_ready=False,
-                reason="OOS持有区间数据缺失：sh600825 2026-09-30→2026-10-14 缺终点",
-            )
-        )
-        session.add(
-            ProfitRunAttempt(
-                execution_id="00000000-0000-0000-0000-000000000048",
-                run_id=48,
-                signal_date=dt.date(2026, 11, 10),
-                status="DATA_BLOCKED",
-                generated_at=NOW,
-                result_document={
-                    "diagnostics": {
-                        "kind": "oos_holding_interval_gap",
-                        "symbol": "sh600825",
-                        "missing_end": True,
-                        "interval_start": "2026-09-30",
-                        "interval_end": "2026-10-14",
-                    }
-                },
             )
         )
         session.add(Project(id=1, public_id="proj-1", name="etf-trend", status="active", revision=3, goal="improve"))
@@ -159,17 +101,6 @@ def test_research_endpoints(engine, client):
         assert detail["trades"][0]["profit"] == 12.5
         assert client.get("/api/research/backtests/999", headers=h).status_code == 404
 
-        runs = client.get("/api/research/profit/runs", headers=h).json()
-        assert runs["total"] == 2
-        by_id = {r["id"]: r for r in runs["rows"]}
-        assert by_id[47]["candidate_count"] == 3 and by_id[47]["suspended"] is False
-        assert by_id[48]["suspended"] is True
-        assert by_id[48]["blocked_symbol"] == "sh600825"
-        assert by_id[48]["blocked_interval_end"] == "2026-10-14"
-        picks = client.get("/api/research/profit/runs/47/picks", headers=h).json()
-        assert picks["rows"][0]["symbol"] == "sh600000"
-        assert client.get("/api/research/profit/runs/999/picks", headers=h).status_code == 404
-
         projects = client.get("/api/research/projects", headers=h).json()
         assert projects["rows"][0]["branches"][0]["name"] == "main"
 
@@ -181,6 +112,14 @@ def test_research_endpoints(engine, client):
         assert messages["rows"][0]["content"] == "hi"
     finally:
         cleanup(engine)
+
+
+def test_retired_profit_routes_are_unregistered():
+    from qp.api.main import app
+
+    paths = app.openapi()["paths"]
+    assert "/api/research/backtests" in paths
+    assert not any(path.startswith("/api/research/profit/") for path in paths)
 
 
 def test_research_requires_auth(client):

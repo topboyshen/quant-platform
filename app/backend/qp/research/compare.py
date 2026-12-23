@@ -1,4 +1,4 @@
-"""M5 research shadow comparator (R1-R10).
+"""M5 research shadow comparator.
 
 Read-only on both sides: source readers only issue SELECTs inside a read-only
 transaction, qp side reads the ``research``/``notify`` schemas.  The only writes
@@ -33,15 +33,12 @@ from qp.models.research import (
     ForecastOutcome,
     ImportRun,
     LlmCall,
-    ProfitObservation,
-    ProfitPick,
     Project,
 )
 from qp.research.importer import (
     AI_SPECS,
     LEDGER_SPECS,
     PHASE2_SPECS,
-    PROFIT_SPECS,
     PROJECT_SPECS,
     QD_SPECS,
     TableSpec,
@@ -157,12 +154,11 @@ def _check_ledger(session: Session, ledger: Any) -> list[dict[str, Any]]:
     return [r1, r2]
 
 
-# --------------------------------------------------------------------------- R3-R6 QD mirrors
+# --------------------------------------------------------------------------- R3/R5/R6 QD mirrors
 def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
     if qd is None:
         return [
             _blocked("R3", "QD source not configured"),
-            _blocked("R4", "QD source not configured"),
             _blocked("R5", "QD source not configured"),
             _blocked("R6", "QD source not configured"),
         ]
@@ -193,37 +189,6 @@ def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
             "R3",
             "FAIL" if diffs else "PASS",
             "backtest history" + ("" if not diffs else " differs"),
-            diffs=diffs,
-            details=details,
-        )
-    )
-
-    # R4 profit research
-    details, diffs, errors = _count_specs(session, qd, PROFIT_SPECS)
-    if not errors:
-        try:
-            source_table = "qd_profit_picks"
-            src_keys = int(qd.scalar(f"SELECT count(DISTINCT pick_key) FROM public.{source_table}"))
-            source_table = "qd_profit_pick_observations"
-            src_net = float(qd.scalar(f"SELECT coalesce(sum(net_return), 0) FROM public.{source_table}"))
-        except Exception as exc:
-            errors.append(_source_error(source_table, exc))
-        else:
-            qp_keys = session.scalar(select(func.count(func.distinct(ProfitPick.pick_key)))) or 0
-            qp_net = float(session.scalar(select(func.sum(ProfitObservation.net_return))) or 0)
-            details["distinct_pick_key"] = {"source": src_keys, "qp": qp_keys}
-            details["net_return_sum"] = {"source": src_net, "qp": qp_net}
-            if src_keys != qp_keys:
-                diffs.append(f"distinct_pick_key: source={src_keys} qp={qp_keys}")
-            if not _close(src_net, qp_net):
-                diffs.append(f"net_return_sum: source={src_net} qp={qp_net}")
-    r4 = (
-        _blocked("R4", "QD source error", diffs=errors + diffs, details=details)
-        if errors
-        else _check(
-            "R4",
-            "FAIL" if diffs else "PASS",
-            "profit research" + ("" if not diffs else " differs"),
             diffs=diffs,
             details=details,
         )
@@ -278,7 +243,7 @@ def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
             details=details,
         )
     )
-    return [r3, r4, r5, r6]
+    return [r3, r5, r6]
 
 
 # --------------------------------------------------------------------------- R7-R10 qp side
@@ -329,7 +294,6 @@ def _check_read_only(session: Session, readers: dict[str, Any]) -> dict[str, Any
         "phase2",
         "quantdinger",
         "quantdinger_ai",
-        "quantdinger_profit",
         "quantdinger_projects",
     ):
         run = session.scalar(select(ImportRun).where(ImportRun.source == source).order_by(ImportRun.id.desc()).limit(1))
@@ -347,7 +311,8 @@ def _check_read_only(session: Session, readers: dict[str, Any]) -> dict[str, Any
 
 def _check_idempotent(session: Session) -> dict[str, Any]:
     duplicates: list[str] = []
-    for spec in LEDGER_SPECS + PHASE2_SPECS + QD_SPECS + AI_SPECS + PROFIT_SPECS + PROJECT_SPECS:
+    specs = LEDGER_SPECS + PHASE2_SPECS + QD_SPECS + AI_SPECS + PROJECT_SPECS
+    for spec in specs:
         table = spec.model.__table__
         pks = list(spec.pk_columns)
         sub = (
@@ -364,9 +329,7 @@ def _check_idempotent(session: Session) -> dict[str, Any]:
         "FAIL" if duplicates else "PASS",
         "natural-key uniqueness" + ("" if not duplicates else " violated"),
         diffs=duplicates,
-        details={
-            "tables_checked": len(LEDGER_SPECS + PHASE2_SPECS + QD_SPECS + AI_SPECS + PROFIT_SPECS + PROJECT_SPECS)
-        },
+        details={"tables_checked": len(specs)},
     )
 
 
@@ -533,7 +496,7 @@ def compare_research(
     overall = _worst(checks)
     counts = Counter(c["status"] for c in checks)
     # Keep notification-policy failures (R10) visible without hiding the business
-    # verdict of R1-R9/R2P.  The overall verdict still includes R10 for gates.
+    # verdict of the active data checks.  The overall verdict still includes R10 for gates.
     business = [c for c in checks if c["id"] != "R10"]
     business_counts = Counter(c["status"] for c in business)
     notification = next(c for c in checks if c["id"] == "R10")
@@ -662,7 +625,7 @@ def _render_markdown(result: dict[str, Any], stamp: str) -> str:
         f"- **结论：{result['overall']}**（PASS {result['counts']['PASS']} / "
         f"WARN {result['counts']['WARN']} / BLOCKED {result['counts']['BLOCKED']} / "
         f"FAIL {result['counts']['FAIL']}）",
-        f"- 业务检查（R1–R9/R2P）：{result.get('business_overall', '—')}；"
+        f"- 业务检查（R1–R3、R5–R9，含可选 R2P）：{result.get('business_overall', '—')}；"
         f"通知策略（R10）：{result.get('notification_overall', '—')}",
         f"- 当日运行索引：`{stamp}.research-compare.index.json`",
         "",

@@ -56,7 +56,7 @@ curl -fsS -o /dev/null -w '%{http_code}\n' https://<host>/next/api/health # 200
 | 6 | 行情 · 覆盖 | `/next/market/coverage` | 覆盖率 |
 | 7 | 行情 · 导入 | `/next/market/imports` | 导入对账 |
 | 8 | 研究 · 回测 | `/next/research` | 列表 + 详情抽屉 |
-| 9 | 研究 · 盈利 | `/next/research/profit` | 运行 + picks |
+| 9 | 研究 · ETF 评分 | `/next/research/etf-score` | 20 日与 5 日评分快照切换 |
 | 10 | 研究 · AI | `/next/research/ai` | 任务/对话 + 消息 |
 | 11 | 研究 · 项目 | `/next/research/projects` | 项目/分支 |
 | 12 | 信号 · 运行 | `/next/signals` | 运行 + 决策 |
