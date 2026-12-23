@@ -343,25 +343,33 @@ def cmd_signals_rule_shadow(a) -> int:
     import datetime as dt
 
     from qp.db import session_scope
-    from qp.signals import rule_shadow
+    from qp.signals import rule_shadow, shadow
     from qp.signals.eod import now_cst
 
+    now = now_cst()
+    until = dt.date.fromisoformat(a.until) if a.until else None
+    cutoff = shadow.closed_through(now, until)
     with session_scope() as s:
         if a.outcomes:
-            as_of = dt.date.fromisoformat(a.until) if a.until else None
-            out = rule_shadow.collect(s, as_of=as_of)
-            s.commit()
+            out = rule_shadow.collect(s, as_of=cutoff)
+            if until and cutoff != until:
+                out["requested_as_of"] = until.isoformat()
+            out["ok"] = rule_shadow.collection_ok(out)
         elif a.since:
-            out = rule_shadow.backfill(
-                s, since=dt.date.fromisoformat(a.since), until=dt.date.fromisoformat(a.until) if a.until else None
-            )
-            s.commit()
+            out = rule_shadow.backfill(s, since=dt.date.fromisoformat(a.since), until=cutoff)
+            out["ok"] = rule_shadow.generation_ok(out)
         else:
-            day = dt.date.fromisoformat(a.date) if a.date else now_cst().date()
-            out = rule_shadow.generate(s, day=day)
-            s.commit()
+            day = dt.date.fromisoformat(a.date) if a.date else now.date()
+            if day > shadow.closed_through(now):
+                out = {"day": day.isoformat(), "ok": False, "blocked": "session_not_closed"}
+            else:
+                out = rule_shadow.generate(s, day=day)
+                out["ok"] = rule_shadow.generation_ok(out)
+                if not out["ok"]:
+                    s.rollback()
+                    out["inserted"] = 0
     print(json.dumps(out, ensure_ascii=False, default=str))
-    return 0
+    return 0 if out["ok"] else 1
 
 
 def cmd_signals_rotation_shadow(a) -> int:

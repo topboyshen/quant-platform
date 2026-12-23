@@ -146,7 +146,7 @@ def test_rule_shadow_skips_closed_and_blocked(monkeypatch, ctx):
 def test_shadow_rule_and_rotation_jobs(monkeypatch, ctx):
     from qp.signals import rotation_shadow, rule_shadow, shadow
 
-    monkeypatch.setattr(rule_shadow, "generate", lambda *_a, **_k: {"inserted": 2})
+    monkeypatch.setattr(rule_shadow, "generate", lambda *_a, **_k: {"inserted": 2, "expected": 40, "checked": 40})
     monkeypatch.setattr(signals, "_gate", lambda *_a, **_k: {"ok": True})
     monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (True, "qp_calendar"))
     out = signals.rule_shadow_job(ctx)

@@ -6,13 +6,14 @@ from __future__ import annotations
 import datetime as dt
 import json
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from qp.config import get_settings
 from qp.jobs.gates import require_eod_success, require_job_success
 from qp.jobs.registry import JobContext, job
+from qp.models.ops import JobRun
 from qp.signals.approved import build_previous_day_digest
 from qp.signals.eod import (
     now_cst,
@@ -313,15 +314,45 @@ def shadow_record_job(ctx: JobContext) -> dict:
     return out
 
 
+def _covered_rule_run(session: Session, now: dt.datetime, eod_run_id: int) -> int | None:
+    """A manual run, partial scan or superseded EOD cannot suppress the retry."""
+    from qp.signals.rule_shadow import generation_ok
+    from qp.signals.universe import TARGETS
+
+    rows = session.execute(
+        select(JobRun.id, JobRun.result)
+        .where(
+            JobRun.job_name == "signals.rule_shadow",
+            JobRun.trigger == "timer",
+            JobRun.status == "succeeded",
+            JobRun.started_at >= now.replace(hour=0, minute=0, second=0, microsecond=0),
+            JobRun.finished_at <= now,
+        )
+        .order_by(JobRun.id.desc())
+    )
+    for run_id, result in rows:
+        if (
+            result.get("day") == now.date().isoformat()
+            and result.get("ok") is True
+            and generation_ok(result)
+            and result["expected"] == len(TARGETS)
+            and (result.get("upstream_gate") or {}).get("ok") is True
+            and (result.get("upstream_gate") or {}).get("eod_run_id") == eod_run_id
+        ):
+            return run_id
+    return None
+
+
 @job(
     "signals.rule_shadow",
     "Experimental rule qp-swing.v2 signals (2x volume breakout); shadow tables only",
-    schedule_hint="Mon-Fri 15:37 CST (after EOD; never live, never notified)",
+    schedule_hint="Mon-Fri 15:37, 16:00 CST (same-day coverage retry; never live, never notified)",
 )
 def rule_shadow_job(ctx: JobContext) -> dict:
     from qp.signals import rule_shadow
 
-    today = now_cst().date()
+    now = now_cst()
+    today = now.date()
     with Session(ctx.engine) as session:
         is_open, calendar_source = trading_day_status(session, today)
         if is_open is None:
@@ -340,8 +371,23 @@ def rule_shadow_job(ctx: JobContext) -> dict:
         blocked = _publication_isolation_failure(session, gate)
         if blocked:
             return blocked
-        publication = session.begin_nested() if gate.get("eod_run_id") is not None else None
-        out = rule_shadow.generate(session, day=today, eod_run_id=gate.get("eod_run_id"))
+        eod_id = gate.get("eod_run_id")
+        if ctx.trigger == "timer" and eod_id is not None:
+            prior_id = _covered_rule_run(session, now, eod_id)
+            if prior_id is not None:
+                return {
+                    "ok": True,
+                    "day": today.isoformat(),
+                    "skipped": "already_covered",
+                    "covered_by_job_id": prior_id,
+                    "upstream_gate": gate,
+                }
+        publication = session.begin_nested() if eod_id is not None else None
+        out = rule_shadow.generate(
+            session, day=today, eod_run_id=eod_id, generation_job_id=ctx.run_id if ctx.trigger == "timer" else None
+        )
+        if not out.get("blocked") and not rule_shadow.generation_ok(out):
+            out["blocked"] = "rule_shadow_incomplete_coverage"
         if out.get("blocked"):
             if publication is not None:
                 publication.rollback()
@@ -363,17 +409,17 @@ def rule_shadow_job(ctx: JobContext) -> dict:
     schedule_hint="Mon-Fri 16:17 CST (after shadow outcomes)",
 )
 def rule_shadow_outcomes_job(ctx: JobContext) -> dict:
-    from qp.signals import rule_shadow
+    from qp.signals import rule_shadow, shadow
 
     with Session(ctx.engine) as session:
-        out = rule_shadow.collect(session, as_of=now_cst().date())
+        out = rule_shadow.collect(session, as_of=shadow.closed_through(now_cst()))
         session.commit()
     out["benchmark_warnings"] = [
         f"{attempt.get('source')}:{attempt.get('error')}"
         for attempt in out.get("benchmark_attempts") or []
         if attempt.get("error")
     ]
-    out["ok"] = bool(out.get("benchmark_ok"))
+    out["ok"] = rule_shadow.collection_ok(out)
     return out
 
 

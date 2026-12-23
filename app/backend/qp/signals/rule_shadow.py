@@ -10,20 +10,23 @@ be compared later.
 from __future__ import annotations
 
 import datetime as dt
+import math
+from bisect import bisect_right
 from collections.abc import Sequence
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from qp.market.kline import KlineFetcher
+from qp.market.kline import KlineFetcher, KlineResult
+from qp.market.trading_calendar import list_open_days
 from qp.models.market import TradingDay
 from qp.models.signals import RuleShadowOutcome, RuleShadowSignal, TargetDecision
 from qp.signals.chain_base import lock_scheduled_day, scheduled_run
 from qp.signals.eod import now_cst
-from qp.signals.indicators import Bar, volume_breakout
+from qp.signals.indicators import MA_LONG, VOLUME_WINDOW, Bar, volume_breakout
 from qp.signals.outcomes import (
     DEFAULT_HISTORY_DAYS,
     DETAIL_LIMIT,
@@ -32,11 +35,10 @@ from qp.signals.outcomes import (
     OutcomeSettings,
     calendar_coverage,
     evaluate_decision,
-    frame_for,
     normalise_bars,
-    rejection_map,
 )
 from qp.signals.return_roles import COUNTERFACTUAL_UNGATED, stamp
+from qp.signals.shadow_quotes import Series, fetch_series, select_series
 from qp.signals.universe import TARGETS, Target
 
 V2_RULE = "qp-swing.v2"
@@ -45,8 +47,59 @@ V2_VOLUME_RATIO = 2.0
 COOLDOWN_SESSIONS = 5
 
 
-def _bars_for(fetcher: Any, code: str, as_of: dt.date) -> list[Any]:
-    return normalise_bars(fetcher.get(code).bars, as_of=as_of)
+def generation_ok(result: dict[str, Any]) -> bool:
+    """Coverage is independent of whether the breakout fired."""
+    return (
+        result.get("ok") is not False
+        and not result.get("blocked")
+        and not result.get("skipped")
+        and bool(result.get("expected"))
+        and result.get("checked") == result["expected"]
+        and not any(result.get(k) for k in ("failed", "no_bar", "insufficient_history", "invalid_volume", "issues"))
+    )
+
+
+def _scan_target(
+    fetcher: Any, code: str, day: dt.date, frames: dict[str, list[Any]] | None, window: list[dt.date]
+) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+    """Try whole series in source order. A stale or unusable series is not a negative signal."""
+    if frames is not None:
+        results = [KlineResult(bars=frames.get(code, []), source="frame")]
+    elif hasattr(fetcher, "iter_series"):
+        results = fetcher.iter_series(code)
+    else:
+        results = [fetcher.get(code)]
+    issue: dict[str, Any] = {"code": code, "reason": "no_bar"}
+    for result in results:
+        bars = normalise_bars(result.bars, as_of=day)
+        if not bars:
+            continue
+        source = getattr(result, "source", "")
+        if bars[-1].date != day:
+            if issue["reason"] == "no_bar":
+                issue.update(source=source, latest=bars[-1].date.isoformat())
+            continue
+        # volume_breakout requires five warm-up rows beyond MA60. Only the
+        # current and previous 20 volumes enter its ratio.
+        if len(bars) < MA_LONG + 5:
+            issue = {"code": code, "reason": "insufficient_history", "rows": len(bars), "source": source}
+            continue
+        if window and [bar.date for bar in bars[-len(window) :]] != window:
+            issue = {"code": code, "reason": "insufficient_history", "source": source, "error": "session_mismatch"}
+            continue
+        volumes = (bar.volume for bar in bars[-(VOLUME_WINDOW + 1) :])
+        if any(v is None or not math.isfinite(v) or v <= 0 for v in volumes):
+            issue = {"code": code, "reason": "invalid_volume", "source": source}
+            continue
+        triggered, diag = volume_breakout(_to_bars(bars), ratio=V2_VOLUME_RATIO)
+        if diag["close"] is None or diag["volume_ratio"] is None or not math.isfinite(diag["volume_ratio"]):
+            issue = {"code": code, "reason": "failed", "source": source}
+            continue
+        detail: dict[str, Any] = dict(diag)
+        if getattr(result, "price_basis", None):
+            detail["price_basis"] = result.price_basis
+        return triggered, detail, {}
+    return False, {}, issue
 
 
 def _to_bars(rows: Sequence[Any]) -> list[Bar]:
@@ -57,7 +110,7 @@ def _to_bars(rows: Sequence[Any]) -> list[Bar]:
             open=float(row.open),
             high=float(row.high),
             low=float(row.low),
-            volume=float(row.volume),
+            volume=float(row.volume) if row.volume is not None else None,
         )
         for row in rows
     ]
@@ -96,6 +149,7 @@ def generate(
     *,
     day: dt.date,
     eod_run_id: int | None = None,
+    generation_job_id: int | None = None,
     fetcher: Any | None = None,
     frames: dict[str, list[Any]] | None = None,
     targets: Sequence[Target] = TARGETS,
@@ -118,27 +172,38 @@ def generate(
     )
     summary: dict[str, Any] = {
         "day": day.isoformat(),
+        "expected": len(targets),
         "checked": 0,
+        "triggered": 0,
         "inserted": 0,
         "skipped_cooldown": 0,
         "no_bar": 0,
+        "insufficient_history": 0,
+        "invalid_volume": 0,
         "failed": 0,
+        "issues": [],
     }
     evidence: dict[str, dict[str, Any]] = {}
+    # Both MA60 values must use consecutive sessions, even if a source dropped
+    # a malformed interior quote and still returned hundreds of older rows.
+    window = []
+    if gated:
+        window = list_open_days(
+            session, start=day - dt.timedelta(days=120), end=day, limit=MA_LONG + 1, descending=True
+        )[::-1]
     for target in targets:
         try:
-            bars = frames.get(target.code) if frames is not None else None
-            bars = [b for b in bars if b.date <= day] if bars is not None else _bars_for(fetcher, target.code, day)
-        except Exception:
-            summary["failed"] += 1
-            continue
-        if not bars or bars[-1].date != day:
-            summary["no_bar"] += 1
+            triggered, diag, issue = _scan_target(fetcher, target.code, day, frames, window)
+        except Exception as exc:
+            issue = {"code": target.code, "reason": "failed", "error": type(exc).__name__}
+        if issue:
+            summary[issue["reason"]] += 1
+            summary["issues"].append(issue)
             continue
         summary["checked"] += 1
-        triggered, diag = volume_breakout(_to_bars(bars), ratio=V2_VOLUME_RATIO)
-        if not triggered or diag["close"] is None:
+        if not triggered:
             continue
+        summary["triggered"] += 1
         if not _cooldown_ok(session, rule_version=rule_version, code=target.code, day=day):
             summary["skipped_cooldown"] += 1
             continue
@@ -146,7 +211,10 @@ def generate(
         detail.update({"rule": rule_version, "volume_threshold": V2_VOLUME_RATIO, "risk_level": risk.get(target.code)})
         if gated:
             detail["eod_run_id"] = eod_run_id
-            evidence[target.code] = detail
+            evidence[target.code] = detail.copy()
+            # Only a fresh insert can claim this timer as its original producer.
+            if generation_job_id is not None:
+                detail["generation_job_id"] = generation_job_id
         stmt = (
             pg_insert(RuleShadowSignal)
             .values(
@@ -166,6 +234,9 @@ def generate(
         )
         if session.execute(stmt).first() is not None:
             summary["inserted"] += 1
+    if gated and not generation_ok(summary):
+        summary["blocked"] = "rule_shadow_incomplete_coverage"
+        return summary
     if gated:
         # A backfill can predate today's EOD. Only enrich matching evidence,
         # never retarget measurements or outcomes from a different signal.
@@ -198,7 +269,7 @@ def generate(
                 or any(
                     sample.detail.get(key) != value
                     for key, value in expected.items()
-                    if key not in ("risk_level", "eod_run_id") or sample.detail.get(key) is not None
+                    if key not in ("risk_level", "eod_run_id", "price_basis") or sample.detail.get(key) is not None
                 )
             ):
                 summary["blocked"] = "rule_shadow_evidence_conflict"
@@ -243,80 +314,62 @@ def backfill(
     )
     totals: dict[str, Any] = {
         "days": len(days),
+        "checked": 0,
+        "expected": len(days) * len(targets),
         "inserted": 0,
         "skipped_cooldown": 0,
         "no_bar": 0,
+        "insufficient_history": 0,
+        "invalid_volume": 0,
         "failed": 0,
         "details": [],
     }
     for day in days:
         out = generate(session, day=day, frames=frames, targets=targets, rule_version=rule_version)
-        totals["inserted"] += out["inserted"]
-        totals["skipped_cooldown"] += out["skipped_cooldown"]
-        totals["no_bar"] += out["no_bar"]
-        totals["failed"] += out["failed"]
+        for key in (
+            "checked",
+            "inserted",
+            "skipped_cooldown",
+            "no_bar",
+            "insufficient_history",
+            "invalid_volume",
+            "failed",
+        ):
+            totals[key] += out[key]
         if out["inserted"]:
             totals["details"].append({"day": out["day"], "inserted": out["inserted"]})
     return totals
 
 
-def _pending(session: Session, *, as_of: dt.date, limit: int, rule_version: str) -> list[RuleShadowSignal]:
-    counts = (
-        select(RuleShadowOutcome.signal_id.label("signal_id"), func.count().label("n"))
-        .group_by(RuleShadowOutcome.signal_id)
-        .subquery()
-    )
-    rows = list(
-        session.execute(
-            select(RuleShadowSignal)
-            .outerjoin(counts, counts.c.signal_id == RuleShadowSignal.id)
-            .where(func.coalesce(counts.c.n, 0) < len(HORIZONS), RuleShadowSignal.rule_version == rule_version)
-            .order_by(RuleShadowSignal.decision_date, RuleShadowSignal.code)
-            .limit(5000)
-        ).scalars()
-    )
-    if not rows:
-        return []
-    completed: dict[int, set[int]] = {}
-    for signal_id, horizon in session.execute(
-        select(RuleShadowOutcome.signal_id, RuleShadowOutcome.horizon_sessions).where(
-            RuleShadowOutcome.signal_id.in_([row.id for row in rows])
+def _incomplete_samples(session: Session, *, as_of: dt.date, rule_version: str) -> dict[int, tuple[dt.date, set[int]]]:
+    """Check only supported horizons. A sample cannot mature on its decision day."""
+    rows = session.execute(
+        select(
+            RuleShadowSignal.id,
+            RuleShadowSignal.decision_date,
+            func.array_agg(RuleShadowOutcome.horizon_sessions),
         )
-    ):
-        completed.setdefault(int(signal_id), set()).add(int(horizon))
-    start = min(row.decision_date for row in rows)
-    days = list(
-        session.scalars(
-            select(TradingDay.date)
-            .where(
-                TradingDay.origin == "qp",
-                TradingDay.is_open.is_(True),
-                TradingDay.date > start,
-                TradingDay.date <= as_of,
-            )
-            .order_by(TradingDay.date)
+        .outerjoin(
+            RuleShadowOutcome,
+            and_(
+                RuleShadowOutcome.signal_id == RuleShadowSignal.id,
+                RuleShadowOutcome.horizon_sessions.in_(HORIZONS),
+            ),
         )
+        .where(RuleShadowSignal.rule_version == rule_version, RuleShadowSignal.decision_date < as_of)
+        .group_by(RuleShadowSignal.id)
+        .having(func.count(RuleShadowOutcome.id) < len(HORIZONS))
+        .order_by(RuleShadowSignal.decision_date, RuleShadowSignal.code)
     )
-    due: list[RuleShadowSignal] = []
-    for row in rows:
-        sessions = sum(1 for day in days if day > row.decision_date)
-        if any(horizon <= sessions and horizon not in completed.get(row.id, set()) for horizon in HORIZONS):
-            due.append(row)
-    return due[: max(1, int(limit))]
+    return {sid: (day, set(HORIZONS).difference(completed)) for sid, day, completed in rows}
 
 
-def _incomplete_sample_dates(session: Session, *, rule_version: str) -> list[dt.date]:
-    counts = (
-        select(RuleShadowOutcome.signal_id.label("signal_id"), func.count().label("n"))
-        .group_by(RuleShadowOutcome.signal_id)
-        .subquery()
-    )
-    return list(
-        session.scalars(
-            select(RuleShadowSignal.decision_date)
-            .outerjoin(counts, counts.c.signal_id == RuleShadowSignal.id)
-            .where(RuleShadowSignal.rule_version == rule_version, func.coalesce(counts.c.n, 0) < len(HORIZONS))
-        ).all()
+def collection_ok(result: dict[str, Any]) -> bool:
+    """A quote from the benchmark alone does not prove the due windows settled."""
+    return (
+        result.get("ok") is not False
+        and result.get("benchmark_ok") is True
+        and not any(result.get(key) for key in ("failed", "waiting_data", "data_gap_count", "remaining"))
     )
 
 
@@ -363,16 +416,23 @@ def collect(
     settings = settings or OutcomeSettings()
     as_of = as_of or now_cst().date()
     fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
-    pending = _pending(session, as_of=as_of, limit=limit, rule_version=rule_version)
-    sample_dates = _incomplete_sample_dates(session, rule_version=rule_version)
+    candidates = _incomplete_samples(session, as_of=as_of, rule_version=rule_version)
     summary: dict[str, Any] = {
         "checked": 0,
         "inserted": 0,
+        "due": 0,
+        "remaining": 0,
         "not_mature": 0,
         "waiting_data": 0,
         "unfilled": 0,
+        "uncertain": 0,
         "failed": 0,
+        "failures": [],
         "benchmark_ok": False,
+        "benchmark_code": settings.benchmark_code,
+        "benchmark_source": None,
+        "benchmark_attempts": [],
+        "benchmark_error": None,
         "as_of": as_of.isoformat(),
         "window_basis": None,
         "invalid_bars": [],
@@ -380,96 +440,163 @@ def collect(
         "data_gaps": [],
         "data_gap_count": 0,
     }
-    if not pending and not sample_dates:
-        summary["benchmark_ok"] = True
-        return summary
-    coverage, sessions_for_eval, holes = calendar_coverage(
-        session, decision_dates=sample_dates or [row.decision_date for row in pending], as_of=as_of
+    coverage, sessions, holes = calendar_coverage(
+        session, decision_dates=(day for day, _ in candidates.values()), as_of=as_of
     )
-    if coverage == "missing":
-        summary["skipped"] = "trading_calendar_missing"
+    if coverage in ("missing", "incomplete"):
+        summary["ok"] = False
+        summary["skipped"] = f"trading_calendar_{coverage}"
+        if holes:
+            summary["calendar_holes"] = [day.isoformat() for day in holes[:DETAIL_LIMIT]]
         return summary
-    if coverage == "incomplete":
-        summary["skipped"] = "trading_calendar_incomplete"
-        summary["calendar_holes"] = [day.isoformat() for day in holes[:DETAIL_LIMIT]]
+
+    # Count every missing maturity before applying the per-run sample budget.
+    entries: dict[int, dt.date] = {}
+    exits: dict[int, dict[int, dt.date]] = {}
+    for sid, (day, outstanding) in candidates.items():
+        start = bisect_right(sessions, day)
+        due = {h: sessions[start + h - 1] for h in outstanding if start + h <= len(sessions)}
+        if not due:
+            summary["not_mature"] += 1
+            continue
+        summary["due"] += len(due)
+        if len(exits) < max(1, int(limit)):
+            entries[sid] = sessions[start]
+            exits[sid] = due
+    if not exits:
+        summary["benchmark_ok"] = summary["ok"] = True
         return summary
-    if coverage == "not_mature" or not pending:
-        summary["benchmark_ok"] = True
-        return summary
+    summary["remaining"] = summary["due"]
     summary["window_basis"] = WINDOW_CALENDAR
-    invalid_bars: list[dict[str, Any]] = []
-    all_gaps: list[dict[str, Any]] = []
-    try:
-        result = fetcher.get(settings.benchmark_code)
-        local: list[dict] = []
-        benchmark = normalise_bars(result.bars, as_of=as_of, rejected=local)
-        source = getattr(result, "source", "") or ""
-        benchmark_rejected = list(getattr(result, "rejected", []) or []) + [
-            {"code": settings.benchmark_code, "source": source, **item} for item in local
-        ]
-        invalid_bars.extend(benchmark_rejected)
-        benchmark_rejections = rejection_map(benchmark_rejected)
-    except Exception:
-        benchmark = []
-        benchmark_rejections = {}
-    if not benchmark:
-        summary["failed"] = len(pending)
-        return summary
-    summary["benchmark_ok"] = True
-    frames: dict[str, tuple[list[Any], dict[dt.date, str]]] = {}
-    completed: dict[int, set[int]] = {}
-    for signal_id, horizon in session.execute(
-        select(RuleShadowOutcome.signal_id, RuleShadowOutcome.horizon_sessions).where(
-            RuleShadowOutcome.signal_id.in_([row.id for row in pending])
+    pending = list(
+        session.scalars(
+            select(RuleShadowSignal)
+            .where(RuleShadowSignal.id.in_(list(exits)))
+            .order_by(RuleShadowSignal.decision_date, RuleShadowSignal.code)
+        )
+    )
+
+    # A retry must use the same entry as the horizons already recorded for this signal.
+    prior: dict[int, set[tuple[dt.date, Decimal]]] = {}
+    for sid, entry_date, price in session.execute(
+        select(RuleShadowOutcome.signal_id, RuleShadowOutcome.entry_date, RuleShadowOutcome.entry_price).where(
+            RuleShadowOutcome.signal_id.in_(list(exits)), RuleShadowOutcome.horizon_sessions.in_(HORIZONS)
         )
     ):
-        completed.setdefault(int(signal_id), set()).add(int(horizon))
+        if entry_date is not None and price is not None:
+            prior.setdefault(sid, set()).add((entry_date, Decimal(str(price))))
+
+    needed: dict[str, set[dt.date]] = {settings.benchmark_code: set()}
+    known: dict[str, dict[dt.date, Decimal | None]] = {}
+    for signal in pending:
+        dates = {entries[signal.id], *exits[signal.id].values()}
+        needed[settings.benchmark_code].update(dates)
+        needed.setdefault(signal.code, set()).update(dates | {signal.decision_date})
+        prices = known.setdefault(signal.code, {})
+        prices.setdefault(entries[signal.id], None)
+        prices.update(prior.get(signal.id, set()))
+
+    invalid: list[dict[str, Any]] = []
+    frames: dict[str, tuple[list[Series], list[dict]]] = {}
+
+    def quotes(code: str) -> tuple[list[Series], list[dict]]:
+        if code not in frames:
+            frames[code] = fetch_series(fetcher, code, needed[code], as_of, invalid, known.get(code))
+        return frames[code]
+
+    try:
+        benchmarks, summary["benchmark_attempts"] = quotes(settings.benchmark_code)
+    except Exception as exc:
+        benchmarks = []
+        summary["benchmark_error"] = type(exc).__name__
+    if not benchmarks:
+        summary["ok"] = False
+        summary["failed"] = len(pending)
+        summary["invalid_bars"] = invalid[:DETAIL_LIMIT]
+        summary["invalid_bar_count"] = len(invalid)
+        return summary
+    summary["benchmark_ok"] = True
+    benchmark_sources: set[str] = set()
+    all_gaps: list[dict[str, Any]] = []
     for signal in pending:
         summary["checked"] += 1
+        stage = "fetch"
         try:
-            if signal.code not in frames:
-                frames[signal.code] = frame_for(fetcher, signal.code, as_of=as_of, invalid=invalid_bars)
-            code_bars, code_rejections = frames[signal.code]
+            series, attempts = quotes(signal.code)
+            if not series:
+                summary["failed"] += 1
+                if len(summary["failures"]) < DETAIL_LIMIT:
+                    summary["failures"].append(
+                        {
+                            "signal_id": signal.id,
+                            "code": signal.code,
+                            "stage": stage,
+                            "error": "no_target_bars",
+                            "attempts": attempts,
+                        }
+                    )
+                continue
+            stage = "evaluate"
+            entry = entries[signal.id]
+            due = exits[signal.id]
+            gaps: list[dict[str, Any]] = []
+            frame = select_series(series, signal.decision_date, entry, due, prior.get(signal.id, set()), gaps)
+            # Keep each trade on one series, including when the ETF is itself the benchmark.
+            benchmark = (
+                frame
+                if signal.code == settings.benchmark_code
+                else max(benchmarks, key=lambda item: (entry in item.opens, len(set(due.values()) & item.opens.keys())))
+            )
+            benchmark_sources.add(benchmark.source)
+            deferred = {gap["horizon"] for gap in gaps}
             payload = {
                 "decision_id": signal.id,
                 "decision_date": signal.decision_date,
                 "reference_close": (float(signal.reference_close) if signal.reference_close is not None else None),
-                "completed_horizons": completed.get(signal.id, set()),
+                "price_basis": (signal.detail or {}).get("price_basis"),
+                "completed_horizons": set(HORIZONS).difference(due) | deferred,
             }
-            gaps: list[dict[str, Any]] = []
             outcomes = evaluate_decision(
                 payload,
-                code_bars=code_bars,
-                benchmark_bars=benchmark,
+                code_bars=frame.bars,
+                code_price_basis=frame.price_basis,
+                benchmark_bars=benchmark.bars,
                 as_of=as_of,
                 settings=settings,
-                sessions=sessions_for_eval,
-                code_rejections=code_rejections,
-                benchmark_rejections=benchmark_rejections,
+                sessions=sessions,
+                code_rejections=frame.rejections,
+                benchmark_rejections=benchmark.rejections,
                 data_gaps=gaps,
             )
             for gap in gaps:
-                gap["code"] = signal.code
+                gap.update({"decision_id": signal.id, "code": signal.code})
             all_gaps.extend(gaps)
+            if gaps:
+                summary["waiting_data"] += 1
             if not outcomes:
-                summary["not_mature"] += 1
-                if gaps:
-                    summary["waiting_data"] += 1
                 continue
             for row in outcomes:
                 row["details"] = stamp(row.get("details"), COUNTERFACTUAL_UNGATED)
-            # Isolate one sample's write failure so it cannot abort the rest
-            # of the collection batch.
+            stage = "persist"
             with session.begin_nested():
                 inserted = _persist(session, outcomes)
+            # A conflict on the unique key also proves that horizon was already recorded.
+            summary["remaining"] -= len(outcomes)
             summary["inserted"] += len(inserted)
-            summary["unfilled"] += sum(1 for status in inserted.values() if status == "unfilled")
-        except Exception:
+            summary["unfilled"] += sum(status == "unfilled" for status in inserted.values())
+            summary["uncertain"] += sum(status == "uncertain" for status in inserted.values())
+        except Exception as exc:
             summary["failed"] += 1
-    summary["invalid_bars"] = invalid_bars[:DETAIL_LIMIT]
-    summary["invalid_bar_count"] = len(invalid_bars)
+            if len(summary["failures"]) < DETAIL_LIMIT:
+                summary["failures"].append(
+                    {"signal_id": signal.id, "code": signal.code, "stage": stage, "error": type(exc).__name__}
+                )
+    summary["benchmark_source"] = ",".join(sorted(benchmark_sources)) or None
+    summary["invalid_bars"] = invalid[:DETAIL_LIMIT]
+    summary["invalid_bar_count"] = len(invalid)
     summary["data_gaps"] = all_gaps[:DETAIL_LIMIT]
     summary["data_gap_count"] = len(all_gaps)
+    summary["ok"] = collection_ok(summary)
     return summary
 
 

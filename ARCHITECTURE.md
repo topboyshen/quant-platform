@@ -165,7 +165,7 @@ ETF 20d/5d shadow + C13 rotation
 | 03:50 | `qp-backup.timer` | pg_dump, 14-day retention |
 | 15:30 | `qp-signals-eod.timer` | EOD decisions |
 | 15:36 | `qp-signals-shadow-record.timer` | shadow record |
-| 15:37 | `qp-signals-rule-shadow.timer` | rule shadow v2 |
+| 15:37 / 16:00 | `qp-signals-rule-shadow.timer` | rule shadow v2, retry only for missing coverage or a new EOD batch |
 | 15:40 | `qp-signals-watchdog.timer` | market/risk/signal audit |
 | 15:47 | `qp-signals-repair.timer` | turnover repair |
 | 15:48 | `qp-signals-eod-retry.timer` | EOD retry |

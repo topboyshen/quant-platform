@@ -160,7 +160,21 @@ v2 先以影子方式并行，**不改变实盘决策与通知**。
 
 - 规则：`qp-swing.v2` = 收盘上穿 MA60，成交量 ≥ 2× 20 日均量；同标的 5 个交易日内只记一次。
 - 表：`signals.rule_shadow_signal` / `rule_shadow_outcome`（migration `0015`），与 `target_decision`、记录链、通知完全隔离。
-- 任务：`signals.rule_shadow`（Mon-Fri 15:37）、`signals.rule_shadow_outcomes`（16:17）。
+- 交易日 15:37 运行 `signals.rule_shadow`。16:00 核对当日收盘批次，已完整扫描则记录 `already_covered` 与首轮任务编号，否则重新扫描一次。16:17 运行 `signals.rule_shadow_outcomes`。
 - 手工：`qp signals rule-shadow --date YYYY-MM-DD`；回填 `--since 2026-10-19`；结果 `--outcomes`。
 - 页面：信号 → 规则影子；API `/api/signals/rule-shadow`。
 - 晋级：成熟样本 ≥30、5/10 日超额中位数为正、胜率 >50%，且 2024-09-24 类事件单独标注后仍为正；不达标淘汰，不直接上 live。
+
+### 限期观察
+
+从 2026-12-23 到 2027-01-06 共 10 个交易日。每天上海时间 17:00 后用只读快照核验，异常时报告具体日期、任务、标的和原因。到期汇总后给出去留建议，不自动改变实盘、删除样本或延长观察。
+
+```bash
+cd /
+sudo -u qp /opt/qp/current/venv/bin/python -I -B -m qp.signals.rule_shadow_review \
+  --start 2026-12-23 --end 2027-01-06
+```
+
+- 每个交易日须有当日定时收盘批次，40 只 ETF 均可计算。首源行情过期、历史不足或量无效时逐源重试，使用同一来源的完整序列。覆盖不足撤回当批写入，记录 `rule_shadow_incomplete_coverage`。完整检查且 `triggered=0` 属于正常结果。
+- 单独统计首轮异常后恢复的日期。新样本按 `generation_job_id` 和 `eod_run_id` 核对，排除手工录入、历史回填与补绑。结算按实际交易日检查 T+1/3/5/10/20，缺报价的到期窗口保持待采，已有结果保持不变。
+- `issues` 表示存在异常，命令退出码为 1。`pending` 表示尚未到期且未发现异常，`healthy` 表示观察期的运行检查通过。首日样本的 T+10 最早在 2027-01-07 到期，期内仅评估运行质量与实际触发情况，未成熟与未成交均不计入收益样本。

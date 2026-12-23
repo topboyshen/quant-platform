@@ -1,8 +1,9 @@
 [Unit]
-Description=quant-platform experimental rule shadow signals at 15:37 CST
+Description=quant-platform rule shadow scan at 15:37 CST and coverage retry at 16:00
 
 [Timer]
 OnCalendar=Mon..Fri *-*-* 15:37:00 Asia/Shanghai
+OnCalendar=Mon..Fri *-*-* 16:00:00 Asia/Shanghai
 AccuracySec=30s
 Persistent=false
 Unit=qp-job@signals.rule_shadow.service

@@ -402,5 +402,29 @@ def test_collect_complete_calendar_before_next_open_is_not_missing(engine):
 
 
 def test_jobs_registered():
-    assert JOBS["signals.rule_shadow"].schedule_hint.startswith("Mon-Fri 15:37 CST")
+    assert JOBS["signals.rule_shadow"].schedule_hint.startswith("Mon-Fri 15:37, 16:00 CST")
     assert JOBS["signals.rule_shadow_outcomes"].schedule_hint.startswith("Mon-Fri 16:17 CST")
+
+
+def test_cli_only_uses_closed_sessions_and_reports_gaps(monkeypatch, capsys):
+    import json
+    from contextlib import nullcontext
+
+    from qp import cli, db
+    from qp.signals import eod
+
+    calls = []
+
+    def collect(_session, *, as_of):
+        calls.append(as_of)
+        return {"benchmark_ok": True, "remaining": 1, "as_of": as_of.isoformat()}
+
+    monkeypatch.setattr(db, "session_scope", nullcontext)
+    monkeypatch.setattr(eod, "now_cst", lambda: dt.datetime.combine(DAY, dt.time(14, 59)))
+    monkeypatch.setattr(rule_shadow, "collect", collect)
+    assert cli.main(["signals", "rule-shadow", "--date", DAY.isoformat()]) == 1
+    assert json.loads(capsys.readouterr().out)["blocked"] == "session_not_closed"
+    assert cli.main(["signals", "rule-shadow", "--outcomes", "--until", DAY.isoformat()]) == 1
+    assert calls == [DAY - dt.timedelta(days=1)]
+    out = json.loads(capsys.readouterr().out)
+    assert out["requested_as_of"] == DAY.isoformat() and out["ok"] is False
