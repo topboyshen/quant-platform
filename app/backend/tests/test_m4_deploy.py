@@ -1,7 +1,8 @@
-"""M4.7 deployment package: timer -> registered job wiring and shadow-only invariants."""
+"""Check the signal timers, registered jobs and retired export entry points."""
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -18,10 +19,7 @@ TIMERS = {
     "qp-signals-repair.timer": ("qp-job@signals.total_amount_repair.service", "15:47"),
     "qp-signals-outcomes.timer": ("qp-job@signals.outcomes.service", "16:10"),
     "qp-signals-chain-snapshot.timer": ("qp-job@signals.chain_snapshot.service", "15:55"),
-}
-EXPORT_TIMERS = {
-    "qp-signals-export.timer": ("qp-signals-export@today.service", "16:20"),
-    "qp-signals-export-previous.timer": ("qp-signals-export@yesterday.service", "08:45"),
+    "qp-signals-acceptance.timer": ("qp-job@signals.acceptance.service", "17:50"),
 }
 
 
@@ -29,7 +27,7 @@ def _read(name: str) -> str:
     return (DEPLOY / "systemd" / name).read_text(encoding="utf-8")
 
 
-def test_job_timers_target_registered_shadow_jobs():
+def test_job_timers_target_registered_signal_jobs():
     for name, (unit, clock) in TIMERS.items():
         text = _read(name)
         assert f"Unit={unit}" in text, name
@@ -48,23 +46,21 @@ def test_digest_timer_is_removed():
         assert "OnCalendar=Mon..Fri *-*-*" in _read(name), name
 
 
-def test_export_timers_use_relative_dates_and_read_only_service():
-    for name, (unit, clock) in EXPORT_TIMERS.items():
-        text = _read(name)
-        assert f"Unit={unit}" in text, name
-        assert clock in text, name
-        assert "Persistent=false" in text, name
-    service = _read("qp-signals-export@.service")
-    assert "ExecStart=" in service and "--date %i" in service
-    assert "--out-root /var/lib/qp-inbox/signals-legacy" in service
-    assert "User=ubuntu" in service and "Group=qp" in service
-    assert "ProtectHome=read-only" in service
-    assert "ReadWritePaths=/var/lib/qp-inbox" in service
-    assert "ReadWritePaths=/home" not in service
+def test_retired_signal_export_is_unavailable():
+    assert not list((DEPLOY / "systemd").glob("qp-signals-export*"))
+    assert find_spec("qp.collect.signals") is None
 
 
-def test_no_shadow_unit_can_send_or_persist_missed_runs():
-    for name in list(TIMERS) + list(EXPORT_TIMERS):
+def test_retired_signal_comparison_command_is_unavailable():
+    from qp.cli import main
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["shadow", "compare", "--help"])
+    assert exit_info.value.code == 2
+
+
+def test_signal_timers_do_not_replay_missed_runs():
+    for name in TIMERS:
         text = _read(name)
         assert "Persistent=true" not in text, name
 
@@ -73,7 +69,6 @@ def test_runbook_keeps_the_m3_gate_and_rollback():
     text = (DEPLOY / "M4-SHADOW-RUNBOOK.md").read_text(encoding="utf-8")
     assert "M3 影子验收 PASS" in text
     assert "signals.eod_retry" in text and "15:48" in text
-    assert "/var/lib/qp/shadow-reports" in text
     assert "回滚" in text and "delivery_attempt" in text
     # The runbook must never embed a secret value placeholder that implies one is committed.
     assert "openssl rand -hex 32" in text

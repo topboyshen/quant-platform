@@ -1,12 +1,9 @@
-"""M7 API: read-only signals views (EOD runs, decisions, signals, outcomes, shadow compare)."""
+"""M7 API: read-only signals views (EOD runs, decisions, signals, outcomes)."""
 
 from __future__ import annotations
 
 import datetime as dt
-import json
-import os
 from collections import defaultdict
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -46,7 +43,6 @@ from qp.signals.return_roles import (
 from qp.signals.universe import TARGETS
 
 router = APIRouter(prefix="/api/signals", dependencies=[Depends(require_scope("signals:read"))])
-DEFAULT_SHADOW_DIR = "/var/lib/qp/shadow-reports"
 
 
 def _num(value: Any) -> float | None:
@@ -585,22 +581,3 @@ def etf_pool(
     if day is None:
         day = _legacy_pool_day(db)
     return _pool_from_legacy(db, day)
-
-
-@router.get("/compare")
-def compare(date: str | None = None, p: Principal = Depends(require_auth)) -> dict[str, Any]:
-    root = Path(os.getenv("QP_SHADOW_REPORT_DIR", DEFAULT_SHADOW_DIR))
-    if date is None:
-        # default to the newest report; the shadow window ended with the legacy chain
-        files = sorted(root.glob("*.compare.json"))
-        if not files:
-            raise HTTPException(status_code=404, detail="no compare reports")
-        return json.loads(files[-1].read_text(encoding="utf-8"))
-    try:
-        day = dt.date.fromisoformat(date)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="bad date") from exc
-    path = root / f"{day.isoformat()}.compare.json"
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="compare report not found")
-    return json.loads(path.read_text(encoding="utf-8"))

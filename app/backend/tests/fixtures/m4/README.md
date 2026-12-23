@@ -1,40 +1,16 @@
-# M4 fixed fixtures
+# M4 risk and signal fixtures
 
-All expectations in this tree come from the legacy system, not from hand-written
-values.  Two sources:
+## Historical EOD risk decisions
 
-## Natural days
+`eod_risk_cases.json` groups 310 historical decisions across ten trading days
+from 2026-08-21 through 2026-11-12. Each day uses the latest run’s risk level.
+Targets with identical inputs and expected decisions share one case. The
+fixture retains only the date, risk level, ETF codes, data status, signal types
+and periods, and expected decision fields.
 
-Ten directories (`2026-08-21` … `2026-11-12`) were exported read-only from
-`Ubuntu-nnG8:/home/ubuntu/trading-radar` with:
-
-```
-ssh Ubuntu-nnG8 '/home/ubuntu/trading-radar/runtime/current-swing/bin/python - \
-    --date <YYYY-MM-DD> --emit-json' < qp/collect/signals.py
-```
-
-Each directory holds the ten exporter files plus `manifest.json` (sha256/bytes) and
-`fixture.json` (attempt history and branch metadata).  Nothing was written on the
-legacy host.  2026-11-09/10/11 `trend_signals.json` was reconstructed from
-`eod_target_decision.raw_signals_json`: the legacy database had migrated the same
-data bar to 11-12, so the live tables no longer held point-in-time rows.  That is
-recorded in each `fixture.json` `notes`.
-
-Branch facts (verified against the legacy DB):
-
-| day | latest run | signal path |
-|---|---|---|
-| 08-21 | `success/emitted` | weekly golden cross, `ok` → allowed |
-| 08-27 | `partial/emitted` | daily volume breakout, `ok`; null `total_amount` |
-| 09-24 | 2 attempts; latest `success/no_signal` | first attempt `failed/data_unavailable` |
-| 10-23 | `partial/data_unavailable` | watchdog failure + daily notifications |
-| 10-27 | 3 attempts; latest `success/no_signal` | watchdog “not finished” path |
-| 11-03 | `success/no_signal` | 40/40 evaluated |
-| 11-09/10/11 | `success/blocked` | `critical`, both signals blocked |
-| 11-12 | `success/blocked` | real trend rows, digest not yet generated |
-
-`test_m4_fixtures.py` replays every exported decision through qp's risk gate and
-asserts the legacy `decision_state`/`risk_action`/`reason_code`.
+`test_m4_fixtures.py` replays each day through the current EOD risk gate.
+The cases include allowed triggers, blocked triggers, missing market data,
+and days with no triggers.
 
 ## Synthetic branches
 

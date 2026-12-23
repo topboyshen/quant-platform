@@ -98,40 +98,6 @@ def cmd_job_review(a) -> int:
     return 0
 
 
-def cmd_shadow_compare(a) -> int:
-    import datetime as dt
-
-    from sqlalchemy.orm import Session
-
-    from qp.db import get_engine
-    from qp.shadow.compare import compare_day, write_report
-    from qp.signals.approved import load_hmac_secret
-
-    try:
-        day = dt.date.fromisoformat(a.date)
-    except ValueError:
-        print(json.dumps({"ok": False, "error": "bad_date"}))
-        return 2
-    secret = load_hmac_secret(a.hmac_secret_file) if a.hmac_secret_file else None
-    with Session(get_engine()) as session:
-        result = compare_day(session, day, a.legacy, hmac_secret=secret)
-    files = write_report(result, a.out) if a.out else []
-    summary = {
-        "date": result["date"],
-        "overall": result["overall"],
-        "gate_ok": result["gate_ok"],
-        "counts": result["counts"],
-        "checks": [{"id": c["id"], "status": c["status"], "summary": c["summary"]} for c in result["checks"]],
-        "files": files,
-    }
-    print(json.dumps(summary, ensure_ascii=False))
-    if result["overall"] == "FAIL":
-        return 1
-    if result["overall"] == "BLOCKED":
-        return 2
-    return 0
-
-
 def cmd_reports_compare(a) -> int:
     import datetime as dt
 
@@ -570,13 +536,6 @@ def main(argv: list[str] | None = None) -> int:
     rv.add_argument("--reason", required=True)
     rv.add_argument("--field", action="append", default=[])
     rv.set_defaults(fn=cmd_job_review)
-    sh = sub.add_parser("shadow").add_subparsers(dest="sub", required=True)
-    sc = sh.add_parser("compare")
-    sc.add_argument("--date", required=True)
-    sc.add_argument("--legacy", required=True)
-    sc.add_argument("--out", default=None)
-    sc.add_argument("--hmac-secret-file", default=None)
-    sc.set_defaults(fn=cmd_shadow_compare)
     rs = sub.add_parser("research").add_subparsers(dest="sub", required=True)
     rc = rs.add_parser("compare")
     rc.add_argument("--out", default=None)

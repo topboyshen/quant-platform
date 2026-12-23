@@ -1,11 +1,9 @@
-"""M7.3 signals read APIs and shadow compare file reader."""
+"""M7.3 signals read APIs."""
 
 from __future__ import annotations
 
 import datetime as dt
-import json
 from decimal import Decimal
-from pathlib import Path
 
 import pytest
 from sqlalchemy import delete
@@ -246,25 +244,12 @@ def test_outcome_basis_incomplete_evidence_and_known_date_conflict(engine, clien
             assert row["entry_basis"] == {"status": "insufficient", "horizons": horizons, "conflicts": []}
 
 
-def test_compare_reads_shadow_report(engine, client, tmp_path: Path, monkeypatch):
-    cleanup(engine)
-    try:
-        monkeypatch.setenv("QP_SHADOW_REPORT_DIR", str(tmp_path))
-        h = {"authorization": f"Bearer {_token(engine)}"}
-        assert client.get("/api/signals/compare?date=2026-11-12", headers=h).status_code == 404
-        report = {"date": "2026-11-12", "overall": "PASS", "checks": [{"id": "C1", "status": "PASS"}]}
-        (tmp_path / "2026-11-12.compare.json").write_text(json.dumps(report), encoding="utf-8")
-        r = client.get("/api/signals/compare?date=2026-11-12", headers=h)
-        assert r.status_code == 200 and r.json()["overall"] == "PASS"
-        assert client.get("/api/signals/compare?date=bad", headers=h).status_code == 422
-        # no date: newest report wins once there are several
-        newer = {"date": "2026-11-13", "overall": "FAIL", "checks": []}
-        (tmp_path / "2026-11-13.compare.json").write_text(json.dumps(newer), encoding="utf-8")
-        assert client.get("/api/signals/compare", headers=h).json()["overall"] == "FAIL"
-        (tmp_path / "2026-11-13.compare.json").unlink()
-        assert client.get("/api/signals/compare", headers=h).json()["overall"] == "PASS"
-    finally:
-        cleanup(engine)
+def test_retired_signal_comparison_route_is_unregistered():
+    from qp.api.main import app
+
+    paths = app.openapi()["paths"]
+    assert "/api/signals/runs" in paths
+    assert "/api/signals/compare" not in paths
 
 
 def test_etf_pool_returns_the_configured_universe(engine, client):

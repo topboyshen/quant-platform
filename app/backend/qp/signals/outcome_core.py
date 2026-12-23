@@ -1,9 +1,7 @@
 """M4.4 forward-only outcome collection (SHADOW).
 
 For every persisted target decision this module records horizons 1/3/5/10/20 trading
-days later.  The execution model follows the legacy ``SwingOutcomeEvaluator`` because
-the shadow compare matrix (C6) compares dates, fill status and returns against the
-legacy rows:
+days later. The execution model follows the legacy ``SwingOutcomeEvaluator``.
 
 * the entry session is the first trading session after the decision date and the
   entry price is that session's open plus slippage;

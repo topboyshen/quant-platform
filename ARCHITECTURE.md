@@ -171,7 +171,7 @@ ETF 20d/5d shadow + C13 rotation
 | 15:48 | `qp-signals-eod-retry.timer` | EOD retry |
 | 15:50 | `qp-signals-watchdog.timer` (second slot) | EOD report |
 | 15:50 | `qp-signals-rotation-shadow.timer` | C13 rotation |
-| 15:55 | `qp-signals-chain-snapshot.timer` + export | chain snapshot |
+| 15:55 | `qp-signals-chain-snapshot.timer` | chain snapshot |
 | 16:10 | `qp-signals-outcomes.timer` | outcome collection |
 | 16:12 | `qp-signals-chain-window.timer` | 5-day window table |
 | 16:15 / 16:17 | shadow/rule outcomes | shadow maturity |
