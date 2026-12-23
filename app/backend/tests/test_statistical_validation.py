@@ -12,7 +12,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_historical_recompute import _build_recompute_fixture  # noqa: E402
+from _research_validation_support import C13_CODES, build_c13_dataset, make_weekly_event  # noqa: E402
+from test_historical_recompute import _build_recompute_fixture, _daily_event  # noqa: E402
 
 from qp.research.freeze import ExperimentStore  # noqa: E402
 from qp.research.recompute import (
@@ -30,10 +31,11 @@ from qp.research.statistics import (  # noqa: E402
     holm_correction,
     permutation_test,
     run_statistical_validation,
+    statistics_parameters,
     write_statistics_report,
 )
 from qp.research.statistics import cli as statistics_cli  # noqa: E402
-from qp.research.statistics.common import report_json_bytes  # noqa: E402
+from qp.research.statistics.common import StatisticsWindow, report_json_bytes  # noqa: E402
 from qp.research.statistics.engine import (  # noqa: E402
     CANDIDATE_MIN_CLUSTERS,
     _analyze_candidate,
@@ -187,9 +189,11 @@ def test_end_to_end_statistics_report_replays_recomputed_results(recompute_case)
         entry = phase4["candidates"][candidate]
         assert entry["full_sample"]["consistency"]["ok"] is True
         assert entry["full_sample"]["primary"]["permutation"]["p_two_sided"] is not None
-        assert len(entry["walk_forward_yearly"]) == 7
-        assert len(entry["rolling_3y"]) == 5
-        assert set(entry["splits"]) == {"early_2020_2022", "late_2023_2025"}
+        # This fixture ends in May 2020, so neither a full year nor a
+        # multi-year period is covered by its attested research window.
+        assert [row["year"] for row in entry["walk_forward_yearly"]] == [2020]
+        assert entry["rolling_3y"] == []
+        assert entry["splits"] == {}
         assert entry["leave_one_year_out"]["folds"]
         assert entry["rolling_oos"]["label_leakage_check_ok"] is True
         assert entry["rolling_oos"]["purge_rule"]
@@ -203,7 +207,8 @@ def test_end_to_end_statistics_report_replays_recomputed_results(recompute_case)
         assert entry["yearly_consistency"]["ok"] is True
         assert entry["period_returns"]["available"] is True
         assert entry["period_returns"]["n"] >= 1
-        assert entry["leave_one_year_out"]["base_years"] == [2020, 2021, 2022, 2023, 2024, 2025]
+        assert entry["leave_one_year_out"]["base_years"] == []
+        assert entry["leave_one_year_out"]["partial_years_excluded"] == [2020]
     assert phase5["portfolios"]["benchmark_510300"]["period_returns"]["available"] is False
     assert phase5["paired_comparisons"]
     assert first["summary"]["promotion_allowed"] is False
@@ -214,6 +219,75 @@ def test_end_to_end_statistics_report_replays_recomputed_results(recompute_case)
     assert audit["point_in_time_universe_history_available"] is False
     assert first["summary"]["survivorship_bias_check"]["performed"] is True
     assert "survivorship_bias_risk_detected_static_current_pool" in first["summary"]["warnings"]
+
+
+def test_statistics_use_verified_window_for_2027_events(tmp_path):
+    start = dt.date(2027, 1, 4)
+    decision = dt.date(2027, 1, 15)
+    weekly = [
+        make_weekly_event(
+            code,
+            decision,
+            allowed_first=allowed,
+            allowed_any=allowed,
+            allowed_dates=[decision] if allowed else [],
+            data_date=decision,
+            first_level="critical",
+        )
+        for code, allowed in ((C13_CODES[0], True), (C13_CODES[1], False))
+    ]
+    fixture = build_c13_dataset(
+        tmp_path,
+        start=start,
+        end=start + dt.timedelta(days=49),
+        prehistory_start=start - dt.timedelta(days=560),
+        weekly_events_rows=weekly,
+        daily_events_rows=[_daily_event(C13_CODES[2], decision)],
+    )
+    path = fixture["out_dir"]
+    report = run_statistical_validation(path, run_historical_recomputation(path), bootstrap_n=20, permutation_n=20)
+    params = report["parameters"]
+    assert params["walk_forward_years"] == params["partial_years"] == [2027]
+    assert params["full_years"] == params["rolling_windows"] == params["rolling_oos_test_years"] == []
+    assert all("2026" not in warning for warning in report["summary"]["warnings"])
+    for entry in report["results"]["phase4_candidates"]["candidates"].values():
+        assert entry["stability"]["years_with_clusters"] == [2027]
+        assert entry["walk_forward_yearly"][0]["n_clusters"] == entry["full_sample"]["primary"]["n_clusters"] > 0
+        assert entry["leave_one_year_out"]["folds"]["2027"]["partial_dropped"]
+        assert entry["rolling_oos"]["test_years"] == []
+    for entry in report["results"]["phase5_portfolios"]["portfolios"].values():
+        assert entry["yearly"]["partial_year_return"] == entry["yearly"]["returns"]["2027"]
+        assert entry["rolling_3y_calendar"]["windows"] == []
+
+
+def test_statistics_year_windows_preserve_registered_splits_and_mark_both_partial_edges():
+    historical = statistics_parameters(bootstrap_n=10, permutation_n=10)
+    assert historical["walk_forward_years"] == list(range(2020, 2027))
+    assert historical["full_years"] == list(range(2020, 2026))
+    assert historical["partial_years"] == [2026]
+    assert historical["rolling_oos_test_years"] == list(range(2021, 2026))
+    assert set(historical["splits"]) == {"early_2020_2022", "late_2023_2025"}
+
+    window = StatisticsWindow.from_manifest({"start": "2025-09-01", "end": "2029-03-31"})
+    parameters = statistics_parameters(bootstrap_n=10, permutation_n=10, window=window)
+    assert parameters["walk_forward_years"] == list(range(2025, 2030))
+    assert parameters["full_years"] == [2026, 2027, 2028]
+    assert parameters["partial_year"] is None
+    assert parameters["partial_years"] == [2025, 2029]
+    assert parameters["rolling_oos_test_years"] == [2027, 2028]
+    assert parameters["rolling_windows"] == [[2025, 2027], [2026, 2028], [2027, 2029]]
+    assert parameters["splits"] == {}
+    portfolio = {
+        "return_status": "available",
+        "metrics": {"total_return": 1.01**5 - 1},
+        "yearly": {str(year): 0.01 for year in window.years},
+        "rebalances": [],
+    }
+    entry, errors = _analyze_portfolio("c13", portfolio, nboot=10, nperm=10, window=window)
+    assert errors == []
+    assert entry["yearly"]["partial_year_returns"] == {"2025": 0.01, "2029": 0.01}
+    assert entry["leave_one_year_out"]["base_years"] == [2026, 2027, 2028]
+    assert [row["partial_years"] for row in entry["rolling_3y_calendar"]["windows"]] == [[2025], [], [2029]]
 
 
 def test_leave_one_year_out_rolling_oos_purge_and_bootstrap_robustness():

@@ -126,6 +126,8 @@ def _job_day(job: JobRun | None) -> dt.date | None:
 
 def _result_failed(run: JobRun) -> bool:
     result = run.result if isinstance(run.result, dict) else {}
+    if run.job_name == "research.compare" and result.get("overall") == "BLOCKED":
+        return True
     return result.get("overall") == "FAIL" or result.get("verdict") == "FAIL" or shadow_failure(run)
 
 
@@ -203,6 +205,8 @@ def _same_day_failures(session: Session, day: dt.date) -> list[dict[str, Any]]:
         if run.job_name == SHADOW_JOB and run.trigger == "timer":
             recoveries = recoveries.where(JobRun.trigger == "timer")
             recovered_by = next((r for r in session.scalars(recoveries) if not shadow_failure(r)), None)
+        elif run.job_name == "research.compare":
+            recovered_by = next((r for r in session.scalars(recoveries) if _research_compare_gap(r, day) is None), None)
         else:
             recovered_by = session.scalar(recoveries.limit(1))
         if recovered_by is None or _result_failed(recovered_by):
@@ -428,6 +432,31 @@ def _signals_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]
     )
 
 
+def _research_compare_gap(run: JobRun | None, day: dt.date) -> str | None:
+    """A completed job and a passing comparison are separate requirements."""
+    if run is None:
+        return "research_compare_missing"
+    run_day = _job_day(run)
+    if run_day is None or run_day < day:
+        return "research_compare_stale"
+    if run.status == "failed":
+        return "research_compare_failed"
+    if run.status == "blocked":
+        return "research_compare_blocked"
+    if run.status != "succeeded" or run.finished_at is None:
+        return "research_compare_incomplete"
+    verdict = run.result.get("overall") if isinstance(run.result, dict) else None
+    if verdict == "PASS":
+        return None
+    if verdict == "FAIL":
+        return "research_compare_fail"
+    if verdict == "BLOCKED":
+        return "research_compare_blocked"
+    if verdict == "WARN":
+        return "research_compare_warn"
+    return "research_compare_unverified"
+
+
 def _research_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]:
     feeds: dict[str, Any] = {}
     gaps: list[str] = []
@@ -450,28 +479,31 @@ def _research_module(session: Session, day: dt.date, due: bool) -> dict[str, Any
             "stale": bool(run.get("stale")),
         }
     compare = _latest_job(session, "research.compare")
-    compare_result = (compare.result or {}) if compare is not None else {}
-    compare_day = _job_day(compare)
-    if due and compare_day is not None and compare_day < day:
-        gaps.append("research_compare_stale")
-    if compare_result.get("overall") == "FAIL":
-        gaps.append("research_compare_fail")
+    compare_result = compare.result if compare is not None and isinstance(compare.result, dict) else {}
     if not due:
         status = "pending"
         gaps = []
-    elif gaps:
-        status = "warning"
+        summary = "研究比对尚未到点"
     else:
-        status = "ok"
+        gap = _research_compare_gap(compare, day)
+        if gap:
+            gaps.append(gap)
+        status = "warning" if gaps else "ok"
+        if gap in ("research_compare_failed", "research_compare_fail"):
+            status = "failed"
+        summary = "评分或研究比对仍有缺口" if gaps else "5d/20d 评分快照已导入，研究比对通过，仅供观察"
     return _module(
         True,
         status,
         deadline=DEADLINES["research"],
         actual_at=_iso(compare.finished_at if compare is not None else None),
-        summary=("5d/20d 评分快照已导入；研究影子，不等于模型晋级" if not gaps else "评分或研究对比仍有缺口"),
+        summary=summary,
         metrics={
             "feeds": feeds,
             "compare": compare_result.get("overall"),
+            "compare_status": compare.status if compare is not None else None,
+            "business_overall": compare_result.get("business_overall"),
+            "notification_overall": compare_result.get("notification_overall"),
             "compare_at": _iso(compare.started_at) if compare is not None else None,
             "read_only": True,
             "promotion": "not_promoted",

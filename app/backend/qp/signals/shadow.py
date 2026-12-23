@@ -37,7 +37,7 @@ from qp.signals.outcomes import (
     weekday_calendar_holes,
 )
 from qp.signals.return_roles import COUNTERFACTUAL_UNGATED, stamp
-from qp.signals.shadow_quotes import Series, fetch_series, select_series
+from qp.signals.shadow_quotes import Series, SettlementWindow, fetch_series, select_series, settlement_window
 
 _COLUMNS = [
     "decision_date",
@@ -438,20 +438,26 @@ def _collect(
     needed: dict[str, set[dt.date]] = {}
     known_entries: dict[str, dict[dt.date, Decimal | None]] = {}
     benchmark_dates: set[dt.date] = set()
-    exits: dict[int, dict[int, dt.date]] = {}
+    windows: dict[int, SettlementWindow] = {}
     for row in pending:
         window = calendar.windows[row.decision_date]
         assert window  # _pending only admits proven, due windows
-        due = {h: window[h - 1] for h in HORIZONS if h <= len(window) and h not in completed.get(row.id, set())}
-        exits[row.id] = due
-        needed.setdefault(row.code, set()).update((row.decision_date, window[0], *due.values()))
+        due = settlement_window(row.decision_date, window, set(HORIZONS).difference(completed.get(row.id, set())))
+        assert due is not None
+        windows[row.id] = due
+        needed.setdefault(row.code, set()).update(due.target_dates)
         prices = known_entries.setdefault(row.code, {})
-        prices.setdefault(window[0], None)
+        prices.setdefault(due.entry, None)
         prices.update(entries.get(row.id, set()))
-        benchmark_dates.update((window[0], *due.values()))
+        benchmark_dates.update(due.benchmark_dates)
     try:
         benchmarks, summary["benchmark_attempts"] = fetch_series(
-            fetcher, settings.benchmark_code, benchmark_dates, as_of, invalid_bars
+            fetcher,
+            settings.benchmark_code,
+            benchmark_dates | needed.get(settings.benchmark_code, set()),
+            as_of,
+            invalid_bars,
+            known_entries.get(settings.benchmark_code),
         )
     except Exception as exc:
         benchmarks = []
@@ -462,6 +468,7 @@ def _collect(
         summary["failed"] = len(pending)
         return summary
     summary["benchmark_ok"] = True
+    frames[settings.benchmark_code] = benchmarks, summary["benchmark_attempts"]
     benchmark_sources: set[str] = set()
     for row in pending:
         summary["checked"] += 1
@@ -483,9 +490,14 @@ def _collect(
             window = calendar.windows[row.decision_date]
             assert window
             gaps: list[dict[str, Any]] = []
-            frame = select_series(series, row.decision_date, window[0], exits[row.id], entries.get(row.id, set()), gaps)
-            entry, due_dates = window[0], set(exits[row.id].values())
-            benchmark = max(benchmarks, key=lambda b: (entry in b.opens, len(due_dates & b.opens.keys())))
+            due = windows[row.id]
+            frame = select_series(series, due, entries.get(row.id, set()), gaps)
+            entry, due_dates = due.entry, set(due.exits.values())
+            benchmark = (
+                frame
+                if row.code == settings.benchmark_code
+                else max(benchmarks, key=lambda b: (entry in b.opens, len(due_dates & b.opens.keys())))
+            )
             benchmark_sources.add(benchmark.source)
             deferred = {gap["horizon"] for gap in gaps}
             payload = {
@@ -511,10 +523,11 @@ def _collect(
                 gap["decision_id"] = row.id
                 gap["code"] = row.code
             all_gaps.extend(gaps)
+            if gaps:
+                summary["waiting_data"] += 1
             if not outcomes:
-                summary["not_mature"] += 1
-                if gaps:
-                    summary["waiting_data"] += 1
+                if not gaps:
+                    summary["not_mature"] += 1
                 continue
             for item in outcomes:
                 item["details"] = stamp(item.get("details"), COUNTERFACTUAL_UNGATED)

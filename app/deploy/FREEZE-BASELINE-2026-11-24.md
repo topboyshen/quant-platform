@@ -1,4 +1,4 @@
-# Freeze baseline — 2026-11-24 (re-baselined 2026-12-07)
+# Freeze baseline — 2026-11-24 (release checked 2026-12-23)
 
 Status: **feature freeze active**. This document is the reference point for the
 two-week stability window before any M9 Phase 2 stop is considered, and the
@@ -7,12 +7,13 @@ Phase 2 review.
 
 ## 1. Freeze window
 
-- Current production release: `0.3.143-r10-market-health-f402429a`
-- Current production deploy commit: `38bb3694e1216a50db755f8c24f4e9d425bdbcc1`
-- Release record: [`RELEASE-NOTES-2026-12-08-0.3.143-zh-CN.md`](RELEASE-NOTES-2026-12-08-0.3.143-zh-CN.md)
-- Database head: Alembic `0018` (`0017 → 0018` applied with `.141`; `.142` and `.143` keep `0018`)
-- Previous release / rollback target: `0.3.142-research-run-retention-b3ac60de`
-  (source `f4ce4db400da3284e18399e353c9af89443923d0`, 2026-12-07 20:57:41 CST)
+The read-only check on 2026-12-23 identified the following installed release.
+
+- `RELEASE_NAME` was `0.3.166-rule-shadow-coverage-061ee63bed6e`.
+- `RELEASE_BASE` recorded source `3c2d950e6774b86cde0fa0bc5c1b0bd4ca1cff8a` on top of `0.3.165-retire-profit-radar-c07b4a6b58b7`.
+- The release contains migrations through Alembic `0022`. The live database revision and activation receipt require separate verification.
+- [Release evidence and reproduction instructions](REVIEW-2026-12-23.md) cover all 631 manifest entries and the distinction between the installed code and the proposed changes.
+
 - Freeze start: **2026-11-25 11:03 CST** (unchanged since the `.115` re-baseline;
   the freeze-start production release was `0.3.116-health-inventory-8375f5c8`,
   deploy commit `0a48377e5e5b677480484fa39f6289abec06da18`)
@@ -76,7 +77,7 @@ exception. No cosmetic or feature release is allowed before the 2026-12-09
 review. The 10-trading-day observation window (2026-11-18 → 2026-12-01)
 continues separately.
 
-### 1.1 Current release chain (replay `.139` → `.143`)
+### 1.1 Historical release chain (`.139` → `.143`)
 
 All five releases were activated on nnG8 with `DB_CHECK_OK` → `ACTIVATE_OK`;
 each record below carries the full source SHA, content SHA256, backup, previous

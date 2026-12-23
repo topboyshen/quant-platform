@@ -11,8 +11,7 @@ Outbound mirrors ``scripts/export_execution_digest.py``: previous calendar day's
 rows (legacy uses the UTC date prefix of ``received_at``), noise filtering, at most
 20 items, JSON/Markdown files, and a deterministic body hash.  Shadow mode writes
 files and the ``signals.execution_digest`` row with ``push_state='shadowed'`` and
-never performs an HTTP POST.  HMAC signing is exposed for the compare harness and
-future switch-over, but the job does not send.
+never performs an HTTP POST.
 """
 
 from __future__ import annotations
@@ -60,7 +59,7 @@ def parse_expires(raw: Any) -> dt.datetime | None:
 
 
 def risk_check(payload: dict[str, Any], *, now: dt.datetime | None = None) -> tuple[bool, str]:
-    """Legacy risk gate; the result and detail string are C8-compared verbatim."""
+    """Return the intake risk decision and its reason."""
     missing = [key for key in REQUIRED_FIELDS if key not in payload]
     if missing:
         return False, "missing_fields:" + ",".join(missing)
@@ -105,12 +104,7 @@ def signature_valid(secret: bytes, timestamp: str, raw: bytes, provided: str) ->
 
 
 def canonical_payload_sha256(payload: dict[str, Any]) -> str:
-    """Deterministic hash shared with the legacy exporter for C8 comparison.
-
-    Legacy SQLite stores the parsed payload, not the wire bytes; hashing the canonical
-    JSON is the only representation both sides can reproduce.  The hash still covers
-    the full payload (including any token fields) but does not reveal them.
-    """
+    """Hash the full parsed intake payload independently of JSON key order and whitespace."""
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 

@@ -1,4 +1,4 @@
-"""M5 research shadow comparator (R1-R10).
+"""M5 research shadow comparator.
 
 Read-only on both sides: source readers only issue SELECTs inside a read-only
 transaction, qp side reads the ``research``/``notify`` schemas.  The only writes
@@ -13,6 +13,7 @@ import contextlib
 import datetime as dt
 import json
 import os
+import re
 import time
 from collections import Counter
 from collections.abc import Iterable, Iterator
@@ -33,15 +34,12 @@ from qp.models.research import (
     ForecastOutcome,
     ImportRun,
     LlmCall,
-    ProfitObservation,
-    ProfitPick,
     Project,
 )
 from qp.research.importer import (
     AI_SPECS,
     LEDGER_SPECS,
     PHASE2_SPECS,
-    PROFIT_SPECS,
     PROJECT_SPECS,
     QD_SPECS,
     TableSpec,
@@ -157,12 +155,11 @@ def _check_ledger(session: Session, ledger: Any) -> list[dict[str, Any]]:
     return [r1, r2]
 
 
-# --------------------------------------------------------------------------- R3-R6 QD mirrors
+# --------------------------------------------------------------------------- R3/R5/R6 QD mirrors
 def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
     if qd is None:
         return [
             _blocked("R3", "QD source not configured"),
-            _blocked("R4", "QD source not configured"),
             _blocked("R5", "QD source not configured"),
             _blocked("R6", "QD source not configured"),
         ]
@@ -193,37 +190,6 @@ def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
             "R3",
             "FAIL" if diffs else "PASS",
             "backtest history" + ("" if not diffs else " differs"),
-            diffs=diffs,
-            details=details,
-        )
-    )
-
-    # R4 profit research
-    details, diffs, errors = _count_specs(session, qd, PROFIT_SPECS)
-    if not errors:
-        try:
-            source_table = "qd_profit_picks"
-            src_keys = int(qd.scalar(f"SELECT count(DISTINCT pick_key) FROM public.{source_table}"))
-            source_table = "qd_profit_pick_observations"
-            src_net = float(qd.scalar(f"SELECT coalesce(sum(net_return), 0) FROM public.{source_table}"))
-        except Exception as exc:
-            errors.append(_source_error(source_table, exc))
-        else:
-            qp_keys = session.scalar(select(func.count(func.distinct(ProfitPick.pick_key)))) or 0
-            qp_net = float(session.scalar(select(func.sum(ProfitObservation.net_return))) or 0)
-            details["distinct_pick_key"] = {"source": src_keys, "qp": qp_keys}
-            details["net_return_sum"] = {"source": src_net, "qp": qp_net}
-            if src_keys != qp_keys:
-                diffs.append(f"distinct_pick_key: source={src_keys} qp={qp_keys}")
-            if not _close(src_net, qp_net):
-                diffs.append(f"net_return_sum: source={src_net} qp={qp_net}")
-    r4 = (
-        _blocked("R4", "QD source error", diffs=errors + diffs, details=details)
-        if errors
-        else _check(
-            "R4",
-            "FAIL" if diffs else "PASS",
-            "profit research" + ("" if not diffs else " differs"),
             diffs=diffs,
             details=details,
         )
@@ -278,7 +244,7 @@ def _check_qd(session: Session, qd: Any) -> list[dict[str, Any]]:
             details=details,
         )
     )
-    return [r3, r4, r5, r6]
+    return [r3, r5, r6]
 
 
 # --------------------------------------------------------------------------- R7-R10 qp side
@@ -329,7 +295,6 @@ def _check_read_only(session: Session, readers: dict[str, Any]) -> dict[str, Any
         "phase2",
         "quantdinger",
         "quantdinger_ai",
-        "quantdinger_profit",
         "quantdinger_projects",
     ):
         run = session.scalar(select(ImportRun).where(ImportRun.source == source).order_by(ImportRun.id.desc()).limit(1))
@@ -347,7 +312,8 @@ def _check_read_only(session: Session, readers: dict[str, Any]) -> dict[str, Any
 
 def _check_idempotent(session: Session) -> dict[str, Any]:
     duplicates: list[str] = []
-    for spec in LEDGER_SPECS + PHASE2_SPECS + QD_SPECS + AI_SPECS + PROFIT_SPECS + PROJECT_SPECS:
+    specs = LEDGER_SPECS + PHASE2_SPECS + QD_SPECS + AI_SPECS + PROJECT_SPECS
+    for spec in specs:
         table = spec.model.__table__
         pks = list(spec.pk_columns)
         sub = (
@@ -364,9 +330,7 @@ def _check_idempotent(session: Session) -> dict[str, Any]:
         "FAIL" if duplicates else "PASS",
         "natural-key uniqueness" + ("" if not duplicates else " violated"),
         diffs=duplicates,
-        details={
-            "tables_checked": len(LEDGER_SPECS + PHASE2_SPECS + QD_SPECS + AI_SPECS + PROFIT_SPECS + PROJECT_SPECS)
-        },
+        details={"tables_checked": len(specs)},
     )
 
 
@@ -438,7 +402,18 @@ def _hour_stamp(value: str) -> bool:
     return len(value) == 11 and value[8] == "T" and value[:8].isdigit() and value[9:].isdigit()
 
 
+# R10 explicitly approves these two producers' recovery keys. Adding another
+# job to the alert scheduler must not silently grant it a live exception.
+_RESEARCH_RECOVERY = re.compile(
+    r"ops\.rule:job_recovered:research\.(?:freeze_daily|dual_engine):runs-([1-9][0-9]{0,18})-([1-9][0-9]{0,18})-live"
+)
+
+
 def _approved_ops_alert(job_name: str, dedup_key: str) -> bool:
+    if job_name == "ops.healthcheck" and dedup_key.startswith("ops.rule:job_recovered:"):
+        # The scheduler reads the latest two runs by descending bigint id.
+        pair = _RESEARCH_RECOVERY.fullmatch(dedup_key)
+        return pair is not None and int(pair[1]) < int(pair[2]) < 2**63
     if job_name == "ops.telegram_egress":
         prefix = "telegram.egress:recovered:"
         suffix = dedup_key.removeprefix(prefix)
@@ -471,15 +446,15 @@ def _check_notify(session: Session) -> dict[str, Any]:
     allowed: list[str] = []
     approved_ops: list[str] = []
     for outbox, job_name in rows:
-        ok = False
-        if job_name is not None:
-            if job_name in ALLOWED_LIVE_JOBS:
-                ok = True
-            elif _approved_ops_alert(job_name, outbox.dedup_key):
-                ok = True
-                approved_ops.append(outbox.dedup_key)
+        if job_name is None:
+            ok = outbox.dedup_key.startswith(ALLOWED_LIVE_PREFIXES)
+        elif job_name in ALLOWED_LIVE_JOBS:
+            # Live signal/report jobs cannot impersonate an operational alert.
+            ok = not outbox.dedup_key.startswith(("ops.rule:", "alert:"))
         else:
-            ok = any(outbox.dedup_key.startswith(prefix) for prefix in ALLOWED_LIVE_PREFIXES)
+            ok = outbox.mode == "live" and _approved_ops_alert(job_name, outbox.dedup_key)
+            if ok:
+                approved_ops.append(outbox.dedup_key)
         target = f"{outbox.dedup_key} ({outbox.mode}/{outbox.status}, source={job_name or 'none'})"
         (allowed if ok else unexpected).append(target)
     attempts = session.scalar(select(func.count()).select_from(DeliveryAttempt)) or 0
@@ -533,7 +508,7 @@ def compare_research(
     overall = _worst(checks)
     counts = Counter(c["status"] for c in checks)
     # Keep notification-policy failures (R10) visible without hiding the business
-    # verdict of R1-R9/R2P.  The overall verdict still includes R10 for gates.
+    # verdict of the active data checks.  The overall verdict still includes R10 for gates.
     business = [c for c in checks if c["id"] != "R10"]
     business_counts = Counter(c["status"] for c in business)
     notification = next(c for c in checks if c["id"] == "R10")
@@ -626,6 +601,8 @@ def _run_entry(result: dict[str, Any], token: str, json_path: Path, md_path: Pat
         "trigger": result.get("trigger"),
         "generated_at": result.get("generated_at"),
         "overall": result.get("overall"),
+        "business_overall": result.get("business_overall"),
+        "notification_overall": result.get("notification_overall"),
         "gate_ok": result.get("gate_ok"),
         "counts": result.get("counts") or {},
         "summary": _summary_text(result),
@@ -662,7 +639,7 @@ def _render_markdown(result: dict[str, Any], stamp: str) -> str:
         f"- **结论：{result['overall']}**（PASS {result['counts']['PASS']} / "
         f"WARN {result['counts']['WARN']} / BLOCKED {result['counts']['BLOCKED']} / "
         f"FAIL {result['counts']['FAIL']}）",
-        f"- 业务检查（R1–R9/R2P）：{result.get('business_overall', '—')}；"
+        f"- 业务检查（R1–R3、R5–R9，含可选 R2P）：{result.get('business_overall', '—')}；"
         f"通知策略（R10）：{result.get('notification_overall', '—')}",
         f"- 当日运行索引：`{stamp}.research-compare.index.json`",
         "",

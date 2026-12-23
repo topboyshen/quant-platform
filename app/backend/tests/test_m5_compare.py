@@ -1,4 +1,4 @@
-"""M5.6 research comparator: R1-R10 pass/fail/blocked behaviour."""
+"""M5.6 research comparator pass/fail/blocked behaviour."""
 
 from __future__ import annotations
 
@@ -13,23 +13,24 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
 from qp.cli import main
+from qp.jobs.alert_rules import _evaluate_research_job
 from qp.models.base import Base
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.ops import JobRun
 from qp.models.research import Forecast, LlmCall
-from qp.research.compare import compare_research, write_report
+from qp.research.compare import _approved_ops_alert, compare_research, write_report
 from qp.research.importer import (
     import_ai,
     import_backtests,
     import_ledger,
     import_phase2,
-    import_profit,
     import_projects,
 )
 
 NOW = dt.datetime(2026, 11, 13, 9, 0, tzinfo=dt.UTC)
 BATCH = str(uuid.uuid4())
 FORECAST = str(uuid.uuid4())
+CHECK_IDS = {"R1", "R2", "R2P", "R3", "R5", "R6", "R7", "R8", "R9", "R10"}
 
 
 class StubReader:
@@ -37,10 +38,10 @@ class StubReader:
         self.tables = tables
 
     def fetch(self, name: str) -> list[dict]:
-        return [dict(r) for r in self.tables.get(name, [])]
+        return [dict(r) for r in self.tables[name]]
 
     def count(self, name: str) -> int:
-        return len(self.tables.get(name, []))
+        return len(self.tables[name])
 
     def close(self) -> None:
         pass
@@ -54,10 +55,6 @@ class StubReader:
             return sum(float(r.get("point_value") or 0) for r in self.tables["qd_backtest_equity_points"])
         if "qd_backtest_trades" in s:
             return sum(float(r.get("profit") or 0) for r in self.tables["qd_backtest_trades"])
-        if "qd_profit_picks" in s:
-            return len({r.get("pick_key") for r in self.tables["qd_profit_picks"]})
-        if "qd_profit_pick_observations" in s:
-            return sum(float(r.get("net_return") or 0) for r in self.tables["qd_profit_pick_observations"])
         if "ai_chat_messages" in s:
             return len({r.get("session_id") for r in self.tables["ai_chat_messages"]})
         if "qd_research_projects" in s:
@@ -90,10 +87,6 @@ def source_tables() -> dict[str, list[dict]]:
         "qd_backtest_orders": [{"run_id": 1, "order_seq": 0}],
         "qd_backtest_fills": [{"run_id": 1, "fill_seq": 0}],
         "qd_backtest_account_points": [{"run_id": 1, "point_seq": 0}],
-        "qd_profit_research_runs": [{"id": 1, "run_key": "r1"}],
-        "qd_profit_picks": [{"id": 1, "pick_key": "p" * 64}],
-        "qd_profit_pick_observations": [{"id": 1, "pick_id": 1, "net_return": 0.01}],
-        "qd_profit_research_run_attempts": [{"execution_id": str(uuid.uuid4()), "run_id": 1}],
         "qd_analysis_tasks": [{"id": 1, "result_json": '{"a": 1}'}],
         "qd_analysis_memory": [
             {"id": 1, "reasons": "[]", "scores": "{}", "indicators_snapshot": "{}", "raw_result": "{}"}
@@ -123,7 +116,6 @@ def seed(engine, reader: StubReader) -> None:
     import_phase2(engine, reader)
     import_backtests(engine, reader)
     import_ai(engine, reader)
-    import_profit(engine, reader)
     import_projects(engine, reader)
 
 
@@ -135,7 +127,19 @@ def test_compare_passes_when_mirror_matches(engine):
         with Session(engine) as session:
             result = compare_research(session, ledger=reader, phase2=reader, qd=reader)
         assert result["overall"] == "PASS", result
+        checks = {c["id"]: c for c in result["checks"]}
+        assert set(checks) == CHECK_IDS
         assert all(c["status"] == "PASS" for c in result["checks"]), result["checks"]
+        assert result["counts"] == {"PASS": 10, "BLOCKED": 0, "FAIL": 0, "WARN": 0}
+        assert checks["R3"]["details"]["trade_profit_sum"] == {"source": 5.0, "qp": 5.0}
+        assert checks["R8"]["details"]["latest_imports"] == {
+            "research_ledger": "succeeded",
+            "phase2": "succeeded",
+            "quantdinger": "succeeded",
+            "quantdinger_ai": "succeeded",
+            "quantdinger_projects": "succeeded",
+        }
+        assert checks["R9"]["details"]["tables_checked"] == len(reader.tables)
     finally:
         cleanup(engine)
 
@@ -162,7 +166,8 @@ def test_compare_is_blocked_without_sources(engine):
         with Session(engine) as session:
             result = compare_research(session)
         assert result["overall"] == "BLOCKED"
-        assert any(c["id"] == "R1" and c["status"] == "BLOCKED" for c in result["checks"])
+        assert {c["id"] for c in result["checks"]} == CHECK_IDS - {"R2P"}
+        assert {c["id"] for c in result["checks"] if c["status"] == "BLOCKED"} == {"R1", "R2", "R3", "R5", "R6"}
     finally:
         cleanup(engine)
 
@@ -286,6 +291,83 @@ def test_compare_allows_documented_ops_alerts(engine):
         assert result["business_overall"] == result["notification_overall"] == "PASS"
     finally:
         cleanup(engine)
+
+
+@pytest.mark.parametrize("task", ["research.freeze_daily", "research.dual_engine"])
+def test_recovery_key_requires_exact_source_task_and_live_run_pair(task):
+    key = f"ops.rule:job_recovered:{task}:runs-10-12-live"
+    assert _approved_ops_alert("ops.healthcheck", key)
+    for source in ("ops.inventory", "research.import_ledger", task, "signals.watchdog"):
+        assert not _approved_ops_alert(source, key)
+    for other in ("research.unknown", task + ".extra", "researchXdual_engine", "research.compare"):
+        assert not _approved_ops_alert("ops.healthcheck", key.replace(task, other))
+    assert not _approved_ops_alert("ops.healthcheck", key.replace("ops.rule:", "alert:"))
+    for stamp in (
+        "20261222T18",
+        "runs-10-12-shadow",
+        "runs-10-12-live:extra",
+        "runs-10-12-live\n",
+        "runs-0-12-live",
+        "runs-01-12-live",
+        "runs-10-１２-live",
+        "runs-10-10-live",
+        "runs-12-10-live",
+        "runs-10-9223372036854775808-live",
+    ):
+        assert not _approved_ops_alert("ops.healthcheck", key.replace("runs-10-12-live", stamp))
+
+
+def test_compare_replays_real_recovery_alerts_and_rejects_spoofs(configured_sources, engine, monkeypatch):
+    reader = configured_sources
+    monkeypatch.setenv("QP_NOTIFY_MODE", "live")
+    with Session(engine) as session:
+        source = JobRun(job_name="ops.healthcheck", status="succeeded", trigger="timer", result={})
+        watchdog = JobRun(job_name="signals.watchdog", status="succeeded", trigger="timer", result={})
+        session.add_all([source, watchdog])
+        session.flush()
+        recovered = []
+        for task in ("research.freeze_daily", "research.dual_engine"):
+            runs = [
+                JobRun(job_name=task, status=status, trigger="timer", result={"ok": status == "succeeded"})
+                for status in ("failed", "blocked", "succeeded")
+            ]
+            session.add_all(runs)
+            session.flush()
+            for pair in ([runs[1], runs[0]], [runs[2], runs[1]]):
+                _evaluate_research_job(session, task, pair, run_id=source.id, now=NOW, enqueued=[])
+            recovered.append(f"ops.rule:job_recovered:{task}:runs-{runs[1].id}-{runs[2].id}-live")
+
+        result = compare_research(session, ledger=reader, phase2=reader, qd=reader)
+        assert result["overall"] == result["business_overall"] == result["notification_overall"] == "PASS"
+        details = next(c["details"] for c in result["checks"] if c["id"] == "R10")
+        assert details["live_rows"] == 4
+        assert set(recovered) <= set(details["approved_ops_alerts"])
+
+        # The general live producer allowlist must not bypass the recovery contract.
+        for source_id, suffix in (
+            (watchdog.id, "research.freeze_daily:runs-10001-10002-live"),
+            (source.id, "research.import_ledger:runs-10001-10002-live"),
+            (source.id, "research.dual_engine:runs-10001-10002-shadow"),
+        ):
+            session.add(
+                Outbox(
+                    channel="telegram",
+                    recipient="ops",
+                    dedup_key=f"ops.rule:job_recovered:{suffix}",
+                    body="x",
+                    mode="live",
+                    status="sent",
+                    source_job_run_id=source_id,
+                )
+            )
+        result = compare_research(session, ledger=reader, phase2=reader, qd=reader)
+        assert result["business_overall"] == "PASS"
+        assert result["overall"] == result["notification_overall"] == "FAIL"
+        assert not result["gate_ok"]
+        details = next(c["details"] for c in result["checks"] if c["id"] == "R10")
+        assert details["live_rows"] == 7
+        assert len(details["unexpected_live"]) == 3
+        assert set(recovered) <= set(details["approved_ops_alerts"])
 
 
 PRODUCTION_MARKET_HEALTH_ALERTS = [
@@ -539,15 +621,12 @@ def fail_read(reader, operation, table, monkeypatch):
         ("R1", "count", "audit_event"),
         ("R2P", "count", "audit"),
         ("R3", "count", "qd_backtest_runs"),
-        ("R4", "count", "qd_profit_research_run_attempts"),
         ("R5", "count", "ai_chat_sessions"),
         ("R6", "count", "qd_research_branches"),
         ("R2", "fetch", "forecast"),
         ("R2", "fetch", "outcome_observation"),
         ("R3", "scalar", "qd_backtest_equity_points"),
         ("R3", "scalar", "qd_backtest_trades"),
-        ("R4", "scalar", "qd_profit_picks"),
-        ("R4", "scalar", "qd_profit_pick_observations"),
         ("R5", "scalar", "ai_chat_messages"),
         ("R6", "scalar", "qd_research_projects"),
     ],
@@ -565,9 +644,9 @@ def test_source_read_failure_reports(configured_sources, tmp_path, monkeypatch, 
     assert report["gate_ok"] is False
     assert report["business_overall"] == "BLOCKED"
     assert report["notification_overall"] == "PASS"
-    assert report["counts"] == cli["counts"] == {"PASS": 10, "BLOCKED": 1, "FAIL": 0, "WARN": 0}
+    assert report["counts"] == cli["counts"] == {"PASS": 9, "BLOCKED": 1, "FAIL": 0, "WARN": 0}
     checks = {c["id"]: c for c in report["checks"]}
-    assert set(checks) == {"R1", "R2", "R2P", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10"}
+    assert set(checks) == CHECK_IDS
     for check_id, check in checks.items():
         expected = "BLOCKED" if check_id == cid else "PASS"
         assert check["status"] == expected
@@ -584,14 +663,15 @@ def test_job_persists_blocked_report(configured_sources, tmp_path, monkeypatch, 
     job = json.loads(capsys.readouterr().out)
     assert job["status"] == "succeeded"
     result = job["result"]
-    assert set(result) == {"counts", "overall", "files"}
+    assert result["business_overall"] == "BLOCKED"
+    assert result["notification_overall"] == "PASS"
     files = [Path(p) for p in result["files"]]
     assert {p.parent for p in files} == {tmp_path}
     jpath = next(p for p in files if p.name.endswith(".research-compare.json"))
     mpath = next(p for p in files if p.name.endswith(".research-compare.md"))
     report = json.loads(jpath.read_text(encoding="utf-8"))
     assert report["overall"] == result["overall"] == "BLOCKED"
-    assert report["counts"] == result["counts"] == {"PASS": 10, "BLOCKED": 1, "FAIL": 0, "WARN": 0}
+    assert report["counts"] == result["counts"] == {"PASS": 9, "BLOCKED": 1, "FAIL": 0, "WARN": 0}
     assert report["run_id"] == job["id"]
     assert report["trigger"] == "timer"
     assert f"作业：{job['id']}" in mpath.read_text(encoding="utf-8")
@@ -602,6 +682,8 @@ def test_job_persists_blocked_report(configured_sources, tmp_path, monkeypatch, 
     assert index["latest_run"]["run_id"] == job["id"]
     assert index["first_run"]["trigger"] == "timer"
     assert index["first_run"]["overall"] == "BLOCKED"
+    assert index["first_run"]["business_overall"] == "BLOCKED"
+    assert index["first_run"]["notification_overall"] == "PASS"
 
 
 def test_independent_failure_outranks_blocked_source(configured_sources, engine, monkeypatch, capsys):
@@ -619,10 +701,10 @@ def test_independent_failure_outranks_blocked_source(configured_sources, engine,
 
 def report_result(run_id, overall, generated_at, trigger="timer"):
     if overall == "FAIL":
-        counts = {"PASS": 10, "WARN": 0, "BLOCKED": 0, "FAIL": 1}
+        counts = {"PASS": 9, "WARN": 0, "BLOCKED": 0, "FAIL": 1}
         checks = [{"id": "R10", "status": "FAIL", "summary": "live notifications", "diffs": ["x-1"]}]
     else:
-        counts = {"PASS": 11, "WARN": 0, "BLOCKED": 0, "FAIL": 0}
+        counts = {"PASS": 10, "WARN": 0, "BLOCKED": 0, "FAIL": 0}
         checks = [{"id": "R10", "status": "PASS", "summary": "live notifications", "diffs": []}]
     return {
         "schema_version": 1,

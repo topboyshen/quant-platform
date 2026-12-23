@@ -1,4 +1,4 @@
-"""M6.6 S1-S8 report comparator."""
+"""M6.6 S1-S3, S5-S8 report comparator."""
 
 from __future__ import annotations
 
@@ -10,20 +10,20 @@ from pathlib import Path
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
+from qp.cli import main
+from qp.jobs.registry import JobContext
+from qp.jobs.reports import compare_job
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.reports import Report, ReportDelivery, ReportReceipt, ReportSource
 from qp.models.signals import ExecutionDigest
+from qp.reports.archive import record_receipt
 from qp.reports.compare import compare_reports
 from qp.reports.daily import import_daily_summary
 from qp.reports.delivery import shadow_deliver
 from qp.reports.digests import import_execution_digest, import_research_digest
-from qp.reports.hermes import import_hermes_summary
 from qp.reports.legacy import _projection, digest
-from qp.reports.receipts import attach_receipts
 
 DAY = dt.date(2026, 11, 12)
-PROFIT_JOB = "ec6c86fd856c"
-HEALTH_JOB = "026a1083d9e0"
 
 
 def daily_summary(text: str = "daily body") -> dict:
@@ -51,33 +51,6 @@ def daily_summary(text: str = "daily body") -> dict:
     return summary
 
 
-def write_envelope(root: Path, job_id: str, mode: str, text: str) -> None:
-    job_dir = root / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
-    body = text.encode()
-    dispatch = hashlib.sha256((job_id + mode + text).encode()).hexdigest()[:32]
-    (job_dir / f"{dispatch}.raw").write_bytes(body)
-    (job_dir / f"{dispatch}.json").write_text(
-        json.dumps(
-            {
-                "schema": "daily-summary-original-envelope.v1",
-                "jobId": job_id,
-                "mode": mode,
-                "businessDate": DAY.isoformat(),
-                "dispatchId": dispatch,
-                "returnCode": 0,
-                "silent": True,
-                "bodyBytes": len(body),
-                "bodySha256": hashlib.sha256(body).hexdigest(),
-                "envelopeBytes": len(body),
-                "envelopeFile": f"{dispatch}.envelope.raw",
-                "originalFile": f"{dispatch}.raw",
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
 def cleanup(engine) -> None:
     with Session(engine) as session:
         for model in (ReportReceipt, ReportDelivery, ReportSource, Report):
@@ -103,10 +76,6 @@ def seed(engine, tmp_path: Path) -> dict:
         "note": "local",
     }
     digest_path.write_text(json.dumps(digest_payload), encoding="utf-8")
-    originals = tmp_path / "originals"
-    write_envelope(originals, PROFIT_JOB, "profit", "profit body")
-    write_envelope(originals, HEALTH_JOB, "health", "health body")
-
     with Session(engine) as session:
         import_daily_summary(session, summary, source_path=daily_dir / f"{DAY.isoformat()}-v1.json")
         import_research_digest(
@@ -127,31 +96,12 @@ def seed(engine, tmp_path: Path) -> dict:
         session.add(row)
         session.flush()
         import_execution_digest(session, row)
-        for kind in ("profit_summary", "profit_radar_health"):
-            from qp.reports.hermes import find_envelope
-
-            job = PROFIT_JOB if kind == "profit_summary" else HEALTH_JOB
-            import_hermes_summary(session, find_envelope(originals, job, DAY))
+        for report in session.query(Report).all():
+            delivery, _ = shadow_deliver(session, report)
+            if report.kind == "daily_research_summary":
+                record_receipt(session, delivery, status="received", evidence={"source": "relay"})
         session.commit()
-        reports = session.query(Report).all()
-        for report in reports:
-            shadow_deliver(session, report)
-        session.commit()
-        session.query(ReportDelivery).first()
-        attach_receipts(
-            session,
-            [
-                {
-                    "execution_id": "exec-1",
-                    "job_id": PROFIT_JOB,
-                    "kind": "profit_summary",
-                    "created_at": "2026-11-12T15:10:23+08:00",
-                    "finished_at": "2026-11-12T15:10:25+08:00",
-                }
-            ],
-        )
-        session.commit()
-    return {"daily_dir": daily_dir, "digest_path": digest_path, "originals": originals}
+    return {"daily_dir": daily_dir, "digest_path": digest_path}
 
 
 def test_compare_passes_with_consistent_mirror(engine, tmp_path: Path):
@@ -164,10 +114,31 @@ def test_compare_passes_with_consistent_mirror(engine, tmp_path: Path):
                 day=DAY,
                 daily_dir=paths["daily_dir"],
                 digest_path=paths["digest_path"],
-                hermes_originals=paths["originals"],
             )
         assert result["overall"] == "PASS", result
-        assert all(c["status"] == "PASS" for c in result["checks"]), result["checks"]
+        checks = {c["id"]: c for c in result["checks"]}
+        assert set(checks) == {"S1", "S2", "S3", "S5", "S6", "S7", "S8"}
+        assert all(c["status"] == "PASS" for c in checks.values()), checks
+        assert checks["S7"]["details"]["receipt_rows"] == 1
+        assert checks["S8"]["details"]["checked"] == 1
+    finally:
+        cleanup(engine)
+
+
+def test_compare_cli_and_job_need_only_daily_and_digest_files(engine, tmp_path: Path, monkeypatch, capsys):
+    cleanup(engine)
+    try:
+        paths = seed(engine, tmp_path)
+        monkeypatch.setenv("QP_REPORT_DATE", DAY.isoformat())
+        monkeypatch.setenv("QP_LEGACY_DAILY_DIR", str(paths["daily_dir"]))
+        monkeypatch.setenv("QP_RESEARCH_DIGEST_JSON", str(paths["digest_path"]))
+        monkeypatch.setenv("QP_REPORTS_REPORT_DIR", str(tmp_path / "out"))
+        assert main(["reports", "compare", "--date", DAY.isoformat()]) == 0
+        cli = json.loads(capsys.readouterr().out)
+        job = compare_job(JobContext(engine=engine, run_id=0, name="reports.compare"))
+        assert cli["overall"] == job["overall"] == "PASS"
+        assert cli["counts"]["PASS"] == job["counts"]["PASS"] == 7
+        assert len(job["files"]) == 2 and all(Path(path).is_file() for path in job["files"])
     finally:
         cleanup(engine)
 
@@ -183,7 +154,6 @@ def test_compare_fails_when_legacy_file_changes(engine, tmp_path: Path):
                 day=DAY,
                 daily_dir=paths["daily_dir"],
                 digest_path=paths["digest_path"],
-                hermes_originals=paths["originals"],
             )
         s1 = next(c for c in result["checks"] if c["id"] == "S1")
         s8 = next(c for c in result["checks"] if c["id"] == "S8")
@@ -205,7 +175,6 @@ def test_compare_fails_on_non_shadow_delivery(engine, tmp_path: Path):
                 day=DAY,
                 daily_dir=paths["daily_dir"],
                 digest_path=paths["digest_path"],
-                hermes_originals=paths["originals"],
             )
         s6 = next(c for c in result["checks"] if c["id"] == "S6")
         assert s6["status"] == "FAIL"

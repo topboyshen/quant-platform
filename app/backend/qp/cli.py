@@ -98,40 +98,6 @@ def cmd_job_review(a) -> int:
     return 0
 
 
-def cmd_shadow_compare(a) -> int:
-    import datetime as dt
-
-    from sqlalchemy.orm import Session
-
-    from qp.db import get_engine
-    from qp.shadow.compare import compare_day, write_report
-    from qp.signals.approved import load_hmac_secret
-
-    try:
-        day = dt.date.fromisoformat(a.date)
-    except ValueError:
-        print(json.dumps({"ok": False, "error": "bad_date"}))
-        return 2
-    secret = load_hmac_secret(a.hmac_secret_file) if a.hmac_secret_file else None
-    with Session(get_engine()) as session:
-        result = compare_day(session, day, a.legacy, hmac_secret=secret)
-    files = write_report(result, a.out) if a.out else []
-    summary = {
-        "date": result["date"],
-        "overall": result["overall"],
-        "gate_ok": result["gate_ok"],
-        "counts": result["counts"],
-        "checks": [{"id": c["id"], "status": c["status"], "summary": c["summary"]} for c in result["checks"]],
-        "files": files,
-    }
-    print(json.dumps(summary, ensure_ascii=False))
-    if result["overall"] == "FAIL":
-        return 1
-    if result["overall"] == "BLOCKED":
-        return 2
-    return 0
-
-
 def cmd_reports_compare(a) -> int:
     import datetime as dt
 
@@ -146,9 +112,7 @@ def cmd_reports_compare(a) -> int:
         print(json.dumps({"ok": False, "error": "bad_date"}))
         return 2
     with Session(get_engine()) as session:
-        result = compare_reports(
-            session, day=day, daily_dir=a.daily_dir, digest_path=a.digest_json, hermes_originals=a.hermes_originals
-        )
+        result = compare_reports(session, day=day, daily_dir=a.daily_dir, digest_path=a.digest_json)
     files = write_report(result, a.out) if a.out else []
     print(
         json.dumps(
@@ -379,25 +343,37 @@ def cmd_signals_rule_shadow(a) -> int:
     import datetime as dt
 
     from qp.db import session_scope
-    from qp.signals import rule_shadow
+    from qp.signals import rule_shadow, shadow
     from qp.signals.eod import now_cst
 
+    now = now_cst()
+    until = dt.date.fromisoformat(a.until) if a.until else None
+    cutoff = shadow.closed_through(now, until)
     with session_scope() as s:
         if a.outcomes:
-            as_of = dt.date.fromisoformat(a.until) if a.until else None
-            out = rule_shadow.collect(s, as_of=as_of)
-            s.commit()
+            out = rule_shadow.collect(s, as_of=cutoff)
+            if until and cutoff != until:
+                out["requested_as_of"] = until.isoformat()
+            out["ok"] = rule_shadow.collection_ok(out)
         elif a.since:
-            out = rule_shadow.backfill(
-                s, since=dt.date.fromisoformat(a.since), until=dt.date.fromisoformat(a.until) if a.until else None
-            )
-            s.commit()
+            out = rule_shadow.backfill(s, since=dt.date.fromisoformat(a.since), until=cutoff)
+            out["ok"] = rule_shadow.generation_ok(out)
+            if not out["ok"]:
+                # A partial replay would affect the five-session cooldown on retry.
+                s.rollback()
+                out.update(inserted=0, details=[])
         else:
-            day = dt.date.fromisoformat(a.date) if a.date else now_cst().date()
-            out = rule_shadow.generate(s, day=day)
-            s.commit()
+            day = dt.date.fromisoformat(a.date) if a.date else now.date()
+            if day > shadow.closed_through(now):
+                out = {"day": day.isoformat(), "ok": False, "blocked": "session_not_closed"}
+            else:
+                out = rule_shadow.generate(s, day=day)
+                out["ok"] = rule_shadow.generation_ok(out)
+                if not out["ok"]:
+                    s.rollback()
+                    out["inserted"] = 0
     print(json.dumps(out, ensure_ascii=False, default=str))
-    return 0
+    return 0 if out["ok"] else 1
 
 
 def cmd_signals_rotation_shadow(a) -> int:
@@ -570,13 +546,6 @@ def main(argv: list[str] | None = None) -> int:
     rv.add_argument("--reason", required=True)
     rv.add_argument("--field", action="append", default=[])
     rv.set_defaults(fn=cmd_job_review)
-    sh = sub.add_parser("shadow").add_subparsers(dest="sub", required=True)
-    sc = sh.add_parser("compare")
-    sc.add_argument("--date", required=True)
-    sc.add_argument("--legacy", required=True)
-    sc.add_argument("--out", default=None)
-    sc.add_argument("--hmac-secret-file", default=None)
-    sc.set_defaults(fn=cmd_shadow_compare)
     rs = sub.add_parser("research").add_subparsers(dest="sub", required=True)
     rc = rs.add_parser("compare")
     rc.add_argument("--out", default=None)
@@ -601,7 +570,6 @@ def main(argv: list[str] | None = None) -> int:
     rpc.add_argument("--out", default=None)
     rpc.add_argument("--daily-dir", default=os.getenv("QP_LEGACY_DAILY_DIR"))
     rpc.add_argument("--digest-json", default=os.getenv("QP_RESEARCH_DIGEST_JSON"))
-    rpc.add_argument("--hermes-originals", default=os.getenv("QP_HERMES_ORIGINALS_DIR"))
     rpc.set_defaults(fn=cmd_reports_compare)
     ch = sub.add_parser("chain").add_subparsers(dest="sub", required=True)
     ci = ch.add_parser("import-history")

@@ -50,6 +50,9 @@ runbook separately. A failed rollback health check is printed as
 
 ## Verification
 
+- For releases with `CONTENT.sha256.json`, run `app/deploy/bin/qp-verify-release <release>`.
+  Add `--checkout <clean-source-tree>` after building the pinned checkout's frontend to
+  compare the listed files with that source and build. See the [0.3.166 example](REVIEW-2026-12-23.md).
 - `bash -n app/deploy/bin/qp-release-activate`
 - `tests/test_release_activation.py` covers dry-run symlink preservation and the
   atomic-switch/health/rollback markers.

@@ -482,3 +482,91 @@ def test_statistics_accepts_legacy_relative_verification_paths_across_cwd(eviden
         handle, saved, recompute_report_path=report_path, bootstrap_n=20, permutation_n=20
     )
     assert first["summary"]["phase4_full_replication_ok"] == second["summary"]["phase4_full_replication_ok"]
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["decision_date", "exit_date", "status", "event_key", "net_return", "excess_return", "missing", "duplicate"],
+)
+def test_statistics_bind_phase4_events_to_verified_rows(evidence_bundle, field):
+    from qp.research.statistics import analyze_recomputation_report
+
+    _, original, _ = evidence_bundle
+    changed = copy.deepcopy(original)
+    events = changed["results"]["phase4"]["events"]
+    if field == "missing":
+        events.pop()
+    elif field == "duplicate":
+        events[0] = copy.deepcopy(events[1])
+    elif field == "decision_date":
+        for event in events:
+            if event["candidate"] == "C1":
+                event[field] = "2021-01-04"
+    elif field in {"net_return", "excess_return"}:
+        events[0][field] += 0.01
+    else:
+        events[0][field] = None
+    assert changed["verification"] == original["verification"]
+    with pytest.raises(StatisticsInputError, match="phase4"):
+        analyze_recomputation_report(changed, bootstrap_n=20, permutation_n=20)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["nav_close", "signal_date", "execute_date", "duplicate", "missing", "fees", "yearly", "rebalances_count"],
+)
+def test_statistics_bind_phase5_to_verified_rebalances_and_summary(evidence_bundle, field):
+    from qp.research.statistics import validate_recomputation_report
+
+    _, original, _ = evidence_bundle
+    changed = copy.deepcopy(original)
+    portfolio = changed["results"]["phase5"]["portfolios"]["c13"]
+    rebalances = portfolio["rebalances"]
+    if field == "nav_close":
+        rebalances[1][field] *= 2
+    elif field == "duplicate":
+        rebalances[1] = copy.deepcopy(rebalances[0])
+    elif field == "missing":
+        rebalances.pop()
+    elif field == "fees":
+        rebalances[0]["fills"][0]["fee"] = 0
+    elif field == "yearly":
+        # A self-consistent replacement for both published aggregates must fail.
+        portfolio["yearly"]["2020"] = portfolio["metrics"]["total_return"] = 0.30
+    elif field == "rebalances_count":
+        portfolio[field] = True
+    else:
+        del rebalances[1][field]
+    assert changed["verification"] == original["verification"]
+    with pytest.raises(StatisticsInputError, match="phase5"):
+        validate_recomputation_report(changed)
+
+
+def test_saved_nav_tampering_blocks_statistics_output(file_evidence_bundle, tmp_path):
+    from qp.research.statistics.cli import main
+
+    fixture, original, _, _ = file_evidence_bundle
+    changed = copy.deepcopy(original)
+    changed["results"]["phase5"]["portfolios"]["ew_same_pool_20d"]["rebalances"][1]["nav_close"] *= 1.01
+    path = tmp_path / "altered.json"
+    write_recompute_result(changed, path)
+    out = tmp_path / "stats.json"
+    assert (
+        main(["validate", "--dataset", str(fixture["out_dir"]), "--recompute-report", str(path), "--out", str(out)])
+        == 1
+    )
+    assert not out.exists()
+
+
+def test_statistics_rejects_mismatched_recompute_file_before_analysis(file_evidence_bundle, tmp_path, monkeypatch):
+    fixture, original, _, _ = file_evidence_bundle
+    path = tmp_path / "other.json"
+    write_recompute_result({**original, "dataset": {}}, path)
+    monkeypatch.setattr(
+        "qp.research.statistics.runner.analyze_recomputation_report",
+        lambda *a, **kw: pytest.fail("analysis started with different content on disk"),
+    )
+    with pytest.raises(StatisticsInputError, match="file differs"):
+        run_statistical_validation(
+            fixture["dataset"], original, recompute_report_path=path, bootstrap_n=20, permutation_n=20
+        )

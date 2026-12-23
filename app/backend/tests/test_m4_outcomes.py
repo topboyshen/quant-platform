@@ -139,6 +139,29 @@ def test_missing_exit_bar_only_affects_that_horizon():
     assert (rows[3]["fill_status"], rows[3]["fill_reason"]) == ("unfilled", "exit_bar_missing_or_suspended")
 
 
+@pytest.mark.parametrize("horizon", [3, 5, 10, 20])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_previous_close_cannot_roll_back_to_an_earlier_session(horizon, invalid):
+    previous = SESSIONS[horizon - 2]
+    bars = [item for item in code_bars() if item.date != previous]
+    if invalid:
+        bars.append(bar(previous, open_=10, close=10, high=9))
+    gaps = []
+    rows = by_horizon(
+        evaluate_decision(
+            decision(),
+            code_bars=bars,
+            benchmark_bars=benchmark_bars(),
+            as_of=SESSIONS[-1],
+            sessions=SESSIONS,
+            data_gaps=gaps,
+        )
+    )
+    assert set(rows) == {1, 3, 5, 10, 20} - {horizon}
+    (gap,) = gaps
+    assert (gap["horizon"], gap["date"], gap["sides"]) == (horizon, previous.isoformat(), ["previous_close"])
+
+
 def test_notional_below_one_board_lot_is_unfilled():
     bars = [bar(DAY, open_=2000.0, close=2000.0)]
     bars.append(bar(SESSIONS[0], open_=2000.0, close=2000.0, high=2000.0, low=2000.0))

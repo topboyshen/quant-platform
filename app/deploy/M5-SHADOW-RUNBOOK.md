@@ -1,7 +1,6 @@
 # M5 研究模块影子部署与验收 Runbook
 
-状态：**开发中（M5.1–M5.6 完成），未部署**。部署需单独授权；按设计稿，M5 部署排在
-M4 影子验收结论（最早 2026-11-20 08:50）之后，除非用户明确作废 M4 窗口。
+原计划于 2026-11-20 复核的 M4 影子验收窗口已结束。当前 M5 包括五项只读导入和一项每日对账。
 
 本文只描述影子运行：qp 只读旧系统、只写自己的 `research` schema 与 `/var/lib/qp*`，
 不写 `research_ledger` / phase2 / QuantDinger，不发 Telegram，不调用 LLM，不触发旧任务。
@@ -10,13 +9,13 @@ M4 影子验收结论（最早 2026-11-20 08:50）之后，除非用户明确作
 
 | 类别 | 路径 |
 |---|---|
-| migration | `app/backend/migrations/versions/0005…0009`（head `0009`） |
+| migration | `app/backend/migrations/versions/`，以当前发布版本的迁移为准 |
 | 只读源适配 | `qp/research/sources.py`（ledger/QD `SET TRANSACTION READ ONLY`、phase2 `mode=ro`） |
-| 导入器 | `qp/research/importer.py`（台账、Phase2、回测、AI、盈利研究、项目） |
+| 导入器 | `qp/research/importer.py`（台账、Phase2、回测、AI、项目） |
 | LLM 入口 | `qp/research/llm.py`（只回放；live 调用显式拒绝并审计） |
-| 对比工具 | `qp/research/compare.py` + `qp research compare`（R1–R10） |
-| 任务 | `qp/jobs/research.py`：`research.import_ledger|phase2|backtests|ai|profit|projects`、`research.compare` |
-| 定时器 | `app/deploy/systemd/qp-research-*.timer`（7 个，全部 `Persistent=false`） |
+| 对比工具 | `qp/research/compare.py` + `qp research compare` |
+| 任务 | `qp/jobs/research.py`，任务名见第 4 节 |
+| 定时器 | `app/deploy/systemd/` 下的 6 个 M5 定时器，均为 `Persistent=false` |
 | 配置样例 | `app/deploy/qp.env.example`（M5 段） |
 
 ## 2. 源访问前置（需单独授权）
@@ -90,13 +89,16 @@ QP_RESEARCH_REPORT_DIR=/var/lib/qp/research-reports
 
 ## 4. systemd
 
+升级到 `0022` 前先停用已退役的 17:45 导入定时器并备份 qp 数据库。该迁移删除本地四张选股镜像表、
+两类专属报告和关联记录，保留共享作业与导入历史。回退应用版本不会恢复这些数据。
+恢复旧镜像需要迁移前的备份，数据库降级仅重建空表。
+
 ```bash
-sudo install -m 0644 app/deploy/systemd/qp-research-*.timer /etc/systemd/system/
+sudo install -m 0644 app/deploy/systemd/qp-research-{ledger,phase2,backtests,ai,projects,compare}.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now \
   qp-research-ledger.timer qp-research-phase2.timer qp-research-backtests.timer \
-  qp-research-ai.timer qp-research-profit.timer qp-research-projects.timer \
-  qp-research-compare.timer
+  qp-research-ai.timer qp-research-projects.timer qp-research-compare.timer
 ```
 
 | timer | 时点（CST） | job |
@@ -105,7 +107,6 @@ sudo systemctl enable --now \
 | `qp-research-phase2.timer` | 工作日 16:45 | `research.import_phase2` |
 | `qp-research-backtests.timer` | 每日 17:30 | `research.import_backtests` |
 | `qp-research-ai.timer` | 每日 17:40 | `research.import_ai` |
-| `qp-research-profit.timer` | 每日 17:45 | `research.import_profit` |
 | `qp-research-projects.timer` | 每日 17:50 | `research.import_projects` |
 | `qp-research-compare.timer` | 每日 18:10 | `research.compare` |
 
@@ -120,7 +121,7 @@ sudo -u qp /opt/qp/current/venv/bin/qp job list | grep '^research\.'
 
 # 2) 逐个源导入（只读；不触发旧任务）
 for j in research.import_ledger research.import_phase2 research.import_backtests \
-         research.import_ai research.import_profit research.import_projects; do
+         research.import_ai research.import_projects; do
   sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
     /opt/qp/current/venv/bin/qp job run '"$j"
 done
@@ -129,7 +130,7 @@ done
 sudo -u qp psql -d qp -At -F '|' -c \
   "select source,status,counts from research.import_run order by id desc limit 8;"
 
-# 4) R1–R10 对比（写 /var/lib/qp/research-reports）
+# 4) 对账（写 /var/lib/qp/research-reports）
 sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
   /opt/qp/current/venv/bin/qp research compare --out /var/lib/qp/research-reports'
 ```
@@ -152,11 +153,15 @@ sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
 
 报告内容：
 
-- 顶层同时给出 `business_overall`（R1–R9/R2P）与 `notification_overall`（R10），
+- 报告顶层、作业结果与当日索引的运行记录同时给出 `business_overall`（R1–R3、可选 R2P、R5–R9）与 `notification_overall`（R10），
   通知策略失败不会掩盖业务结论；`overall` 仍包含 R10，供门禁使用
 - R1 台账行数、R2 状态分布、R2P phase2 血缘行数
-- R3 回测计数与权益/盈亏汇总、R4 盈利研究、R5 AI 记录、R6 项目结构
+- R3 回测计数与权益/盈亏汇总、R5 AI 记录、R6 项目结构。保留历史编号，旧报告中的 R4 仅供追溯。
 - R7 LLM 仅回放、R8 源只读与导入状态、R9 自然键唯一、R10 live 通知仅限已批准的信号/报告生产者；`ops.healthcheck` 的已登记告警族、`ops.inventory` 的 `alert:<family>:<stamp>`、`market.health` 的 `alert:market:health:<check>:<stamp>` 以及 `market.compare` 的 `alert:market:compare:<item>:<stamp>`（仅已登记 check/item）按“来源作业 + 键族”窄范围放行，未知来源、未知键族和冒用前缀仍判 FAIL；研究导入保持 shadow
+- R10 仅接受 `ops.healthcheck` 发出的研究恢复通知。去重键需完整匹配
+  `ops.rule:job_recovered:<任务>:runs-<失败作业ID>-<恢复作业ID>-live`，任务限
+  `research.freeze_daily` 与 `research.dual_engine`。两个 ID 为无前导零的正整数，恢复 ID 必须更大。
+  复查读取全部非影子通知，保留历史记录，来源不符或键格式异常时 R10 和总门禁均失败。
 
 判定：全 PASS 记通过；WARN 只允许来源/文本差异；FAIL 需人工裁决；BLOCKED（源未配置/不可达）
 最多 2 天，连续 2 天视为未通过。
@@ -164,13 +169,13 @@ sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
 ## 7. 安全不变量
 
 - 不写 `research_ledger`、phase2.db、QD PG；连接只读（`SET TRANSACTION READ ONLY` / `mode=ro`）。
-- 不触发旧任务、不重跑回测/结算/盈利研究，不改旧 timer。
+- 不触发旧任务，不重跑回测或结算，不改旧 timer。
 - 不发 Telegram、不 POST dedirock、不调用券商接口、不调用真实 LLM。
 - 日志、报告、工单不出现 token、chat_id、密码、DSN 密码段。
 
 ## 8. 回滚
 
-1. `sudo systemctl disable --now qp-research-*.timer`。
+1. 仅停用第 4 节列出的 M5 任务，执行 `sudo systemctl disable --now qp-research-{ledger,phase2,backtests,ai,projects,compare}.timer`。
 2. `/opt/qp/current` 切回上一版本，重启 `qp-api`。
 3. 保留 `research` schema 与报告；不删表、不删证据。
 4. 如已授权源访问：按 §2 的 REVOKE/ACL 回滚；旧系统数据全程未被修改。

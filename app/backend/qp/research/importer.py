@@ -49,10 +49,6 @@ from qp.models.research import (
     Phase2Protocol,
     Phase2RunState,
     Phase2SourceSnapshot,
-    ProfitObservation,
-    ProfitPick,
-    ProfitRun,
-    ProfitRunAttempt,
     Project,
     SourceRecord,
 )
@@ -124,18 +120,6 @@ PROJECT_SPECS: tuple[TableSpec, ...] = (
     TableSpec(Admission, "id", "qd_research_admission"),
     TableSpec(AdmissionAudit, "id", "qd_research_admission_audit", json_columns=("before", "after")),
     TableSpec(Draft, "id", "qd_research_drafts", json_columns=("payload",)),
-)
-
-PROFIT_SPECS: tuple[TableSpec, ...] = (
-    TableSpec(ProfitRun, "id", "qd_profit_research_runs", json_columns=("backtest_json", "paper_json")),
-    TableSpec(ProfitPick, "id", "qd_profit_picks"),
-    TableSpec(ProfitObservation, "id", "qd_profit_pick_observations"),
-    TableSpec(
-        ProfitRunAttempt,
-        "execution_id",
-        "qd_profit_research_run_attempts",
-        json_columns=("run_document", "result_document", "previous_projection"),
-    ),
 )
 
 
@@ -222,10 +206,6 @@ def import_backtests(engine: Engine, reader: Any, *, specs: tuple[TableSpec, ...
 
 def import_ai(engine: Engine, reader: Any, *, specs: tuple[TableSpec, ...] = AI_SPECS) -> dict[str, int]:
     return _run_import(engine, "quantdinger_ai", specs, reader)
-
-
-def import_profit(engine: Engine, reader: Any, *, specs: tuple[TableSpec, ...] = PROFIT_SPECS) -> dict[str, int]:
-    return _run_import(engine, "quantdinger_profit", specs, reader)
 
 
 def import_projects(engine: Engine, reader: Any, *, specs: tuple[TableSpec, ...] = PROJECT_SPECS) -> dict[str, int]:

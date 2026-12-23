@@ -16,11 +16,8 @@ are inserted into ``notify.outbox`` with ``mode=shadow`` and the legacy namespac
 delivery attempt is used.  In ``live`` the same rows are inserted with ``mode=live``
 and are delivered by ``notify.send`` under its kill switch/retry policy.
 
-Contract note: 3.6 literally pages a 15:40 run that has been ``running`` for more than
-8 minutes.  The legacy ``defer_until_retry`` keeps both ``running`` and
-``running_timeout`` quiet until 15:48; C7 compares qp against the legacy outbox, so this
-module follows the legacy deferral and records the divergence rather than inventing an
-extra 15:40 page.
+At 15:40, ``defer_until_retry`` defers both ``running`` and ``running_timeout``
+notifications until the 15:48 retry.
 """
 
 from __future__ import annotations

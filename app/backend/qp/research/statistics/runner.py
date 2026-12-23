@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
 from qp.research.freeze import FrozenDataset
-from qp.research.freeze.source import sha256_file
 from qp.research.validation.common import as_dataset, normalize_value
 from qp.research.validation.expected import (
     expected_c3_keys,
@@ -25,7 +26,7 @@ from .common import (
     canonical_report_sha256,
     statistics_code_version,
 )
-from .engine import analyze_recomputation_report, validate_recomputation_report
+from .engine import analyze_recomputation_report
 from .errors import StatisticsInputError
 
 
@@ -120,6 +121,20 @@ def _expected_key_sets(handle: FrozenDataset) -> dict[str, list[tuple[Any, ...]]
     }
 
 
+def _report_identity(report: dict[str, Any], path: Path | None) -> dict[str, str]:
+    identity = {"content_sha256": canonical_report_sha256(report)}
+    if path is not None:
+        raw = path.read_bytes()
+        try:
+            saved = json.loads(raw)
+        except ValueError as exc:
+            raise StatisticsInputError("recomputation report file is not valid JSON") from exc
+        if not isinstance(saved, dict) or canonical_report_sha256(saved) != identity["content_sha256"]:
+            raise StatisticsInputError("recomputation report file differs from the analyzed content")
+        identity.update(path=str(path), file_sha256=hashlib.sha256(raw).hexdigest())
+    return identity
+
+
 def run_statistical_validation(
     dataset: FrozenDataset | Path | str,
     recompute_report: dict[str, Any],
@@ -129,13 +144,9 @@ def run_statistical_validation(
     permutation_n: int = PERMUTATION_N,
 ) -> dict[str, Any]:
     handle = as_dataset(dataset)
-    base_dir = Path(recompute_report_path).resolve().parent if recompute_report_path is not None else None
-    expected_keys = _expected_key_sets(handle)
-    validate_recomputation_report(
-        recompute_report,
-        expected_keys=expected_keys,
-        report_base_dir=base_dir,
-    )
+    path = Path(recompute_report_path) if recompute_report_path is not None else None
+    if not isinstance(recompute_report, dict):
+        raise StatisticsInputError("recomputation report must be a JSON object")
     reported_dataset = recompute_report.get("dataset")
     if not isinstance(reported_dataset, dict):
         raise StatisticsInputError("recomputation report lacks dataset metadata")
@@ -148,12 +159,15 @@ def run_statistical_validation(
     expected_window = normalize_value(handle.manifest["parameters"]["research_window"])
     if normalize_value(reported_dataset.get("research_window")) != expected_window:
         raise StatisticsInputError("recomputation research_window differs from the frozen dataset")
+    identity = _report_identity(recompute_report, path)
+    # analyze_recomputation_report verifies and binds the detail rows once, before
+    # any statistical computation, including for callers without a report path.
     analysis = analyze_recomputation_report(
         recompute_report,
         bootstrap_n=bootstrap_n,
         permutation_n=permutation_n,
-        expected_keys=expected_keys,
-        report_base_dir=base_dir,
+        expected_keys=_expected_key_sets(handle),
+        report_base_dir=path.resolve().parent if path is not None else None,
     )
     survivorship = _survivorship_audit(handle)
     analysis["results"]["dataset_audits"] = {"survivorship_bias": survivorship}
@@ -171,7 +185,7 @@ def run_statistical_validation(
     if not survivorship["passed"]:
         analysis["summary"]["warnings"].append("survivorship_bias_risk_detected_static_current_pool")
     recompute_input: dict[str, Any] = {
-        "content_sha256": canonical_report_sha256(recompute_report),
+        **identity,
         "dataset_id": recompute_report["dataset"]["dataset_id"],
         "dataset_manifest_sha256": recompute_report["dataset"]["manifest_sha256"],
         "verification": {
@@ -187,10 +201,6 @@ def run_statistical_validation(
             if case in recompute_report["verification"]
         },
     }
-    if recompute_report_path is not None:
-        path = Path(recompute_report_path)
-        recompute_input["path"] = str(path)
-        recompute_input["file_sha256"] = sha256_file(path)
     report = {
         "format": STATISTICS_FORMAT,
         "schema_version": STATISTICS_SCHEMA_VERSION,

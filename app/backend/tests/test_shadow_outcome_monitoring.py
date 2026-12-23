@@ -22,6 +22,7 @@ from qp.models.notify import Outbox
 from qp.models.ops import JobRun
 from qp.models.signals import EodRun, ShadowOutcome, ShadowSignal
 from qp.signals import shadow
+from qp.signals.outcomes import OutcomeSettings
 
 JOB = "signals.shadow_outcomes"
 NOW = dt.datetime.combine(SESSIONS[4], dt.time(16, 15), tzinfo=overview.CST)
@@ -152,6 +153,44 @@ def test_confirmed_interior_suspension_is_still_unfilled(engine, sample, monkeyp
     with Session(engine) as session:
         row = session.scalars(select(ShadowOutcome).where(ShadowOutcome.horizon_sessions == 3)).one()
         assert row.fill_status == "unfilled" and row.fill_reason == "exit_bar_missing_or_suspended"
+
+
+@pytest.mark.parametrize("backup_ok", [False, True])
+@pytest.mark.parametrize("benchmark", [BENCHMARK, CODE])
+def test_shadow_uses_friday_close_for_monday_exit_or_waits_for_repair(engine, sample, backup_ok, benchmark):
+    feed, _ = sample
+    friday, monday = SESSIONS[3:5]
+    assert friday.weekday() == 4 and monday.weekday() == 0
+    feed.bars[CODE][4] = bar(friday, open_=11, close=11)
+    feed.bars[CODE][5] = bar(monday, open_=9.9, close=9.9)
+    calls = []
+
+    def primary(code, days):
+        return [row for row in feed.bars[code] if code != CODE or row.date != friday]
+
+    def backup(code, days):
+        calls.append(code)
+        rows = feed.bars[code].copy()
+        if not backup_ok:
+            rows[4] = replace(rows[4], high=0)
+        return rows
+
+    fetcher = KlineFetcher(sources=[("primary", primary), ("backup", backup)], wait_seconds=0)
+    with Session(engine) as db:
+        settings = OutcomeSettings(benchmark_code=benchmark)
+        result = shadow.collect(db, as_of=monday, fetcher=fetcher, settings=settings)
+        assert calls == [CODE]
+        assert result["benchmark_source"] == ("backup" if benchmark == CODE and backup_ok else "primary")
+        assert result["ok"] is backup_ok and result["failed"] == 0
+        rows = {row.horizon_sessions: row for row in db.scalars(select(ShadowOutcome))}
+        assert rows[1].fill_status == rows[3].fill_status == "filled"
+        if backup_ok:
+            assert rows[5].fill_reason == "limit_down_no_executable_liquidity" and rows[5].net_return is None
+        else:
+            assert 5 not in rows and result["coverage"]["missing"] == 1
+            assert result["waiting_data"] == result["data_gap_count"] == 1
+            gap = result["data_gaps"][0]
+            assert (gap["horizon"], gap["date"], gap["sides"]) == (5, friday.isoformat(), ["previous_close"])
 
 
 @pytest.mark.parametrize("omitted", [3, 5])

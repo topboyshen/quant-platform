@@ -1,0 +1,613 @@
+{
+  "2026-08-21": {
+    "risk_level": "growth_blocked",
+    "cases": [
+      {
+        "data_status": "ok",
+        "signals": [],
+        "expected": {
+          "decision_state": "no_trigger",
+          "risk_action": "not_applicable",
+          "reason_code": "signal_not_triggered",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "159915",
+          "510300",
+          "510500",
+          "512000",
+          "512170",
+          "512480",
+          "512890",
+          "513180",
+          "588000"
+        ]
+      },
+      {
+        "data_status": "ok",
+        "signals": [
+          {
+            "signal_type": "weekly_macd_golden_cross",
+            "period": "W"
+          }
+        ],
+        "expected": {
+          "decision_state": "allowed",
+          "risk_action": "allowed",
+          "reason_code": "signal_allowed",
+          "raw_trigger_count": 1
+        },
+        "codes": [
+          "518880"
+        ]
+      }
+    ]
+  },
+  "2026-08-27": {
+    "risk_level": "growth_blocked",
+    "cases": [
+      {
+        "data_status": "ok",
+        "signals": [],
+        "expected": {
+          "decision_state": "no_trigger",
+          "risk_action": "not_applicable",
+          "reason_code": "signal_not_triggered",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "159915",
+          "510300",
+          "510500",
+          "512170",
+          "512480",
+          "512890",
+          "513180",
+          "588000"
+        ]
+      },
+      {
+        "data_status": "ok",
+        "signals": [
+          {
+            "signal_type": "volume_breakout_ma60",
+            "period": "D"
+          }
+        ],
+        "expected": {
+          "decision_state": "allowed",
+          "risk_action": "allowed",
+          "reason_code": "signal_allowed",
+          "raw_trigger_count": 1
+        },
+        "codes": [
+          "512000"
+        ]
+      },
+      {
+        "data_status": "ok",
+        "signals": [
+          {
+            "signal_type": "weekly_macd_golden_cross",
+            "period": "W"
+          }
+        ],
+        "expected": {
+          "decision_state": "allowed",
+          "risk_action": "allowed",
+          "reason_code": "signal_allowed",
+          "raw_trigger_count": 1
+        },
+        "codes": [
+          "518880"
+        ]
+      }
+    ]
+  },
+  "2026-09-24": {
+    "risk_level": "growth_blocked",
+    "cases": [
+      {
+        "data_status": "ok",
+        "signals": [],
+        "expected": {
+          "decision_state": "no_trigger",
+          "risk_action": "not_applicable",
+          "reason_code": "signal_not_triggered",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "159915",
+          "510300",
+          "510500",
+          "512000",
+          "512170",
+          "512480",
+          "512890",
+          "513180",
+          "518880",
+          "588000"
+        ]
+      }
+    ]
+  },
+  "2026-10-23": {
+    "risk_level": "critical",
+    "cases": [
+      {
+        "data_status": "failed",
+        "signals": [],
+        "expected": {
+          "decision_state": "data_failed",
+          "risk_action": "not_applicable",
+          "reason_code": "trend_data_unavailable",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "159611",
+          "159755",
+          "159819",
+          "159869",
+          "159870",
+          "159901",
+          "159915",
+          "159920",
+          "159928",
+          "159941",
+          "159949",
+          "159985",
+          "510050",
+          "510880",
+          "512000",
+          "512010",
+          "512050",
+          "512100",
+          "512170",
+          "512200",
+          "512400",
+          "512480",
+          "512660",
+          "512690",
+          "512800",
+          "512890",
+          "512980",
+          "513050",
+          "513180",
+          "513500",
+          "513520",
+          "515050",
+          "515080",
+          "515220",
+          "515880",
+          "518880",
+          "562500",
+          "588000"
+        ]
+      },
+      {
+        "data_status": "ok",
+        "signals": [],
+        "expected": {
+          "decision_state": "no_trigger",
+          "risk_action": "not_applicable",
+          "reason_code": "signal_not_triggered",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "510300",
+          "510500"
+        ]
+      }
+    ]
+  },
+  "2026-10-27": {
+    "risk_level": "critical",
+    "cases": [
+      {
+        "data_status": "ok",
+        "signals": [],
+        "expected": {
+          "decision_state": "no_trigger",
+          "risk_action": "not_applicable",
+          "reason_code": "signal_not_triggered",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "159611",
+          "159755",
+          "159819",
+          "159869",
+          "159870",
+          "159901",
+          "159915",
+          "159920",
+          "159928",
+          "159941",
+          "159949",
+          "159985",
+          "510050",
+          "510300",
+          "510500",
+          "510880",
+          "512000",
+          "512010",
+          "512050",
+          "512100",
+          "512170",
+          "512200",
+          "512400",
+          "512480",
+          "512660",
+          "512690",
+          "512800",
+          "512890",
+          "512980",
+          "513050",
+          "513180",
+          "513500",
+          "513520",
+          "515050",
+          "515080",
+          "515220",
+          "515880",
+          "518880",
+          "562500",
+          "588000"
+        ]
+      }
+    ]
+  },
+  "2026-11-03": {
+    "risk_level": "critical",
+    "cases": [
+      {
+        "data_status": "ok",
+        "signals": [],
+        "expected": {
+          "decision_state": "no_trigger",
+          "risk_action": "not_applicable",
+          "reason_code": "signal_not_triggered",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "159611",
+          "159755",
+          "159819",
+          "159869",
+          "159870",
+          "159901",
+          "159915",
+          "159920",
+          "159928",
+          "159941",
+          "159949",
+          "159985",
+          "510050",
+          "510300",
+          "510500",
+          "510880",
+          "512000",
+          "512010",
+          "512050",
+          "512100",
+          "512170",
+          "512200",
+          "512400",
+          "512480",
+          "512660",
+          "512690",
+          "512800",
+          "512890",
+          "512980",
+          "513050",
+          "513180",
+          "513500",
+          "513520",
+          "515050",
+          "515080",
+          "515220",
+          "515880",
+          "518880",
+          "562500",
+          "588000"
+        ]
+      }
+    ]
+  },
+  "2026-11-09": {
+    "risk_level": "critical",
+    "cases": [
+      {
+        "data_status": "ok",
+        "signals": [],
+        "expected": {
+          "decision_state": "no_trigger",
+          "risk_action": "not_applicable",
+          "reason_code": "signal_not_triggered",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "159611",
+          "159755",
+          "159819",
+          "159870",
+          "159901",
+          "159915",
+          "159920",
+          "159928",
+          "159941",
+          "159949",
+          "159985",
+          "510050",
+          "510300",
+          "510500",
+          "510880",
+          "512000",
+          "512010",
+          "512050",
+          "512100",
+          "512170",
+          "512200",
+          "512400",
+          "512480",
+          "512660",
+          "512690",
+          "512800",
+          "512890",
+          "512980",
+          "513180",
+          "513500",
+          "513520",
+          "515050",
+          "515080",
+          "515220",
+          "515880",
+          "518880",
+          "562500",
+          "588000"
+        ]
+      },
+      {
+        "data_status": "ok",
+        "signals": [
+          {
+            "signal_type": "weekly_macd_golden_cross",
+            "period": "W"
+          }
+        ],
+        "expected": {
+          "decision_state": "blocked",
+          "risk_action": "blocked",
+          "reason_code": "macro_risk_blocked",
+          "raw_trigger_count": 1
+        },
+        "codes": [
+          "159869",
+          "513050"
+        ]
+      }
+    ]
+  },
+  "2026-11-10": {
+    "risk_level": "critical",
+    "cases": [
+      {
+        "data_status": "ok",
+        "signals": [],
+        "expected": {
+          "decision_state": "no_trigger",
+          "risk_action": "not_applicable",
+          "reason_code": "signal_not_triggered",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "159611",
+          "159755",
+          "159819",
+          "159870",
+          "159901",
+          "159915",
+          "159920",
+          "159928",
+          "159941",
+          "159949",
+          "159985",
+          "510050",
+          "510300",
+          "510500",
+          "510880",
+          "512000",
+          "512010",
+          "512050",
+          "512100",
+          "512170",
+          "512200",
+          "512400",
+          "512480",
+          "512660",
+          "512690",
+          "512800",
+          "512890",
+          "512980",
+          "513180",
+          "513500",
+          "513520",
+          "515050",
+          "515080",
+          "515220",
+          "515880",
+          "518880",
+          "562500",
+          "588000"
+        ]
+      },
+      {
+        "data_status": "ok",
+        "signals": [
+          {
+            "signal_type": "weekly_macd_golden_cross",
+            "period": "W"
+          }
+        ],
+        "expected": {
+          "decision_state": "blocked",
+          "risk_action": "blocked",
+          "reason_code": "macro_risk_blocked",
+          "raw_trigger_count": 1
+        },
+        "codes": [
+          "159869",
+          "513050"
+        ]
+      }
+    ]
+  },
+  "2026-11-11": {
+    "risk_level": "critical",
+    "cases": [
+      {
+        "data_status": "ok",
+        "signals": [],
+        "expected": {
+          "decision_state": "no_trigger",
+          "risk_action": "not_applicable",
+          "reason_code": "signal_not_triggered",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "159611",
+          "159755",
+          "159819",
+          "159870",
+          "159901",
+          "159915",
+          "159920",
+          "159928",
+          "159941",
+          "159949",
+          "159985",
+          "510050",
+          "510300",
+          "510500",
+          "510880",
+          "512000",
+          "512010",
+          "512050",
+          "512100",
+          "512170",
+          "512200",
+          "512400",
+          "512480",
+          "512660",
+          "512690",
+          "512800",
+          "512890",
+          "512980",
+          "513180",
+          "513500",
+          "513520",
+          "515050",
+          "515080",
+          "515220",
+          "515880",
+          "518880",
+          "562500",
+          "588000"
+        ]
+      },
+      {
+        "data_status": "ok",
+        "signals": [
+          {
+            "signal_type": "weekly_macd_golden_cross",
+            "period": "W"
+          }
+        ],
+        "expected": {
+          "decision_state": "blocked",
+          "risk_action": "blocked",
+          "reason_code": "macro_risk_blocked",
+          "raw_trigger_count": 1
+        },
+        "codes": [
+          "159869",
+          "513050"
+        ]
+      }
+    ]
+  },
+  "2026-11-12": {
+    "risk_level": "growth_blocked",
+    "cases": [
+      {
+        "data_status": "ok",
+        "signals": [],
+        "expected": {
+          "decision_state": "no_trigger",
+          "risk_action": "not_applicable",
+          "reason_code": "signal_not_triggered",
+          "raw_trigger_count": 0
+        },
+        "codes": [
+          "159611",
+          "159755",
+          "159819",
+          "159870",
+          "159901",
+          "159915",
+          "159920",
+          "159928",
+          "159941",
+          "159949",
+          "159985",
+          "510050",
+          "510300",
+          "510500",
+          "510880",
+          "512000",
+          "512010",
+          "512050",
+          "512100",
+          "512170",
+          "512200",
+          "512400",
+          "512480",
+          "512660",
+          "512690",
+          "512800",
+          "512890",
+          "512980",
+          "513180",
+          "513500",
+          "513520",
+          "515050",
+          "515080",
+          "515220",
+          "515880",
+          "518880",
+          "562500",
+          "588000"
+        ]
+      },
+      {
+        "data_status": "ok",
+        "signals": [
+          {
+            "signal_type": "weekly_macd_golden_cross",
+            "period": "W"
+          }
+        ],
+        "expected": {
+          "decision_state": "blocked",
+          "risk_action": "blocked",
+          "reason_code": "macro_risk_blocked",
+          "raw_trigger_count": 1
+        },
+        "codes": [
+          "159869",
+          "513050"
+        ]
+      }
+    ]
+  }
+}

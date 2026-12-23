@@ -1,5 +1,5 @@
 [Unit]
-Description=quant-platform M5 research R1-R10 comparison (daily 18:10)
+Description=quant-platform M5 research comparison (daily 18:10)
 
 [Timer]
 OnCalendar=*-*-* 18:10:00 Asia/Shanghai

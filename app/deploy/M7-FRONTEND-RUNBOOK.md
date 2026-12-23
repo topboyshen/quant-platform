@@ -56,13 +56,13 @@ curl -fsS -o /dev/null -w '%{http_code}\n' https://<host>/next/api/health # 200
 | 6 | 行情 · 覆盖 | `/next/market/coverage` | 覆盖率 |
 | 7 | 行情 · 导入 | `/next/market/imports` | 导入对账 |
 | 8 | 研究 · 回测 | `/next/research` | 列表 + 详情抽屉 |
-| 9 | 研究 · 盈利 | `/next/research/profit` | 运行 + picks |
+| 9 | 研究 · ETF 评分 | `/next/research/etf-score` | 20 日与 5 日评分快照切换 |
 | 10 | 研究 · AI | `/next/research/ai` | 任务/对话 + 消息 |
 | 11 | 研究 · 项目 | `/next/research/projects` | 项目/分支 |
 | 12 | 信号 · 运行 | `/next/signals` | 运行 + 决策 |
 | 13 | 信号 · 趋势 | `/next/signals/trends` | 日期查询 |
 | 14 | 信号 · 结果 | `/next/signals/outcomes` | 收益/超额 |
-| 15 | 信号 · 对比 | `/next/signals/compare` | 影子报告/差异 |
+| 15 | 信号 · 策略对比 | `/next/signals/strategy` | 20 日归因分组、样本门槛与基线筛选 |
 | 16 | 报告 · 中心 | `/next/reports` | 类型筛选 + 正文/来源 |
 | 17 | 报告 · 投递 | `/next/reports/deliveries` | 发送与回执分列 |
 | 18 | 运维 | `/next/ops` 等 8 页 | 既有 M2 页面 |
