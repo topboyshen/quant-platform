@@ -22,9 +22,14 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from sqlalchemy import delete  # noqa: E402
+from sqlalchemy import delete, update  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
+from qp.auth.sessions import create_service_token  # noqa: E402
+from qp.models.core import ServiceToken  # noqa: E402
+from qp.models.market import TradingDay  # noqa: E402
+from qp.models.ops import JobRun  # noqa: E402
+from qp.models.research import EtfScore, EtfScoreRun  # noqa: E402
 from qp.models.signals import (  # noqa: E402
     DecisionOutcome,
     EodRun,
@@ -36,6 +41,7 @@ from qp.models.signals import (  # noqa: E402
 FIXTURE_FORMAT = "qp-e2e-acceptance-fixture"
 FIXTURE_SCHEMA_VERSION = "1.0"
 
+SCOPE_NAME = "qp-e2e-research-only"
 RUN_IDS = (880001, 880002)
 DECISION_IDS = (880101, 880102, 880103, 880104, 880105, 880106)
 OUTCOME_IDS = (880201, 880202, 880203, 880204, 880205, 880206, 880207, 880208)
@@ -732,6 +738,11 @@ def assert_isolated_test_database(bind: Any) -> None:
 
 def cleanup_e2e_fixture(session: Session) -> None:
     assert_isolated_test_database(session.get_bind())
+    session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.source == "qp-e2e-overview"))
+    session.execute(delete(ServiceToken).where(ServiceToken.name == SCOPE_NAME))
+    session.execute(delete(JobRun).where(JobRun.id.in_([880500, 880501, 880502])))
+    session.execute(delete(JobRun).where(JobRun.job_name == "ops.e2e_noise", JobRun.id.between(881000, 881500)))
+    session.execute(delete(EtfScoreRun).where(EtfScoreRun.id.in_([880605, 880620])))
     session.execute(delete(RuleShadowOutcome).where(RuleShadowOutcome.id.in_(RULE_OUTCOME_IDS)))
     session.execute(delete(RuleShadowSignal).where(RuleShadowSignal.id.in_(RULE_SIGNAL_IDS)))
     session.execute(delete(DecisionOutcome).where(DecisionOutcome.id.in_(OUTCOME_IDS)))
@@ -743,6 +754,65 @@ def cleanup_e2e_fixture(session: Session) -> None:
 def seed_e2e_fixture(session: Session) -> None:
     assert_isolated_test_database(session.get_bind())
     cleanup_e2e_fixture(session)
+    # Pin the overview's last open day without replacing an existing calendar.
+    day = RUN_ROWS[-1]["decision_date"]
+    if session.get(TradingDay, ("qp", day)) is None:
+        session.add(TradingDay(origin="qp", date=day, source="qp-e2e-overview", is_open=True))
+    start = dt.datetime(2025, 5, 7, 10, 10, tzinfo=UTC)
+    before, after = start - dt.timedelta(minutes=1), start + dt.timedelta(minutes=1)
+    session.add(
+        JobRun(
+            id=880500,
+            job_name="market.health",
+            started_at=before,
+            finished_at=before,
+            trigger="timer",
+            status="failed",
+            result={},
+        )
+    )
+    session.add_all(
+        JobRun(
+            id=881000 + i,
+            job_name="ops.e2e_noise",
+            started_at=after,
+            finished_at=after,
+            trigger="timer",
+            status="succeeded",
+            result={},
+        )
+        for i in range(501)
+    )
+    for number, name, result in (
+        (880501, "market.health", {"checks": {"e2e_coverage": "ok"}}),
+        (880502, "research.compare", {"business_overall": "PASS", "notification_overall": "FAIL"}),
+    ):
+        session.add(
+            JobRun(
+                id=number,
+                job_name=name,
+                started_at=start,
+                finished_at=start,
+                trigger="timer",
+                status="succeeded",
+                result=result,
+            )
+        )
+    for horizon in (5, 20):
+        run_id = 880600 + horizon
+        session.add(
+            EtfScoreRun(
+                id=run_id,
+                model_version=f"e2e-model-{horizon}d",
+                model_sha256="a" * 64,
+                label_horizon=horizon,
+                data_cutoff=day - dt.timedelta(days=int(horizon == 5)),
+            )
+        )
+        session.flush()
+        session.add(
+            EtfScore(run_id=run_id, code="510300", name=f"e2e-row-{horizon}d", eligible=True, rank=1, score=0.02)
+        )
     session.add_all([EodRun(**row) for row in RUN_ROWS])
     session.flush()
     session.add_all([TargetDecision(**row) for row in DECISION_ROWS])
@@ -754,10 +824,15 @@ def seed_e2e_fixture(session: Session) -> None:
     session.commit()
 
 
-def write_fixture(path: Path) -> Path:
+def write_fixture(path: Path, *, scoped_token: str | None = None) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = (json.dumps(build_fixture(), ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fixture = build_fixture()
+    if scoped_token:
+        fixture["research_token"] = scoped_token
+        path.touch(mode=0o600)
+        path.chmod(0o600)
+    payload = (json.dumps(fixture, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
     path.write_bytes(payload)
     return path
 
@@ -778,13 +853,23 @@ def main(argv: list[str] | None = None) -> int:
     except RuntimeError as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 1
+    scoped_token = None
     with Session(engine) as session:
         if args.seed:
             seed_e2e_fixture(session)
+            if args.out:
+                scoped_token = create_service_token(session, SCOPE_NAME, ["research:read"])
+                session.flush()
+                session.execute(
+                    update(ServiceToken)
+                    .where(ServiceToken.name == SCOPE_NAME)
+                    .values(expires_at=dt.datetime.now(UTC) + dt.timedelta(minutes=30))
+                )
+                session.commit()
         elif args.cleanup:
             cleanup_e2e_fixture(session)
     if args.out is not None:
-        write_fixture(args.out)
+        write_fixture(args.out, scoped_token=scoped_token)
     print(json.dumps({"ok": True, "seeded": args.seed, "out": str(args.out) if args.out else None}))
     return 0
 

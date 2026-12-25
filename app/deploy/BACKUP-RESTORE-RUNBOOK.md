@@ -1,6 +1,6 @@
 # 备份与恢复 Runbook
 
-状态：**已执行恢复演练（2026-11-23 10:52/10:53 CST，本地 + 异地副本，DB/API；2026-11-25 22:21 CST 隔离宿主 MS02u 从 Quant-Server 异地副本恢复到登录页，分段合计约 19s，PASS）**；异地副本已启用（Quant-Server 推送 + Mac 每日拉取）。
+**每天 03:50 在本机备份，04:15 在本机发布供 Unraid 拉取的文件。** 季度首日 04:30 的恢复演练使用本机日备。只有接收设备上的实存文件通过核对后，才能登记异机副本。下方历史演练记录仅反映当时的恢复结果。
 
 ## 1. 备份
 
@@ -14,6 +14,8 @@
 
 `ops.backup` 在同目录写入权限为 0600 的临时文件，完整解码归档并计算 SHA-256 后原子改名。健康检查按修改时间从新到旧完整解码每日及发布前的 `qp-*.dump`。最近可读归档超过 24 小时或无可读归档时触发现有健康告警。可用 `QP_BACKUP_MAX_AGE_HOURS` 配置更短阈值。
 
+`qp-backup.timer` 按 `Asia/Shanghai` 调度。`ops.backup` 按进程本地时间生成文件名，部署时确认主机时区或备份服务的 `TZ=Asia/Shanghai`。正式日备要求任务在北京时间 03:50 这一分钟内开始，文件名的北京时间落在回执起止时间内。时区错位、延迟到 03:51 或手工补档均不得冒充该日定时备份。此时复核调度与时区，保留原文件及回执，按缺口处理，不改名补证。
+
 手工补一份（当天 dedup 已存在时）：
 
 ```bash
@@ -25,18 +27,41 @@ sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
 
 脚本：`app/deploy/bin/qp-restore-drill`（生产实际执行路径 `/usr/local/sbin/qp-restore-drill`，由 `qp-restore-drill.service` 以 root 调用；发布目录副本为 `/opt/qp/current/deploy/bin/qp-restore-drill`）。
 
-```bash
-# 正式日备演练（默认）：从对照库只读查询最近一次定时备份回执并核验
-sudo /usr/local/sbin/qp-restore-drill \
-  --out /home/ubuntu/qp-restore-drill-$(date +%F)/report.txt
-# 用可信系统单独导出的回执（可作为替代回执来源；配合 --dump 校验指定副本）
-sudo /usr/local/sbin/qp-restore-drill --backup-receipt /path/backup-job.json --out ...
-# 手工、历史或发布前副本：只做结构 + 恢复点演练，不冒充正式日备
-sudo /usr/local/sbin/qp-restore-drill --dump /path/to/copy.dump --out ...
-# 仅结构验收（不运行验收门）：结构通过时 verdict=STRUCTURE_ONLY、退出码 0
-sudo /usr/local/sbin/qp-restore-drill --dump /path/to/copy.dump --skip-acceptance --out ...
-# 其他：--db <scratch>  --live qp  --release /opt/qp/current  --keep
+### 2.1 先确认两个 PostgreSQL 集群
+
+本版只接受本机 Unix socket。演练主机必须能访问只读对照集群及另一套专用恢复集群。对照库须有对应版本的迁移、表和触发器。远程隔离宿主演练时先准备独立的对照基线，并从可信来源导出日备回执。不得把业务集群指定为恢复目标。
+
+在 `/etc/qp/restore-drill.env` 中显式填写以下四项。文件由 root 管理，权限 0600。下面的路径和端口仅为示例，换为现场核准值。不要将含凭据的业务环境文件当作演练配置。
+
+```ini
+QP_DRILL_LIVE_HOST=/run/postgresql
+QP_DRILL_LIVE_PORT=5432
+QP_DRILL_SCRATCH_HOST=/run/postgresql-drill
+QP_DRILL_SCRATCH_PORT=5433
 ```
+
+- 两端均需允许本机 `postgres` 读取 `pg_catalog.pg_control_system()`。对照查询强制只读。恢复端另需 `postgres` 建库和清理权限及预置的 `qp` 登录角色。恢复、迁移和验收通过同一恢复 socket 和端口运行。
+- 缺少配置、身份查询失败、两端 `system_identifier` 相同均阻止建库。同一集群的另一个库、socket 别名和物理克隆均不能通过。脚本启动时解析 socket 目录的规范路径。目录及 socket 须由可信管理员控制，演练期间保持固定。建库连接记录临时库 OID。恢复、迁移、结构检查和验收前分别复查集群及数据库身份，断开会话和删库时在操作连接内再次核对。若发生替换，停止演练，保留无法确认归属的数据库并人工核查。完整演练报告须同时保留 `live_system_identifier`、`scratch_system_identifier`、`scratch_database_oid` 和 `cluster_isolation=verified`。
+- 先复核 `systemctl cat qp-restore-drill.service qp-restore-drill.timer`、脚本摘要及两端身份。季度首日 04:30 默认验证本地 03:50 日备。若另验已取回的独立副本，须保留可信回执，在备份开始后 24 小时内完成正式核验，不用前一日已超龄文件替代。
+
+### 2.2 调用与结果
+
+```bash
+run_restore_drill() {
+  sudo bash -ec 'set -a; . /etc/qp/restore-drill.env; set +a; exec /usr/local/sbin/qp-restore-drill "$@"' qp-restore-drill "$@"
+}
+# 从只读对照库读取最新定时备份回执
+run_restore_drill --out /var/lib/qp/restore-drills/daily.txt
+# 指定副本并核对独立导出的正式回执，保留原始日备文件名
+run_restore_drill --dump /path/qp-YYYYMMDDTHHMMSS.dump --backup-receipt /path/backup-job.json --out /var/lib/qp/restore-drills/copy.txt
+# 手工、历史或发布前副本只做结构与恢复点演练
+run_restore_drill --dump /path/to/copy.dump --out /var/lib/qp/restore-drills/manual.txt
+# 仅结构验收
+run_restore_drill --dump /path/to/copy.dump --skip-acceptance --out /var/lib/qp/restore-drills/structure.txt
+# 可选参数 --db <scratch>  --live qp  --release /opt/qp/current  --keep
+```
+
+仓库内可独立复验。项目测试环境需安装 `pgserver` 和后端测试依赖。在 `app/backend` 执行 `python -m pytest -q --run-assets tests/test_restore_clusters.py tests/test_restore_drill_acceptance.py`。测试在临时目录创建两套 PostgreSQL 集群，用合成凭证完成实际的恢复、迁移、验收和清理。测试模拟系统用户切换及权限操作。现场另验实际副本、API、浏览器登录页与耗时。
 
 脚本执行以下步骤，全程不写生产库（只在 scratch 库恢复；结束时删除 scratch，`--keep` 除外，异常退出也会清理）：
 
@@ -50,10 +75,10 @@ sudo /usr/local/sbin/qp-restore-drill --dump /path/to/copy.dump --skip-acceptanc
 
 ### 实际执行路径同步与回退
 
-- 仓库源文件为 `app/deploy/bin/qp-restore-drill`，随 release 位于 `/opt/qp/current/deploy/bin/qp-restore-drill`；生产 systemd 实际执行 `/usr/local/sbin/qp-restore-drill`。发布或手工更新时先 `systemctl cat qp-restore-drill.service` 核对路径，再比较仓库、release 副本与 `/usr/local/sbin` 的 `sha256sum` 和 `bash -n`，备份旧脚本（如 `/usr/local/sbin/qp-restore-drill.pre-<date>`）后用临时文件 + `mv` 原子替换并核对摘要；回退时恢复旧脚本并核对摘要。只改脚本不需要修改 timer/service。
+- 仓库源文件为 `app/deploy/bin/qp-restore-drill`，随 release 位于 `/opt/qp/current/deploy/bin/qp-restore-drill`；生产 systemd 实际执行 `/usr/local/sbin/qp-restore-drill`。发布或手工更新时先 `systemctl cat qp-restore-drill.service` 核对路径，再比较仓库、release 副本与 `/usr/local/sbin` 的 `sha256sum` 和 `bash -n`，备份旧脚本（如 `/usr/local/sbin/qp-restore-drill.pre-<date>`）后用临时文件 + `mv` 原子替换并核对摘要；回退时恢复旧脚本并核对摘要。更新 `qp-restore-drill.service` 后重新加载单元并复核生效配置。回退时只恢复所需脚本和服务单元，禁止批量安装旧发布包中的推送、回查任务或其专用配置。若回到缺少集群身份阻断的版本，暂停自动恢复演练，保留本机日备和 Unraid 本机导出，待确认隔离后再恢复演练。
 - 脚本拒绝覆盖任何已存在的 `--db` 数据库，只删除本次新建的 scratch 库；演练和验证必须使用独立隔离 PostgreSQL 集群，禁止在生产或对照集群上运行。
 
-### 2026-11-14 演练记录
+### 历史演练记录
 
 | 时间 | dump | 结果 | 说明 |
 |---|---|---|---|
@@ -70,28 +95,24 @@ sudo /usr/local/sbin/qp-restore-drill --dump /path/to/copy.dump --skip-acceptanc
 `/home/ubuntu/qp-restore-drill-offsite-20261123/report.txt`（2026-11-23）；
 本地副本在 `qp-p0-restore-20261123/`。
 
-RTO 口径：这里是 scratch 库的**数据库恢复 + API 冷启动**（dump→restore→migrate→API health）；2026-11-25 的隔离宿主演练进一步覆盖静态页与浏览器登录页，分段合计约 19s。这仍不是整机重建 RTO；整机还需 OS/release venv、env/secrets、TLS、timers 与前端/外部 smoke。演练口径：异地副本 → 登录页 **≤ 15 分钟**；数据损失窗口 **≤ 1 个自然日**（每日 03:50 备份）。2026-11-23 的 DB 恢复 4–7s、升级 1s、API 1.65s 和 2026-11-25 的约 19s，都不能单独称为平台 RTO。
+RTO 口径：这里是 scratch 库的**数据库恢复 + API 冷启动**（dump→restore→migrate→API health）；2026-11-25 的隔离宿主演练进一步覆盖静态页与浏览器登录页，分段合计约 19s。这仍不是整机重建 RTO；整机还需 OS/release venv、env/secrets、TLS、timers 与前端/外部 smoke。目标是在已备环境中从取回副本到登录页 **≤ 15 分钟**，数据损失窗口 **≤ 1 个自然日**。异机数据损失窗口按最近已验收副本的快照时间计算，缺少接收证据时记为未验证。2026-11-23 的 DB 恢复 4–7s、升级 1s、API 1.65s 和 2026-11-25 的约 19s，都不能单独称为平台 RTO。
 
 结论：夜间 dump 在迁移之后需要先 `qp db upgrade` 再切流量；这是恢复流程的固定一步，已写入 §4。
 
-## 3. 异地副本
+## 3. 本机导出与 Unraid 实收
 
-`qp-offsite-push.service` 执行 `/usr/local/sbin/qp-offsite-push`。发布前用 `systemctl cat qp-offsite-push.service qp-backup.timer qp-job@ops.backup.service` 核对生效路径，留存当前脚本及摘要。安装本版 `app/deploy/bin/qp-offsite-push` 到实际执行路径并比对摘要。回滚时同时恢复旧脚本和切换前的 release，再核对两个入口。异地脚本先校验本地暂存副本，遇到损坏归档会跳过该文件并保留远端已有备份。
-
-- Quant-Server（`111.229.252.186`）`/home/ubuntu/qp-offsite-backups/`：生产 `qp-offsite-push.timer`
-  推送。2026-11-25 演练使用该副本，dump 的 sha256 与生产一致。
-- Mac `~/Library/Application Support/qp-offsite-backups/`（不放在 `~/Documents`：launchd 进程受 macOS TCC 限制）
-- Mac 调度：LaunchAgent `com.mirasim.qp-offsite-backup`，每天 09:20 拉取最新 dump，保留 14 份
-- Mac 脚本：`~/.local/bin/qp-offsite-backup.sh`；拉取后本地/远端 sha256 必须一致，否则失败退出
-- Mac 日志：`~/Library/Logs/qp-offsite-backup.log`
-- 手工验证（Mac）：
+`qp-unraid-publish.timer` 由主机单独管理。每天 04:15 导出到本机 `/var/lib/qp-unraid-pull/export/YYYYMMDD/`，供 Unraid 拉取。检查本机的定时任务、导出目录和摘要清单时，使用北京时间的备份日期。
 
 ```bash
-launchctl kickstart -k gui/$(id -u)/com.mirasim.qp-offsite-backup
-tail -5 ~/Library/Logs/qp-offsite-backup.log
+systemctl list-timers --all qp-backup.timer qp-unraid-publish.timer qp-restore-drill.timer
+systemctl show qp-job@ops.backup.service qp-unraid-publish.service -p Id -p Result -p ExecMainStartTimestamp -p ExecMainStatus
+day=$(TZ=Asia/Shanghai date +%Y%m%d)
+sudo bash -ec 'cd "$1" && sha256sum -c SHA256SUMS && sha256sum qp-*.dump' _ "/var/lib/qp-unraid-pull/export/$day"
 ```
 
-2026-11-14 22:42 实测：`up to date: qp-20261114T223756.dump`，exit 0，本地文件 4.0 MB。
+1. 核对两项服务的运行日期、结果和退出状态。确认导出的日备文件名、字节数及 SHA-256 与当日 `ops.backup` 定时回执一致。检查范围只包括本机导出的 dump、`recovery-info.txt` 和 `SHA256SUMS`。保留独立导出的正式日备回执。`recovery-info.txt` 不能替代该回执。
+2. 若要登记 Unraid 副本，在接收设备上读取实际落盘文件，重新核对文件名、大小、SHA-256 及对应定时回执。记录备份日期、核验时间和结果。无法核实时写明“本机导出成功，接收端未验证”，不得依据导出成功或历史拉取日志推定实收。
+3. 实际恢复能力按 §2 使用取回文件及独立回执另验。季度本机恢复、Unraid 落盘和取回恢复分别记录。
 
 ## 4. 灾难恢复（新主机或原主机重建）
 
@@ -105,17 +126,16 @@ sudo -u qp pg_restore --no-owner --exit-on-error -d qp /path/qp-YYYYMMDDTHHMMSS.
 # 4) 迁移到当前 head（备份可能早于最新 migration）
 cd /opt/qp/current/backend && sudo -u qp env QP_DATABASE_URL=postgresql+psycopg:///qp \
   /opt/qp/current/venv/bin/qp db upgrade
-# 5) 写入 /etc/qp/qp.env，启动 qp-api 与 timers
+# 5) 写入 /etc/qp/qp.env，启动 qp-api，定时任务保持停用
 # 6) 验收
 sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
   /opt/qp/current/venv/bin/qp signals acceptance --date <最后交易日>'
 ```
 
-验收后再开 timer；恢复副本上的 `qp signals acceptance` 不允许 FAIL。
+恢复副本上的 `qp signals acceptance` 不允许 FAIL。重建主机通过验收后按当前清单逐项启用获准的定时任务。演练主机不启用业务定时任务。
 
 ## 5. 边界
 
 - 演练只读生产、只写 scratch 库，结束即 `drop database`（`--keep` 可保留排查）。
 - dump 含用户密码哈希与通知正文，按机密对待：不入 git、不发聊天、不放到 `~/Documents`。
-- 异地副本至少有 Quant-Server 推送和 Mac 拉取两份；2026-11-25 演练只验证了
-  Quant-Server。任一份长期离线时，应确认另一份仍在更新。
+- 备份目录与导出目录位于同一主机。两者不能计作独立主机上的两份副本。2026-11-14 的 Mac 拉取记录和 2026-11-25 的异机演练均属于历史证据。

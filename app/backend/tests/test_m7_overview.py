@@ -695,7 +695,8 @@ def test_overview_same_day_failures_survive_newer_runs_after_holiday(engine, cli
             )
             session.commit()
             failed_id, recovered_id = failed.id, recovered.id
-        data = _get(client, engine, ["signals:read"])
+        assert not _get(client, engine, ["signals:read"])["same_day_failures"]
+        data = _get(client, engine, ["research:read"])
         assert data["business_date"] == business_day.isoformat()
         matched = [item for item in data["same_day_failures"] if item["run_id"] == failed_id]
         assert matched, data["same_day_failures"]
@@ -733,5 +734,131 @@ def test_overview_keeps_posthoc_result_out_of_natural_count(engine):
             assert sample["acceptance"] == "FAIL" and sample["run_quality"] == "failed" and not sample["natural_pass"]
             run.result = formal_result
             assert _recent_quality(session, DAY, NOW)[-1]["natural_pass"] is True
+    finally:
+        cleanup(engine)
+
+
+@pytest.mark.parametrize("noise", [0, 501])
+def test_recovered_failures_respect_scope_and_survive_same_day_traffic(engine, client, monkeypatch, noise):
+    monkeypatch.setattr("qp.api.overview._now", lambda: NOW)
+    cleanup(engine)
+    try:
+        with Session(engine) as session:
+            session.add(TradingDay(origin="qp", date=DAY, is_open=True, source="test"))
+            failed_id = _add_job(session, "market.health", {}, status="failed").id
+            _add_job(session, "market.health", {"verdict": "FAIL"})
+            recovered_id = _add_job(session, "market.health", {"checks": {"db": "ok"}}).id
+            session.add_all(
+                [
+                    JobRun(
+                        job_name="ops.unrelated",
+                        status="succeeded",
+                        trigger="timer",
+                        started_at=NOW,
+                        finished_at=NOW,
+                        result={},
+                    )
+                    for _ in range(noise)
+                ]
+            )
+            session.commit()
+        assert _get(client, engine, ["research:read"])["same_day_failures"] == []
+        for scope in ("market:read", "ops:read"):
+            visible = _get(client, engine, [scope])["same_day_failures"]
+            assert {item["run_id"]: item["recovered_by_run_id"] for item in visible}[failed_id] == recovered_id
+        with Session(engine) as session:
+            append_review(
+                session,
+                original_run_id=failed_id,
+                reviewer="test",
+                reason="seen",
+                fields={"same_day_failure": "acknowledged"},
+                now=NOW,
+            )
+            session.commit()
+        assert all(item["run_id"] != failed_id for item in _get(client, engine, ["market:read"])["same_day_failures"])
+        restricted = {"authorization": f"Bearer {_token(engine, ['research:read'])}"}
+        for url in ("/api/market/health", "/api/ops/job-runs"):
+            assert client.get(url, headers=restricted).status_code == 403
+    finally:
+        cleanup(engine)
+
+
+def test_overview_query_count_does_not_grow_per_day_or_snapshot(engine, client, monkeypatch):
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    monkeypatch.setattr("qp.api.overview._now", lambda: NOW)
+    cleanup(engine)
+    try:
+        seed(engine)
+        token = _token(engine, ["signals:read", "research:read"])
+
+        def measured():
+            queries = []
+
+            def count(conn, cursor, statement, *args):
+                if statement.lstrip().upper().startswith("SELECT"):
+                    queries.append(statement)
+
+            event.listen(Engine, "before_cursor_execute", count)
+            try:
+                res = client.get("/api/overview", headers={"authorization": f"Bearer {token}"})
+                assert res.status_code == 200
+                return len(queries), res.json()["recent_quality"]
+            finally:
+                event.remove(Engine, "before_cursor_execute", count)
+
+        before, one = measured()
+        with Session(engine) as session:
+            for i in range(1, 20):
+                prior = DAY - dt.timedelta(days=i)
+                session.add(TradingDay(origin="qp", date=prior, is_open=prior.weekday() < 5, source="test"))
+                for h in (5, 20):
+                    session.add(
+                        EtfScoreRun(
+                            model_version=f"past-{h}-{i}",
+                            model_sha256="a" * 64,
+                            data_cutoff=prior,
+                            label_horizon=h,
+                            metrics={},
+                            notes="test",
+                        )
+                    )
+                _add_job(session, "signals.test", {}, status="failed")
+                _add_job(session, "signals.test", {})
+            session.commit()
+        after, ten = measured()
+        assert len(ten) == 10 and ten[-1] == one[0]
+        print(f"overview SELECTs: {before} -> {after}")
+        assert 0 < after <= before + 1
+    finally:
+        cleanup(engine)
+
+
+def test_evidence_is_bound_to_scope_job_and_snapshot(engine, client, monkeypatch):
+    monkeypatch.setattr("qp.api.overview._now", lambda: NOW)
+    cleanup(engine)
+    try:
+        seed(engine)
+        market = {"authorization": f"Bearer {_token(engine, ['market:read'])}"}
+        research = {"authorization": f"Bearer {_token(engine, ['research:read'])}"}
+        card = client.get("/api/overview", headers=market).json()["modules"]["market"]
+        job_id = card["evidence"]["job_run_id"]
+        path = f"/api/overview/evidence/market/{job_id}"
+        assert client.get(path, headers=research).status_code == 403
+        assert client.get(f"/api/overview/evidence/research/{job_id}", headers=research).status_code == 404
+        with Session(engine) as s:
+            _add_job(s, "market.health", {"checks": {"db": "failed"}})
+            job = _add_job(s, "research.compare", {"overall": "FAIL", "files": ["private"]})
+            s.commit()
+            compare_id = job.id
+        assert client.get(path, headers=market).json()["checks"]["db"] == "ok"
+        data = client.get(f"/api/overview/evidence/research/{compare_id}", headers=research).json()
+        assert data["checks"] == {"overall": "FAIL"} and "private" not in str(data)
+        path = "/api/research/etf-score"
+        snapshot = client.get(f"{path}?horizon=5", headers=research).json()["run"]["id"]
+        assert client.get(f"{path}?run_id={snapshot}&horizon=20", headers=research).json()["run"] is None
+        assert client.get(f"{path}?run_id={snapshot}", headers=research).json()["run"]["label_horizon"] == 5
     finally:
         cleanup(engine)

@@ -30,6 +30,7 @@ from qp.models.signals import (
 )
 from qp.signals import shadow as shadow_channel
 from qp.signals.chain_base import scheduled_run, scheduled_run_filter, scheduled_run_ids
+from qp.signals.entry_basis import conflicting_decision_ids
 from qp.signals.eod import signal_key
 from qp.signals.universe import TARGETS
 
@@ -155,6 +156,9 @@ def _outcome_backlog(session: Session, today: dt.date) -> dict[str, Any]:
     return {
         "expected": expected,
         "actual": actual,
+        "entry_conflict_ids": conflicting_decision_ids(session, as_of=today, start=window_start, scheduled_only=True)
+        if allowed
+        else [],
         "short_days": detail[:10],
         "lookback_sessions": OUTCOME_LOOKBACK_SESSIONS,
         "window_start": window_start.isoformat() if window_start else None,
@@ -175,7 +179,32 @@ def execution_source(run: JobRun | None) -> str:
     return trigger or "unknown"
 
 
-def delivery_summary(session: Session, outbox: Outbox) -> dict[str, Any]:
+def delivery_summaries(session: Session, rows: list[Outbox]) -> dict[int, dict[str, Any]]:
+    """Batch the overview history without changing the delivery proof rules."""
+    if not rows:
+        return {}
+    grouped: dict[int, list[DeliveryAttempt]] = {row.id: [] for row in rows}
+    job_ids = {row.source_job_run_id for row in rows if row.source_job_run_id}
+    for attempt in session.scalars(
+        select(DeliveryAttempt)
+        .where(DeliveryAttempt.outbox_id.in_(list(grouped)))
+        .order_by(DeliveryAttempt.at, DeliveryAttempt.id)
+    ):
+        grouped[attempt.outbox_id].append(attempt)
+        sender = (attempt.detail or {}).get("send_job_run_id")
+        if type(sender) is int:
+            job_ids.add(sender)
+    jobs = {job.id: job for job in session.scalars(select(JobRun).where(JobRun.id.in_(job_ids)))}
+    return {row.id: delivery_summary(session, row, attempts=grouped[row.id], jobs=jobs) for row in rows}
+
+
+def delivery_summary(
+    session: Session,
+    outbox: Outbox,
+    *,
+    attempts: list[DeliveryAttempt] | None = None,
+    jobs: dict[int, JobRun] | None = None,
+) -> dict[str, Any]:
     """Describe how a live notification was delivered, including recovery mode.
 
     ``natural`` = first attempt succeeded from a scheduled run.  ``retry`` =
@@ -184,13 +213,18 @@ def delivery_summary(session: Session, outbox: Outbox) -> dict[str, Any]:
     the automatic budget.  Timing alone is never presented as proof of manual
     recovery for a known scheduled run.
     """
-    attempts = list(
-        session.scalars(
-            select(DeliveryAttempt)
-            .where(DeliveryAttempt.outbox_id == outbox.id)
-            .order_by(DeliveryAttempt.at, DeliveryAttempt.id)
+
+    def lookup(job_id: int) -> JobRun | None:
+        return session.get(JobRun, job_id) if jobs is None else jobs.get(job_id)
+
+    if attempts is None:
+        attempts = list(
+            session.scalars(
+                select(DeliveryAttempt)
+                .where(DeliveryAttempt.outbox_id == outbox.id)
+                .order_by(DeliveryAttempt.at, DeliveryAttempt.id)
+            )
         )
-    )
     max_attempts = get_settings().notify_max_attempts
 
     def number(attempt: DeliveryAttempt, index: int) -> int:
@@ -210,7 +244,7 @@ def delivery_summary(session: Session, outbox: Outbox) -> dict[str, Any]:
     gap_hours = None
     if last_ok is not None and outbox.created_at is not None:
         gap_hours = round((last_ok.at - outbox.created_at).total_seconds() / 3600, 2)
-    source_run = session.get(JobRun, outbox.source_job_run_id) if outbox.source_job_run_id else None
+    source_run = lookup(outbox.source_job_run_id) if outbox.source_job_run_id else None
     source = execution_source(source_run)
     source_known = source not in ("unknown", "test")
     heuristic_manual = bool(
@@ -220,7 +254,7 @@ def delivery_summary(session: Session, outbox: Outbox) -> dict[str, Any]:
     )
     last_detail = (last_ok.detail or {}) if last_ok is not None else {}
     send_run_id = last_detail.get("send_job_run_id")
-    send_run = session.get(JobRun, send_run_id) if type(send_run_id) is int else None
+    send_run = lookup(send_run_id) if type(send_run_id) is int else None
     send_source = execution_source(send_run) if send_run and send_run.job_name == "notify.send" else "unknown"
     message_id = last_detail.get("message_id")
     if not successes:
@@ -506,7 +540,20 @@ def evaluate(
 
     # A7 — matured allowed decisions have their outcome rows (global backlog)
     backlog = _outcome_backlog(session, today)
-    if backlog["expected"] == 0:
+    if conflicts := backlog["entry_conflict_ids"]:
+        checks.append(
+            _check(
+                "A7_outcomes",
+                "FAIL",
+                f"{len(conflicts)} allowed decisions have conflicting entry evidence across horizons",
+                expected=backlog["expected"],
+                actual=backlog["actual"],
+                entry_conflicts=len(conflicts),
+                entry_conflict_ids=conflicts[:10],
+                short_days=backlog["short_days"],
+            )
+        )
+    elif backlog["expected"] == 0:
         checks.append(_check("A7_outcomes", "PASS", "no matured horizon in the lookback window", expected=0, actual=0))
     else:
         ratio = backlog["actual"] / backlog["expected"]

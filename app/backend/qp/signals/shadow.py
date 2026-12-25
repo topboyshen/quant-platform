@@ -26,6 +26,7 @@ from qp.market.kline import KlineFetcher
 from qp.models.market import TradingDay
 from qp.models.signals import EodRun, ShadowOutcome, ShadowSignal, TargetDecision
 from qp.signals.chain_base import scheduled_run_ids
+from qp.signals.entry_basis import entry_conflict, entry_gaps
 from qp.signals.eod import now_cst
 from qp.signals.outcomes import (
     DEFAULT_HISTORY_DAYS,
@@ -277,7 +278,7 @@ def outcome_coverage(
     """Reconcile eligible scheduled decisions, their shadow copies and persisted horizons."""
     # Start at the source so a missed record job cannot silently shrink the denominator.
     # The decision ID distinguishes absent copies even when all their shadow IDs are NULL.
-    samples: dict[tuple[int, int | None], tuple[dt.date, dict[int, str]]] = {}
+    samples: dict[tuple[int, int | None], tuple[dt.date, dict[int, dict[str, Any]]]] = {}
     query = (
         select(
             TargetDecision.id,
@@ -285,6 +286,9 @@ def outcome_coverage(
             TargetDecision.decision_date,
             ShadowOutcome.horizon_sessions,
             ShadowOutcome.fill_status,
+            ShadowOutcome.fill_reason,
+            ShadowOutcome.entry_date,
+            ShadowOutcome.entry_price,
         )
         .select_from(TargetDecision)
         .join(EodRun, EodRun.run_id == TargetDecision.run_id)
@@ -294,14 +298,20 @@ def outcome_coverage(
     )
     if sample_ids is not None:
         query = query.where(ShadowSignal.id.in_(sample_ids))
-    for decision_id, sid, day, horizon, status in session.execute(query):
+    for decision_id, sid, day, horizon, status, reason, entry, price in session.execute(query):
         _, outcomes = samples.setdefault((decision_id, sid), (day, {}))
         if horizon is not None:
-            outcomes[horizon] = status
+            outcomes[horizon] = {
+                "fill_status": status,
+                "fill_reason": reason,
+                "entry_date": entry,
+                "entry_price": price,
+            }
     unrecorded = sorted(decision_id for decision_id, sid in samples if sid is None)
     upstream = {"unrecorded_samples": len(unrecorded), "unrecorded_decision_ids": unrecorded[:DETAIL_LIMIT]}
     calendar = _sample_calendar(session, (day for day, _ in samples.values()), as_of)
     expected = recorded = uncertain = 0
+    conflicted: list[int] = []
     oldest: dt.date | None = None
     for (_, sid), (day, outcomes) in samples.items():
         window = calendar.windows[day]
@@ -309,6 +319,8 @@ def outcome_coverage(
             if missing_by_id is not None and sid is not None:
                 missing_by_id[sid] = None
             continue
+        if sid is not None and entry_conflict(outcomes[h] for h in HORIZONS if h <= len(window) and h in outcomes):
+            conflicted.append(sid)
         missing: list[int] = []
         for horizon in HORIZONS:
             if horizon > len(window):
@@ -316,7 +328,7 @@ def outcome_coverage(
             expected += 1
             if horizon in outcomes:
                 recorded += 1
-                uncertain += int(outcomes[horizon] == "uncertain")
+                uncertain += int(outcomes[horizon]["fill_status"] == "uncertain")
             else:
                 due = window[horizon - 1]
                 oldest = min(oldest, due) if oldest else due
@@ -329,6 +341,8 @@ def outcome_coverage(
     return {
         **upstream,
         "calendar": calendar.status,
+        "entry_conflicts": len(conflicted),
+        "entry_conflict_ids": sorted(conflicted)[:DETAIL_LIMIT],
         "expected": expected if known else None,
         "recorded": recorded if known else None,
         "uncertain": uncertain if known else None,
@@ -342,9 +356,9 @@ def collection_ok(result: dict[str, Any]) -> bool:
     coverage = result.get("coverage")
     if result.get("ok") is False or result.get("benchmark_ok") is not True or result.get("failed"):
         return False
-    if isinstance(coverage, dict):
-        return coverage.get("missing") == 0
-    return not (result.get("data_gap_count") or result.get("waiting_data"))
+    if result.get("data_gap_count") or result.get("waiting_data"):
+        return False
+    return not isinstance(coverage, dict) or (coverage.get("missing") == 0 and not coverage.get("entry_conflicts"))
 
 
 def closed_through(now: dt.datetime, requested: dt.date | None = None) -> dt.date:
@@ -519,6 +533,14 @@ def _collect(
                 benchmark_rejections=benchmark.rejections,
                 data_gaps=gaps,
             )
+            if outcomes:
+                # Quotes can change without changing the open. Lock the
+                # parent even when no horizon existed at the first read.
+                session.execute(select(ShadowSignal.id).where(ShadowSignal.id == row.id).with_for_update())
+                recorded = session.scalars(select(ShadowOutcome).where(ShadowOutcome.shadow_id == row.id))
+                if entry_conflict([*recorded, *outcomes]):
+                    gaps.extend(entry_gaps(outcomes))
+                    outcomes = []
             for gap in gaps:
                 gap["decision_id"] = row.id
                 gap["code"] = row.code

@@ -15,7 +15,8 @@ from typing import Any
 import pyarrow as pa
 
 FORMAT_VERSION = "qp-research-freeze"
-SCHEMA_VERSION = "1.0"
+LEGACY_SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 
 TIMEZONE_NAME = "Asia/Shanghai"
 MARKET_CLOSE_HOUR = 15
@@ -41,6 +42,10 @@ PRICE_BASIS = {
 VISIBILITY_POLICY = {
     "timezone": TIMEZONE_NAME,
     "market_close": "15:00",
+    "universe": (
+        "Point-in-time reads require an explicit timezone-aware visible_at. "
+        "The cutoff also covers the snapshot close and all publication, availability and collection times."
+    ),
     "rule": (
         "Daily observations become visible at 15:00 Asia/Shanghai on their trade/effective date, "
         "stored as UTC timestamps. A weekly/daily event's first decision is visible at 15:00 "
@@ -310,6 +315,36 @@ TABLE_SCHEMAS: dict[str, TableSchema] = {
     ),
 }
 
+# Retain the original schema verbatim for immutable 1.0 bundles. A version
+# mismatch must never be resolved by inferring the schema from the file.
+LEGACY_TABLE_SCHEMAS = TABLE_SCHEMAS.copy()
+UNIVERSE_SOURCE_FIELDS = ("source", "source_name", "source_id", "provider", "vendor", "upstream_source")
+UNIVERSE_VERSION_FIELDS = (
+    "source_version",
+    "snapshot_version",
+    "snapshot_id",
+    "source_snapshot",
+    "source_revision",
+    "revision",
+    "version",
+)
+UNIVERSE_PUBLICATION_FIELDS = ("published_at",)
+UNIVERSE_AVAILABILITY_FIELDS = ("available_at", "source_available_at")
+UNIVERSE_COLLECTION_FIELDS = ("collected_at", "ingested_at", "observed_at", "fetched_at")
+UNIVERSE_TIME_FIELDS = UNIVERSE_PUBLICATION_FIELDS + UNIVERSE_AVAILABILITY_FIELDS + UNIVERSE_COLLECTION_FIELDS
+UNIVERSE_PROVENANCE_FIELDS = UNIVERSE_SOURCE_FIELDS + UNIVERSE_VERSION_FIELDS + UNIVERSE_TIME_FIELDS
+
+TABLE_SCHEMAS["universe"] = dataclasses.replace(
+    LEGACY_TABLE_SCHEMAS["universe"],
+    description="ETF membership history. Missing or late upstream evidence cannot establish a point-in-time pool.",
+    columns=LEGACY_TABLE_SCHEMAS["universe"].columns[:-1]
+    + _columns(
+        ("visible_at", TIMESTAMP, True, "Explicit visibility instant in UTC, unknown if missing or invalid."),
+        ("source_visible_at", STRING, True, "Original visible_at value before timestamp parsing."),
+        ("effective_visible_at", TIMESTAMP, True, "Latest of snapshot close and all attested visibility clocks."),
+        *((name, STRING, True, f"Original optional universe.{name} value.") for name in UNIVERSE_PROVENANCE_FIELDS),
+    ),
+)
 TABLE_ORDER: tuple[str, ...] = tuple(TABLE_SCHEMAS)
 
 
@@ -351,5 +386,5 @@ def normalize_as_of(value: Any) -> dt.datetime | None:
     raise TypeError(f"unsupported as_of value: {type(value)!r}")
 
 
-def field_definitions() -> dict[str, Any]:
-    return {name: TABLE_SCHEMAS[name].manifest_definition() for name in TABLE_ORDER}
+def field_definitions(schemas: dict[str, TableSchema] = TABLE_SCHEMAS) -> dict[str, Any]:
+    return {name: schemas[name].manifest_definition() for name in TABLE_ORDER}

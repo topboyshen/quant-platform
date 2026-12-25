@@ -14,7 +14,7 @@ from qp.research.experiments.common import (
     ensure_root_dir,
     write_immutable_bytes,
 )
-from qp.research.freeze import ExperimentStore
+from qp.research.freeze import ExperimentStore, open_frozen_dataset
 
 from .common import (
     CST,
@@ -35,6 +35,7 @@ from .common import (
     validate_trigger,
 )
 from .errors import DualEngineInputError, ObservationConflictError, ObservationIntegrityError
+from .evidence import verify_report_evidence
 from .provenance import schedule_provenance_problems
 
 ROOT_IDENTITY_FILE = "root_identity.json"
@@ -373,7 +374,7 @@ class ObservationStore:
             except DualEngineInputError as exc:
                 errors.append(_error("natural_claim_invalid", f"{path.name}: {exc}"))
                 continue
-            claims[day] = payload
+            claims[day] = dict(payload)
         return claims, errors
 
     def verify_observation(self, record_id: str, metadata: Mapping[str, Any]) -> dict[str, Any]:
@@ -415,8 +416,7 @@ class ObservationStore:
             executed_at = None
 
         dataset = params.get("dataset")
-        dataset_ok = isinstance(dataset, Mapping)
-        if not dataset_ok:
+        if not isinstance(dataset, Mapping):
             errors.append(_error("observation_invalid", "dataset metadata must be an object"))
             dataset = {}
         for key in ("dataset_id", "content_sha256", "manifest_sha256", "path"):
@@ -426,10 +426,11 @@ class ObservationStore:
             if not is_digest(dataset.get(key)):
                 errors.append(_error("observation_invalid", f"dataset.{key} must be a SHA-256 digest"))
         window = dataset.get("research_window")
-        window_ok = isinstance(window, Mapping)
-        if not window_ok:
+        if not isinstance(window, Mapping):
             errors.append(_error("observation_invalid", "dataset.research_window must be an object"))
             window = {}
+        window_start: dt.date | None
+        window_end: dt.date | None
         try:
             window_start = parse_date_text(window.get("start"), field="dataset.research_window.start")
             window_end = parse_date_text(window.get("end"), field="dataset.research_window.end")
@@ -443,6 +444,7 @@ class ObservationStore:
                 errors.append(_error("observation_invalid", "dataset research_window end must equal observed_on"))
         for param_key, metadata_key in (
             ("dataset_id", "dataset_id"),
+            ("path", "dataset_path"),
             ("content_sha256", "dataset_content_sha256"),
             ("manifest_sha256", "dataset_manifest_sha256"),
         ):
@@ -467,7 +469,7 @@ class ObservationStore:
             elif not isinstance(provenance, Mapping):
                 errors.append(_error("natural_schedule_provenance_invalid", "schedule provenance must be an object"))
             else:
-                for problem in schedule_provenance_problems(
+                for schedule_problem in schedule_provenance_problems(
                     provenance,
                     role="dual",
                     business_day=observed_on,
@@ -476,7 +478,7 @@ class ObservationStore:
                     errors.append(
                         _error(
                             "natural_schedule_provenance_invalid",
-                            f"{problem['code']}: {problem['message']}",
+                            f"{schedule_problem['code']}: {schedule_problem['message']}",
                         )
                     )
             if self.claims_dir.is_symlink() or not self.claims_dir.is_dir():
@@ -555,6 +557,7 @@ class ObservationStore:
         if not isinstance(artifacts, Mapping):
             artifacts = {}
             errors.append(_error("observation_invalid", "snapshot artifacts metadata is invalid"))
+        frozen = None
         failed_reports = False
         for key, expected_case in EXPECTED_CASES.items():
             info = reports.get(key)
@@ -636,6 +639,13 @@ class ObservationStore:
                 errors.append(_error("report_invalid", f"{key} report summary metadata does not match report file"))
             if info.get("accepted") != summary.get("accepted"):
                 errors.append(_error("report_invalid", f"{key} report accepted metadata mismatch"))
+            if summary["accepted"]:
+                try:
+                    if frozen is None:
+                        frozen = open_frozen_dataset(Path(dataset["path"]))
+                    verify_report_evidence(frozen, key, report, archived_engine=engine)
+                except Exception as exc:
+                    errors.append(_error("report_invalid", f"{key} evidence failed verification: {exc}"))
             if info.get("accepted") is not True:
                 failed_reports = True
                 if status == "accepted":

@@ -988,14 +988,21 @@ def _analyze_portfolio(
     for start, end in window.rolling_windows:
         window_years = tuple(range(start, end + 1))
         cumulative = _compounded(yearly_values, window_years)
+        flags = window.rolling_flags(start, end)
+        annualized = None if flags["includes_partial_year"] else _annualize(cumulative, len(window_years))
         rolling_windows.append(
             {
                 "start_year": start,
                 "end_year": end,
                 "available": cumulative is not None,
                 "cumulative_return": cumulative,
-                "annualized": _annualize(cumulative, len(window_years)),
-                **window.rolling_flags(start, end),
+                "window_start": max(window.start, dt.date(start, 1, 1)).isoformat(),
+                "window_end": min(window.end, dt.date(end, 12, 31)).isoformat(),
+                "annualized": annualized,
+                "annualization_status": "partial_year"
+                if flags["includes_partial_year"]
+                else ("available" if annualized is not None else "unavailable"),
+                **flags,
             }
         )
     rolling_3y = {

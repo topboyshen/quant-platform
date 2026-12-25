@@ -22,6 +22,7 @@ from qp.signals.eod import (
     run_eod,
     trading_day_status,
 )
+from qp.signals.outcome_pending import collection_ok as outcomes_ok
 from qp.signals.outcomes import evaluate_pending
 from qp.signals.repair import run_repair
 from qp.signals.watchdog import latest_retryable_run, run_watchdog
@@ -281,7 +282,7 @@ def chain_import_history_job(ctx: JobContext) -> dict:
     with Session(ctx.engine) as session:
         out = chain_import.import_history(session, apply=True)
         session.commit()
-    out["ok"] = True
+    out.setdefault("ok", True)
     return out
 
 
@@ -294,7 +295,7 @@ def outcomes_job(ctx: JobContext) -> dict:
     with Session(ctx.engine) as session:
         out = evaluate_pending(session, as_of=now_cst().date())
         session.commit()
-    out["ok"] = bool(out.get("benchmark_ok"))
+    out["ok"] = outcomes_ok(out)
     return out
 
 

@@ -45,7 +45,7 @@ def _run(r: BacktestRun) -> dict[str, Any]:
 @router.get("/etf-score")
 def etf_score(
     run_id: int | None = Query(None, ge=1),
-    horizon: int = Query(20, ge=1, le=250),
+    horizon: int | None = Query(None, ge=1, le=250),
     p: Principal = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
@@ -55,7 +55,7 @@ def etf_score(
     """
     from qp.research import etf_score as etf_score_mod
 
-    return etf_score_mod.latest(db, run_id=run_id, horizon=horizon)
+    return etf_score_mod.latest(db, run_id=run_id, horizon=horizon if run_id else horizon or 20)
 
 
 @router.get("/backtests")

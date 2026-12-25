@@ -18,6 +18,8 @@ from .errors import FreezeIntegrityError, Issue
 from .manifest import content_hash, sha256_bytes
 from .schema import (
     FORMAT_VERSION,
+    LEGACY_SCHEMA_VERSION,
+    LEGACY_TABLE_SCHEMAS,
     SCHEMA_VERSION,
     TABLE_ORDER,
     TABLE_SCHEMAS,
@@ -127,11 +129,13 @@ def verify_frozen_dataset(path: Path) -> dict[str, Any]:
                     details={"recorded": manifest.get("format")},
                 )
             )
-        if manifest.get("schema_version") != SCHEMA_VERSION:
+        version = manifest.get("schema_version")
+        schemas = LEGACY_TABLE_SCHEMAS if version == LEGACY_SCHEMA_VERSION else TABLE_SCHEMAS
+        if version not in (LEGACY_SCHEMA_VERSION, SCHEMA_VERSION):
             errors.append(
                 _error(
                     "manifest_schema_version_mismatch",
-                    f"manifest schema_version must be {SCHEMA_VERSION}",
+                    f"manifest schema_version must be {LEGACY_SCHEMA_VERSION} or {SCHEMA_VERSION}",
                     details={"recorded": manifest.get("schema_version")},
                 )
             )
@@ -158,7 +162,7 @@ def verify_frozen_dataset(path: Path) -> dict[str, Any]:
                             details={"recorded": manifest.get("content_sha256"), "actual": computed_content},
                         )
                     )
-            expected_defs = field_definitions()
+            expected_defs = field_definitions(schemas)
             defined_defs = manifest.get("field_definitions")
             if not isinstance(defined_defs, dict):
                 errors.append(
@@ -280,7 +284,7 @@ def verify_frozen_dataset(path: Path) -> dict[str, Any]:
                 try:
                     parquet_file = pq.ParquetFile(table_path)
                     schema = parquet_file.schema_arrow
-                    expected_schema = TABLE_SCHEMAS[table_name].arrow_schema()
+                    expected_schema = schemas[table_name].arrow_schema()
                     if schema.names != expected_schema.names or any(
                         schema.field(name).type != expected_schema.field(name).type for name in expected_schema.names
                     ):
@@ -302,7 +306,7 @@ def verify_frozen_dataset(path: Path) -> dict[str, Any]:
                                 {"recorded": entry.get("rows"), "actual": actual_rows},
                             )
                         )
-                    expected_pk = list(TABLE_SCHEMAS[table_name].primary_key)
+                    expected_pk = list(schemas[table_name].primary_key)
                     if list(entry.get("primary_key") or []) != expected_pk:
                         errors.append(
                             _error(
@@ -453,8 +457,9 @@ class FrozenDataset:
     def _filter_as_of(table: pa.Table, cutoff: dt.datetime | None) -> pa.Table:
         if cutoff is None or "visible_at" not in table.column_names:
             return table
-        timestamp_type = table.schema.field("visible_at").type
-        mask = pc.less_equal(table["visible_at"], pa.scalar(cutoff, type=timestamp_type))
+        field = "effective_visible_at" if "effective_visible_at" in table.column_names else "visible_at"
+        timestamp_type = table.schema.field(field).type
+        mask = pc.less_equal(table[field], pa.scalar(cutoff, type=timestamp_type))
         return table.filter(mask)
 
     def read_table(self, name: str, *, as_of: Any = None) -> pa.Table:

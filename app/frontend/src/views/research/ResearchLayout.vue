@@ -7,7 +7,7 @@
       <n-tab name="projects">研究项目</n-tab>
       <n-tab name="etf-score">ETF 评分</n-tab>
     </n-tabs>
-    <router-view />
+    <router-view :key="route.fullPath" />
   </n-space>
 </template>
 <script setup lang="ts">

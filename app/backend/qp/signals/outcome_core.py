@@ -595,6 +595,8 @@ def _price_basis_conflict(
         kinds.append("explicit_price_basis_mismatch")
         evidence["decision_price_basis"] = decision_basis
         evidence["series_price_basis"] = series_basis
+    if decision.get("require_price_basis") and (decision_basis is None or series_basis is None):
+        kinds.append("price_basis_missing")
     if not kinds:
         return None
     evidence["conflict_kind"] = kinds[0]

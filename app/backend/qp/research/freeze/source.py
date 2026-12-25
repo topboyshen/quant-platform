@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import FreezeSourceError, Issue
-from .schema import PRICE_BASIS, TABLE_ORDER, date_visible_at
+from .schema import PRICE_BASIS, TABLE_ORDER, UNIVERSE_PROVENANCE_FIELDS, UNIVERSE_TIME_FIELDS, date_visible_at
 
 SOURCE_COLUMNS: dict[str, tuple[str, ...]] = {
     "instrument": ("code", "name", "exchange", "asset_class", "first_bar", "last_bar", "bars", "status"),
@@ -384,6 +384,37 @@ def _read_calendar_file(path: Path, issues: list[Issue]) -> set[dt.date]:
     return dates
 
 
+def _universe_provenance(row: sqlite3.Row, as_of: dt.date) -> dict[str, Any]:
+    """Keep source text for audit, including malformed, conflicting and late clocks."""
+    columns = set(row.keys())
+
+    def optional(name: str) -> str | None:
+        return str(row[name]) if name in columns and row[name] is not None else None
+
+    def instant(text: str | None) -> dt.datetime | None:
+        if not text:
+            return None
+        try:
+            value = dt.datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+            return value.astimezone(dt.UTC) if value.utcoffset() is not None else None
+        except (ValueError, OverflowError):
+            return None
+
+    evidence = {name: optional(name) for name in UNIVERSE_PROVENANCE_FIELDS}
+    original = optional("visible_at")
+    visible = instant(original)
+    effective = max(date_visible_at(as_of), visible) if visible else None
+    for name in UNIVERSE_TIME_FIELDS:
+        raw = evidence[name]
+        if raw is not None and raw.strip():
+            clock = instant(raw)
+            if clock is None or effective is None:
+                effective = None
+                break
+            effective = max(effective, clock)
+    return {**evidence, "source_visible_at": original, "visible_at": visible, "effective_visible_at": effective}
+
+
 def read_source(
     *,
     snapshot: Path,
@@ -616,7 +647,7 @@ def read_source(
                     "first_bar": first_bar,
                     "last_bar": last_bar,
                     "eligible_from": eligible_from,
-                    "visible_at": date_visible_at(as_of),
+                    **_universe_provenance(row, as_of),
                 }
             )
 

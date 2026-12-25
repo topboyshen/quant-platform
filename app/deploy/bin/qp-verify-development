@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Offline development checks with disposable synthetic data. JSON on stdout."""
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from xml.etree import ElementTree
+
+import pgserver
+
+ROOT = Path(__file__).resolve().parents[3]
+BACKEND = ROOT / "app/backend"
+SUITES = {
+    "A": ("test_etf_shadow_report", "H1 M01", "100→98→99 单日 +1.02%、累计 -1.00%。缺日待更新，分周期计数"),
+    "B": ("test_entry_consistency", "H2 H2+", "入场冲突暂停写入，不入统计。稳定输入可重复结算"),
+    "C": ("test_dual_engine_evidence", "H3", "损坏明细在写入和回读时均拒绝。十天空记录计为零天"),
+    "C-control": (
+        "test_dual_engine_observation::test_window_complete_requires_ten_consecutive_valid_natural_days",
+        "H3",
+        "隔离样例中十个连续有效交易日完成窗口",
+    ),
+    "impact": ("test_review_impact", "H1 H2 H2+ M01", "只读扫描标记受影响与不可核记录，保留原始记录"),
+}
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reviewer", help="Optional reviewer for the local evidence record")
+    args = parser.parse_args()
+    report = {
+        "commit": git("rev-parse", "HEAD"),
+        "dirty": bool(git("status", "--porcelain")),
+        "reviewer": args.reviewer,
+        "input": "synthetic",
+        "natural_days_added": 0,
+        "checks": {},
+    }
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("QP_", "PG", "PYTEST_"))}
+    env.update(QP_TELEGRAM_EGRESS_ENABLED="0", QP_NOTIFY_MODE="shadow", QP_SIGNALS_NOTIFY_MODE="shadow")
+    with tempfile.TemporaryDirectory(prefix="qp-check-") as tmp:
+        pg = Path(tmp) / "data"
+        xml = Path(tmp) / "cases.xml"
+        env.update(QP_TEST_PGDATA=str(pg), QP_DATABASE_URL=f"postgresql+psycopg://postgres@/unused?host={pg}")
+        cmd = [sys.executable, "-m", "pytest", "-q", "--tb=short", "-m", "not assets", f"--junitxml={xml}"]
+        for group, (selector, issues, expected) in SUITES.items():
+            module, _, name = selector.partition("::")
+            path = f"tests/{module}.py"
+            cmd.append(path + (f"::{name}" if name else ""))
+            report["checks"][group] = {
+                "ids": issues.split(),
+                "expected": expected,
+                "test_file": "app/backend/" + path,
+                "sha256": hashlib.sha256((BACKEND / path).read_bytes()).hexdigest(),
+                "cases": [],
+            }
+        with pgserver.get_server(pg, cleanup_mode="stop"):
+            run = subprocess.run(cmd, check=False, cwd=BACKEND, env=env, stdout=sys.stderr)
+        valid = run.returncode == 0 and xml.is_file()
+        if xml.is_file():
+            for case in ElementTree.parse(xml).iter("testcase"):
+                module = case.get("classname", "").split(".")[-1]
+                for group, (selector, _, _) in SUITES.items():
+                    if selector.split("::")[0] != module:
+                        continue
+                    problem = next((x.tag for x in case if x.tag in ("failure", "error", "skipped")), None)
+                    valid = valid and problem is None
+                    report["checks"][group]["cases"].append(
+                        {"name": case.get("name"), "status": problem or "PASS"}
+                    )
+        for item in report["checks"].values():
+            passed = bool(item["cases"]) and all(case["status"] == "PASS" for case in item["cases"])
+            valid = valid and passed
+            item["status"] = "PASS" if passed else "FAIL"
+    report["status"] = "PASS" if valid else "FAIL"
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0 if valid else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

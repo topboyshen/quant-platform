@@ -33,6 +33,7 @@ from .common import (
     validate_trigger,
 )
 from .errors import DualEngineError, DualEngineInputError
+from .evidence import verify_report_evidence
 from .provenance import schedule_provenance_problems
 from .store import ObservationStore
 
@@ -79,7 +80,9 @@ def run_observation(
 
     trigger = validate_trigger(trigger)
     try:
-        handle = dataset if isinstance(dataset, FrozenDataset) else open_frozen_dataset(Path(dataset))
+        handle = open_frozen_dataset(dataset.path if isinstance(dataset, FrozenDataset) else Path(dataset))
+        if isinstance(dataset, FrozenDataset) and handle.manifest_sha256 != dataset.manifest_sha256:
+            raise DualEngineInputError("frozen dataset manifest changed after opening")
     except (FreezeError, OSError, ValueError, TypeError) as exc:
         raise DualEngineInputError(f"invalid frozen dataset: {exc}") from exc
     manifest = handle.manifest
@@ -172,6 +175,8 @@ def run_observation(
                     raise ValueError("reconciliation report differences must be a list")
                 if not _report_matches_dataset(report, dataset_info):
                     raise ValueError("reconciliation report dataset does not match frozen input")
+                if summary["accepted"]:
+                    verify_report_evidence(handle, key, report)
                 filename = f"{key}_report.json"
                 report_path = temp_dir / filename
                 payload = (strict_json_dumps(report, indent=2) + "\n").encode("utf-8")

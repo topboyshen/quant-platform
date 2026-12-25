@@ -16,7 +16,7 @@ import { NDataTable, NPagination, NSpace, NText } from 'naive-ui'
 import AsyncState from '../../components/AsyncState.vue'
 import { api } from '../../api/client'
 
-const BASIS_FIELDS = { entry_date: '入场日', entry_open: '入场开盘价', entry_fill: '含滑点入场价' }
+const BASIS_FIELDS = { entry_date: '入场日', entry_open: '入场开盘价', entry_fill: '含滑点入场价', entry_evidence: '入场状态、日期与价格' }
 interface EntryBasis {
   status: 'conflict' | 'consistent' | 'insufficient'
   horizons: number[]

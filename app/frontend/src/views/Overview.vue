@@ -81,10 +81,14 @@
                     {{ item.key === 'research' ? RESEARCH_GAPS[gap] || gap : gap }}
                   </n-tag>
                 </n-space>
-                <n-button v-if="evidenceApi(item.key)" text type="primary"
-                          style="margin-top: 8px" @click="go(evidenceApi(item.key))">
+                <n-button v-if="evidenceApi(item.key) && !missingEvidence(item.key)" text type="primary" :data-testid="`evidence-${item.key}`"
+                          style="margin-top: 8px" @click="openEvidence(item.key)">
                   查看证据
                 </n-button>
+                <n-text v-if="missingEvidence(item.key)" type="warning" style="display: block"
+                        :data-testid="`missing-${item.key}`">
+                  {{ item.key === 'research' ? data.today : data.business_date }} · {{ missingEvidence(item.key) }}
+                </n-text>
               </template>
               <n-text v-else depth="3">
                 无权限：需要 {{ module(item.key).required_scope || '对应领域 scope' }}
@@ -137,7 +141,7 @@
               {{ module('ops').status_label || module('ops').status }}
             </n-tag>
             <n-text depth="3">{{ module('ops').summary }}</n-text>
-            <n-button text type="primary" @click="go('/ops')">打开运维页</n-button>
+            <n-button text type="primary" @click="router.push({ name: 'ops' })">打开运维页</n-button>
           </n-space>
         </n-card>
       </template>
@@ -288,8 +292,30 @@ function deliveryText(row: any): string {
   if (row.receipt_status) bits.push(`回执 ${row.receipt_status}`)
   return bits.join(' · ')
 }
-function go(path: string) {
-  if (path?.startsWith('/')) void router.push(path)
+function missingEvidence(key: string) {
+  const { metrics, evidence } = module(key)
+  if (key === 'market' && !evidence?.job_run_id) return '缺少行情检查记录'
+  if (key === 'signals' && !metrics?.run_id) return '缺少 EOD 运行记录'
+  if (key === 'research' && !evidence?.compare_job_run_id && !metrics?.feeds?.['5d'] && !metrics?.feeds?.['20d']) {
+    return '缺少研究比对记录和评分快照'
+  }
+  return ''
+}
+function openEvidence(key: string) {
+  const { evidence, metrics, gaps } = module(key)
+  if (key === 'market') {
+    void router.push({ name: 'market', query: { job: evidence?.job_run_id ?? undefined } })
+  } else if (key === 'signals') {
+    void router.push({ name: 'signals-runs', query: { run: metrics?.run_id ?? undefined } })
+  } else if (key === 'research') {
+    const horizon = gaps?.some(g => g.startsWith('score_5d_')) ? 5 : 20
+    const snapshot = metrics?.feeds?.[`${horizon}d`]?.run_id
+    void router.push({ name: 'research-etf-score', query: {
+      job: evidence?.compare_job_run_id ?? undefined, horizon, snapshot,
+      ...(snapshot ? {} : { missingFor: data.value?.business_date }),
+      ...(evidence?.compare_job_run_id ? {} : { noCompare: data.value?.today }),
+    } })
+  }
 }
 
 const qualityCols = [

@@ -43,6 +43,7 @@ from qp.signals.chain_base import (
     natural_batch_key,
     session_window_ref,
 )
+from qp.signals.entry_basis import entry_conflict
 
 
 def _eligibility(decision: dict[str, Any], *, run: EodRun, statuses: Sequence[str]) -> tuple[str, str]:
@@ -402,6 +403,26 @@ def outcome_binding(session: Session, decision: TargetDecision) -> OutcomeBindin
     return OutcomeBinding(match.decision_uid, match.attempt_id)
 
 
+def current_outcome_entries(session: Session, decision_uid: str, *, lock: bool = True) -> dict[int, dict[str, Any]]:
+    """Read current evidence after locking its parent, even for the first fill."""
+    if lock:
+        session.execute(
+            select(ChainDecision.decision_uid).where(ChainDecision.decision_uid == decision_uid).with_for_update()
+        )
+    return {
+        row["horizon_sessions"]: dict(row)
+        for row in session.execute(
+            text("""
+                SELECT horizon_sessions, revision, source_attempt_id, source_kind, execution_state, result_state,
+                       entry_date, exit_date, fill_reason, invalid_reason, entry_fill AS entry_price, exit_fill AS exit_price,
+                       gross_return, net_return, benchmark_return, excess_return
+                FROM signals.chain_decision_current_outcome WHERE decision_uid = :uid
+            """),
+            {"uid": decision_uid},
+        ).mappings()
+    }
+
+
 def append_outcome_revision(
     session: Session,
     *,
@@ -412,8 +433,10 @@ def append_outcome_revision(
     as_of: dt.date,
     now: dt.datetime | None = None,
     source_attempt_id: str | None = None,
+    related: Sequence[tuple[int, dict[str, Any], dt.date]] = (),
 ) -> bool:
-    """Append for the canonical attempt only, keeping the original pending row immutable."""
+    """Publish a single revision or an atomic set of cross-horizon corrections."""
+
     now = now or dt.datetime.now(dt.UTC)
     decision = session.scalar(select(ChainDecision).where(ChainDecision.decision_uid == decision_uid).with_for_update())
     if decision is None:
@@ -425,17 +448,45 @@ def append_outcome_revision(
     )
     if not canonical or (source_attempt_id is not None and source_attempt_id != canonical):
         return False
-    latest = (
-        session.scalar(
-            select(func.max(ChainOutcome.revision)).where(
-                ChainOutcome.decision_uid == decision_uid, ChainOutcome.horizon_sessions == horizon
-            )
+    changes = [(horizon, row, expected), *related]
+    current = current_outcome_entries(session, decision_uid, lock=False)
+    revisions = dict(
+        session.execute(
+            select(ChainOutcome.horizon_sessions, func.max(ChainOutcome.revision))
+            .where(ChainOutcome.decision_uid == decision_uid)
+            .group_by(ChainOutcome.horizon_sessions)
         )
-        or 0
+        .tuples()
+        .all()
     )
     # History imported before maturity has no synthetic pending revision.
-    if latest == 0 and (origin != "migrated_v1" or source_attempt_id is None):
+    for h, update, _ in changes:
+        if h not in revisions and (origin != "migrated_v1" or source_attempt_id is None):
+            return False
+        current[h] = update
+    if entry_conflict(current.values()):
         return False
+    # All horizons share the same publication time and transaction. Historical
+    # readers must never see a mix of the prior and corrected entry.
+    with session.begin_nested():
+        for h, update, maturity in changes:
+            _add_revision(session, decision, canonical, h, update, maturity, as_of, now, revisions.get(h, 0))
+        session.flush()
+    return True
+
+
+def _add_revision(
+    session: Session,
+    decision: ChainDecision,
+    canonical: str,
+    horizon: int,
+    row: dict[str, Any],
+    expected: dt.date | None,
+    as_of: dt.date,
+    now: dt.datetime,
+    latest: int,
+) -> None:
+    origin, decision_uid = decision.origin, decision.decision_uid
     filled = row.get("fill_status") == "filled"
     # Freeze independent calendar evidence even if EOD had no forward dates.
     # Never derive these boundaries from the submitted fill itself.
@@ -474,8 +525,6 @@ def append_outcome_revision(
             created_at=now,
         )
     )
-    session.flush()
-    return True
 
 
 def reconcile_expired(session: Session, *, as_of: dt.date, now: dt.datetime | None = None) -> int:

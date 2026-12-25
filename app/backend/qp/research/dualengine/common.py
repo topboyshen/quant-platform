@@ -66,6 +66,8 @@ def report_summary_problems(summary: Any) -> list[str]:
     if not isinstance(accepted, bool):
         problems.append("report summary.accepted must be boolean")
     if accepted is True:
+        if summary.get("n_keys") == 0:
+            problems.append("accepted report requires nonempty reconciliation events")
         if summary.get("n_unexplained") != 0:
             problems.append("accepted report summary must have n_unexplained == 0")
         if not isinstance(integrity, list) or integrity:

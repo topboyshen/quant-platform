@@ -11,7 +11,7 @@
       <n-tab name="rotation-shadow">轮动影子</n-tab>
       <n-tab name="strategy">策略对比</n-tab>
     </n-tabs>
-    <router-view />
+    <router-view :key="route.fullPath" />
   </n-space>
 </template>
 <script setup lang="ts">

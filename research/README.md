@@ -1,0 +1,46 @@
+# 研究目录
+
+[项目指南](../README.zh-CN.md) · [应用研究代码](../app/backend/qp/research/) · [研究任务入口](../app/backend/qp/jobs/research.py)
+
+维护日常研究流程从应用代码开始。这里保留研究协议、计算脚本、历史报告和导入系统的源码。复核旧结论时，先确认报告日期、实验版本和原始输入。
+
+## 随应用发布的研究脚本
+
+[验证引擎](../app/backend/qp/research/validation/common.py)按固定目录查找阶段二至五的脚本，并记录参与计算的脚本摘要。目录名包含实验日期，移动目录会影响运行和复验。
+
+| 研究问题 | 方法与历史证据 | 解读边界 |
+|---|---|---|
+| 阶段二 · 冻结规则能积累多少事件 | [长历史回放](phase2-longhistory-20261209/README.md) · [计数结论](phase2-longhistory-20261209/RESULTS-v2-20261209.md) | v2 修订发生在看到数据后。计数只回答样本量问题。 |
+| 阶段三 · 扣费后超额是否稳定 | [预先登记的协议](phase3-quality-20261210/PROTOCOL.md) · [质量分析](phase3-quality-20261210/RESULTS-quality-20261210.md) | 该次分析的置信区间包含零，结论为证据不足。 |
+| 阶段四 · C1–C4 候选如何比较 | [首次决策日口径](phase4-profit-candidates-20261210/COMPARISON.md) · [旧版净收益结果](phase4-profit-candidates-20261210/RESULTS-net-income-20261210.md) | 旧版 C3 和多重检验结果不能套用到新版。 |
+| 阶段五 · C13 与同池等权如何比较 | [轮动对照定义](phase5-rotation-20261210/COMPARISON.md) · [旧版 C13 结果](phase5-rotation-20261210/RESULTS-c13-20261210.md) | 旧报告的 `ew_20d` 对应宽池等权。同池对照需另行计算。 |
+
+## 只读导入源与历史快照
+
+[数据适配器](../app/backend/qp/research/sources.py)只读访问外部库。[导入器](../app/backend/qp/research/importer.py)负责写入应用自己的研究表。旧系统的运行状态见[退役清单](../app/deploy/DECOMMISSION-ROADMAP.md)。
+
+| 目录 | 用途 |
+|---|---|
+| [research-ledger](research-ledger/README.md) | PostgreSQL 预测台账与结果审核，供 `research.import_ledger` 读取。 |
+| [research-system-phase2](research-system-phase2/README.md) | SQLite 预测批次与校准记录，供 `research.import_phase2` 读取。与上面的阶段二长历史回放分属不同项目。 |
+| [astock](astock/README.md) | 旧 A 股晨报系统快照。维护前先读[目录规则](astock/AGENTS.md)。 |
+| [etf-healthcheck-20261208](etf-healthcheck-20261208/README.md) | 离线评分健康检查，保留[报告](etf-healthcheck-20261208/REPORT.md)、规则与汇总。完整复现需要仓库外的原始输入。 |
+| [quant-ai-daily](quant-ai-daily/README.md) | 2026-08-17 弃选样例。可核对数据截止、计算记录与决策回执，缺少重跑模型所需的完整输入。 |
+
+## 复核与复现
+
+1. **核对原始输入**。查看[冻结数据格式](../app/deploy/RESEARCH-FREEZE-LAYER-2026-12-15.md)和[来源保真测试](../app/backend/tests/test_research_freeze_provenance.py)。单日成分快照无法证明历史标的池完整，缺少可见时间的记录需要另行核实。
+2. **复算历史结果**。先确认[收益与成本口径](../app/deploy/RETURN-CONVENTION-2026-12-16.md)，再按[历史重算说明](../app/deploy/HISTORICAL-RECOMPUTATION-2026-12-16.md)输出到新目录。核对 [Python 与 DuckDB 对账](../app/backend/qp/research/validation/)和[统计检验](../app/backend/qp/research/statistics/)，保留原报告。
+3. **复核自然观察**。按[调度凭证规则](../app/deploy/NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md)核对冻结输入、引擎指纹和[归档明细](../app/backend/qp/research/dualengine/evidence.py)。手工回放不增加自然观察日。双引擎一致只能证明计算可对账，策略有效性仍需独立样本检验。[交易准入](../app/deploy/SIGNAL-GO-LIVE-GATE.md)另行评估。
+
+在仓库根目录启用[后端测试环境](../app/README.md#tests-and-ci)。只读检查已有归档时，将 `FROZEN` 指向提供日历的冻结包目录，`OBS` 指向完整观察归档根目录，并以 `YYYY-MM-DD` 设置观察首日 `START` 和截止日 `AS_OF`。归档引用的原始冻结包也需可读。
+
+```bash
+cd app/backend
+python -m qp.research.freeze verify --dataset "${FROZEN:?}" --json
+python -m qp.research.dualengine verify --root "${OBS:?}"
+python -m qp.research.dualengine window --root "$OBS" --dataset "$FROZEN" \
+  --start "${START:?}" --as-of "${AS_OF:?}"
+```
+
+[窗口命令](../app/backend/qp/research/dualengine/cli.py)在观察未满和检查失败时都可能返回 2。应读取 JSON 的 `status`、`missing_days`、`failed_days` 和 `errors`，并与规则影子的观察进度分开记录。

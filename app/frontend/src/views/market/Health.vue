@@ -1,5 +1,8 @@
 <template>
   <n-space vertical size="large">
+    <JobEvidence v-if="job" domain="market" :job="job" />
+    <n-alert v-if="error" type="error">{{ error }}</n-alert>
+    <n-alert v-else-if="data && !data.checks?.length" type="warning">暂无行情检查明细</n-alert>
     <n-space justify="space-between" align="center">
       <span class="muted">最近检查：{{ fmt(data?.checks?.[0]?.run_at) }}（CST）</span>
       <n-button size="small" @click="load">刷新</n-button>
@@ -24,7 +27,8 @@
 </template>
 <script setup lang="ts">
 import { computed, h, onMounted, ref } from 'vue'
-import { NButton, NCard, NDataTable, NGi, NGrid, NSpace, NTag } from 'naive-ui'
+import { NAlert, NButton, NCard, NDataTable, NGi, NGrid, NSpace, NTag } from 'naive-ui'
+import JobEvidence from '../../components/JobEvidence.vue'
 import EChart from '../../components/EChart.vue'
 import { api } from '../../api/client'
 import { fmt } from '../../util'
@@ -78,7 +82,14 @@ const histOpt = computed(() => {
     series: states.map((s) => ({ name: s, type: 'bar', stack: 'x', itemStyle: { color: colors[s] },
       data: runs.map((r) => hist.filter((x) => x.run_at === r && x.status === s).reduce((a, x) => a + x.n, 0)) })) }
 })
-async function load() { data.value = await api('/market/health') }
+defineProps<{ job?: string }>()
+const error = ref('')
+async function load() {
+  error.value = ''
+  data.value = null
+  try { data.value = await api('/market/health') }
+  catch (e) { error.value = (e as Error).message }
+}
 onMounted(load)
 </script>
 <style scoped>.muted { color: #888; font-size: 13px; }</style>

@@ -1,7 +1,8 @@
 <template>
   <n-space vertical>
     <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !rows.length" emptyText="暂无 EOD 运行">
-    <n-text depth="3">共 {{ total }} 次运行</n-text>
+    <n-text v-if="evidenceRun" depth="3">总览证据 · 运行 #{{ evidenceRun }}</n-text>
+    <n-text v-else depth="3">共 {{ total }} 次运行</n-text>
     <div data-testid="runs-table">
       <n-data-table :columns="columns" :data="rows" :loading="loading" :row-props="rowProps" size="small" />
     </div>
@@ -43,6 +44,7 @@ import { api } from '../../api/client'
 interface Run { run_id: number; decision_date: string; attempt_no: number; status: string; outcome: string | null; signal_count: number; allowed: number; blocked: number }
 interface Decision { id: number; code: string; name: string; decision_state: string; risk_action: string; risk_level: string | null; reason_code: string }
 
+const props = defineProps<{ evidenceRun?: string }>()
 const rows = ref<Run[]>([])
 const total = ref(0)
 const loading = ref(false)
@@ -75,6 +77,16 @@ const decisionColumns = [
 async function load() {
   loading.value = true
   try {
+    if (props.evidenceRun) {
+      const detail = await api<{ run: Run; decisions: Decision[] }>(`/signals/runs/${encodeURIComponent(props.evidenceRun)}`)
+      if (String(detail.run?.run_id) !== props.evidenceRun) throw new Error('找不到对应的信号运行')
+      rows.value = [detail.run]
+      total.value = 1
+      current.value = detail.run
+      decisions.value = detail.decisions
+      show.value = true
+      return
+    }
     const data = await api<{ total: number; rows: Run[] }>('/signals/runs?limit=100')
     rows.value = data.rows
     total.value = data.total

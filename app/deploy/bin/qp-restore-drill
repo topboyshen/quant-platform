@@ -17,6 +17,14 @@ set -euo pipefail
 DUMP=""
 DB="qp_restore_drill"
 LIVE="qp"
+LIVE_HOST="${QP_DRILL_LIVE_HOST:-}"
+LIVE_PORT="${QP_DRILL_LIVE_PORT:-}"
+SCRATCH_HOST="${QP_DRILL_SCRATCH_HOST:-}"
+SCRATCH_PORT="${QP_DRILL_SCRATCH_PORT:-}"
+LIVE_ID=""
+SCRATCH_ID=""
+SCRATCH_OID=""
+ISOLATION="not_checked"
 KEEP=0
 OUT=""
 SKIP_ACCEPTANCE=0
@@ -29,6 +37,9 @@ SCHEMAS="core market research signals reports ops notify archive execution"
 usage() {
   cat <<'EOF'
 Usage: qp-restore-drill [options]
+Required: QP_DRILL_LIVE_HOST, QP_DRILL_LIVE_PORT, QP_DRILL_SCRATCH_HOST,
+          QP_DRILL_SCRATCH_PORT (absolute local socket directories and ports).
+          Scratch must be a separate PostgreSQL cluster. No default target.
   --dump FILE             restore an explicit manual, historical or pre-release dump
                           (default: dump named by the latest scheduled 03:50 backup receipt)
   --backup-receipt FILE   trusted JSON export of an ops.backup timer receipt
@@ -115,6 +126,10 @@ emit_report() {
   tmp=$(TMPDIR="$dir" mktemp -p "$dir" ".${base}.tmp.XXXXXX") || return 1
   {
     echo "verdict=$FINAL_VERDICT"
+    echo "cluster_isolation=$ISOLATION"
+    echo "live_system_identifier=$LIVE_ID"
+    echo "scratch_system_identifier=$SCRATCH_ID"
+    echo "scratch_database_oid=$SCRATCH_OID"
     echo "dump=$DUMP"
     echo "sha256=$SHA"
     echo "restore_seconds=$SECONDS_RESTORE"
@@ -188,16 +203,61 @@ fi
 
 [ "$(id -u)" = 0 ] || early_abort 2 "run as root"
 [ "$DB" != "$LIVE" ] || early_abort 2 "refusing: scratch db == live db"
-case "$DB" in
-  ''|*[!A-Za-z0-9_]*) early_abort 2 "invalid scratch database name: $DB" ;;
-esac
+# Simple identifiers only. Never let libpq interpret -d as a connection string.
+[[ "$DB" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || early_abort 2 "invalid scratch database name: $DB"
+[[ "$LIVE" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || early_abort 2 "invalid comparison database name"
 [ -x "$RELEASE/venv/bin/qp" ] || early_abort 2 "no qp venv at $RELEASE"
 
-psqlq() { sudo -u postgres psql -v ON_ERROR_STOP=1 -At -d "$1" -c "$2"; }
-DB_SAFE="$DB"
+# Pin every client (including the migration and gate processes) to one local
+# socket. A multi-host DSN or hostaddr could otherwise bypass the checked path.
+ISOLATION="unverified"
+# Resolve a service alias once. Later connections must not follow its new target.
+[[ "$LIVE_HOST" = /* && "$SCRATCH_HOST" = /* ]] || early_abort 2 "explicit live and scratch socket directories required"
+LIVE_HOST=$(realpath -e -- "$LIVE_HOST") || early_abort 2 "invalid comparison socket directory"
+SCRATCH_HOST=$(realpath -e -- "$SCRATCH_HOST") || early_abort 2 "invalid scratch socket directory"
+for host in "$LIVE_HOST" "$SCRATCH_HOST"; do
+  [[ -d "$host" && "$host" =~ ^/[A-Za-z0-9_./-]+$ ]] || early_abort 2 "explicit live and scratch socket directories required"
+done
+for port in "$LIVE_PORT" "$SCRATCH_PORT"; do
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ && "$port" -le 65535 ]] || early_abort 2 "explicit live and scratch ports required"
+done
+pg_env=(env -u PGSERVICE -u PGHOSTADDR -u PGOPTIONS PGCONNECT_TIMEOUT=10)
+pg_read=(sudo -u postgres "${pg_env[@]}" PGOPTIONS=-cdefault_transaction_read_only=on
+         psql -X -w -U postgres -v ON_ERROR_STOP=1 -qAt)
+live_query() {
+  "${pg_read[@]}" -h "$LIVE_HOST" -p "$LIVE_PORT" -d "$LIVE" -c "$1"
+}
+psqlq() {
+  "${pg_read[@]}" -h "$SCRATCH_HOST" -p "$SCRATCH_PORT" -d "$1" -c "$2"
+}
+scratch_admin() {
+  # Guard the very connection issuing CREATE, terminate or DROP against a
+  # socket being repointed between initial inspection and cleanup.
+  local command="$1"
+  shift
+  local guard="do \$\$ begin
+    if (select system_identifier::text from pg_catalog.pg_control_system()) is distinct from '$SCRATCH_ID'
+      then raise exception 'scratch cluster identity changed'; end if;
+    if '$SCRATCH_OID' <> '' and
+       (select oid::text from pg_catalog.pg_database where datname='$DB') is distinct from '$SCRATCH_OID'
+      then raise exception 'scratch database identity changed'; end if;
+  end \$\$"
+  sudo -u postgres "${pg_env[@]}" psql -X -w -U postgres -v ON_ERROR_STOP=1 -qAt \
+    -h "$SCRATCH_HOST" -p "$SCRATCH_PORT" -d postgres -c "$guard" -c "$command" "$@"
+}
+require_scratch() {
+  local identity
+  if ! identity=$(psqlq postgres "select c.system_identifier::text || ':' || d.oid::text
+        from pg_catalog.pg_control_system() c cross join pg_catalog.pg_database d
+        where d.datname='$DB' and d.datdba = 'qp'::regrole") || [ "$identity" != "$SCRATCH_ID:$SCRATCH_OID" ]; then
+    ISOLATION="changed"
+    fail "scratch cluster or database identity changed before $STAGE"
+    exit 1
+  fi
+}
 qp_scratch() {
-  sudo -u qp env QP_DATABASE_URL="postgresql+psycopg:///$DB_SAFE" \
-    bash -c "cd '$RELEASE/backend' && '$RELEASE/venv/bin/qp' $*"
+  (cd "$RELEASE/backend" && sudo -u qp "${pg_env[@]}" \
+    "QP_DATABASE_URL=postgresql+psycopg://qp@/$DB?host=$SCRATCH_HOST&port=$SCRATCH_PORT" "$@")
 }
 
 if ! TMP=$(mktemp -d 2>/dev/null); then
@@ -231,12 +291,12 @@ finalize() {
     if [ "$KEEP" = 1 ]; then
       CLEANUP_STATUS="kept"
     else
-      if ! psqlq postgres "select pg_terminate_backend(pid) from pg_stat_activity where datname='$DB' and pid <> pg_backend_pid()" >/dev/null 2>&1; then
+      if ! scratch_admin "select pg_terminate_backend(pid) from pg_stat_activity where datid=$SCRATCH_OID and datname='$DB' and pid <> pg_backend_pid()" >/dev/null 2>&1; then
         CLEANUP_STATUS="failed"
         FAILED=$((FAILED + 1))
         [ -z "$FIRST_ERROR" ] && FIRST_ERROR="cleanup failed: could not disconnect scratch database $DB"
       fi
-      if psqlq postgres "drop database if exists $DB" >/dev/null 2>&1; then
+      if scratch_admin "drop database if exists $DB" >/dev/null 2>&1; then
         SCRATCH_CREATED=0
         [ "$CLEANUP_STATUS" = "failed" ] || CLEANUP_STATUS="ok"
         echo "dropped database $DB"
@@ -976,7 +1036,7 @@ RECEIPT_SQL="select coalesce((select json_build_object(
   order by started_at desc, id desc limit 1), 'null'::json)"
 
 if [ "$MODE" = "auto" ] && [ "$SKIP_ACCEPTANCE" = 0 ] && [ -z "$RECEIPT_PATH" ]; then
-  if ! psqlq "$LIVE" "$RECEIPT_SQL" > "$TMP/receipt.json"; then
+  if ! live_query "$RECEIPT_SQL" > "$TMP/receipt.json"; then
     early_fail "backup receipt query failed: no readable scheduled backup receipt" invalid
   fi
 fi
@@ -1116,27 +1176,50 @@ except Exception:
 fi
 
 # ---------------------------------------------------------------- scratch DB
+STAGE="cluster_identity"
+identity_sql="select system_identifier::text from pg_catalog.pg_control_system()
+              where current_setting('transaction_read_only') = 'on'"
+if ! LIVE_ID=$(live_query "$identity_sql") || ! [[ "$LIVE_ID" =~ ^[1-9][0-9]{0,19}$ ]]; then
+  LIVE_ID=""
+  early_fail "could not verify comparison cluster identity" "$RECEIPT_STATUS" "$FRESHNESS"
+fi
+if ! SCRATCH_ID=$(psqlq postgres "$identity_sql") || ! [[ "$SCRATCH_ID" =~ ^[1-9][0-9]{0,19}$ ]]; then
+  SCRATCH_ID=""
+  early_fail "could not verify scratch cluster identity" "$RECEIPT_STATUS" "$FRESHNESS"
+fi
+if [ "$LIVE_ID" = "$SCRATCH_ID" ]; then
+  ISOLATION="same_cluster"
+  early_fail "refusing: scratch and comparison have the same system identifier" "$RECEIPT_STATUS" "$FRESHNESS"
+fi
+ISOLATION="verified"
 STAGE="scratch"
 exists_before=$(psqlq postgres "select 1 from pg_database where datname='$DB'" 2>/dev/null || echo "query_failed")
 if [ "$exists_before" = "query_failed" ]; then
-  FAILED=$((FAILED + 1)); FIRST_ERROR="could not inspect comparison cluster for scratch database"; echo "FAIL: $FIRST_ERROR"; exit 1
+  FAILED=$((FAILED + 1)); FIRST_ERROR="could not inspect scratch cluster"; echo "FAIL: $FIRST_ERROR"; exit 1
 fi
 if [ "$exists_before" = "1" ]; then
   FAILED=$((FAILED + 1)); FIRST_ERROR="refusing: database $DB already exists; choose a new scratch name"; echo "FAIL: $FIRST_ERROR"; exit 1
 fi
 echo "== create scratch $DB"
-create_out=""
-if ! create_out=$(psqlq postgres "create database $DB owner qp" 2>&1); then
-  FAILED=$((FAILED + 1)); FIRST_ERROR="could not create scratch database $DB: $create_out"; echo "FAIL: $FIRST_ERROR"; exit 1
+# Capture the original database identifier on the same admin connection.
+if ! SCRATCH_OID=$(scratch_admin "create database $DB owner qp" \
+    -c "select oid::text from pg_catalog.pg_database where datname='$DB' and datdba='qp'::regrole") \
+    || ! [[ "$SCRATCH_OID" =~ ^[1-9][0-9]*$ ]]; then
+  SCRATCH_OID=""
+  CLEANUP_STATUS="failed"
+  fail "could not create and identify scratch database $DB, check target manually"
+  exit 1
 fi
 SCRATCH_CREATED=1
 
 # ---------------------------------------------------------------- restore
 STAGE="restore"
+require_scratch
 RESTORE_STATUS="running"
 echo "== restore $(date +%T)"
 START=$(date +%s)
-if sudo -u qp pg_restore --no-owner --exit-on-error -d "$DB" "$STAGED"; then
+if sudo -u qp "${pg_env[@]}" pg_restore --no-owner --exit-on-error -w -U qp \
+    -h "$SCRATCH_HOST" -p "$SCRATCH_PORT" -d "$DB" "$STAGED"; then
   SECONDS_RESTORE=$(( $(date +%s) - START ))
   echo "restored in ${SECONDS_RESTORE}s"
   PRE_REV=$(psqlq "$DB" "select version_num from ops.alembic_version" 2>/dev/null || echo "")
@@ -1157,9 +1240,10 @@ fi
 # ---------------------------------------------------------------- upgrade
 STAGE="upgrade"
 if [ "$RESTORE_OK" = 1 ]; then
+  require_scratch
   echo "== replay migrations $(date +%T)"
   START=$(date +%s)
-  if qp_scratch "db upgrade" > "$TMP/upgrade.log" 2>&1; then
+  if qp_scratch "$RELEASE/venv/bin/qp" db upgrade > "$TMP/upgrade.log" 2>&1; then
     UPGRADE_STATUS="ok"
   else
     UPGRADE_STATUS="failed"
@@ -1176,8 +1260,9 @@ fi
 # ---------------------------------------------------------------- structure
 STAGE="structure"
 if [ "$RESTORE_OK" = 1 ]; then
+  require_scratch
   echo "== alembic"
-  LIVE_REV=$(psqlq "$LIVE" "select version_num from ops.alembic_version" 2>/dev/null || echo "")
+  LIVE_REV=$(live_query "select version_num from ops.alembic_version" 2>/dev/null || echo "")
   REST_REV=$(psqlq "$DB" "select version_num from ops.alembic_version" 2>/dev/null || echo "")
   echo "live=$LIVE_REV restored=$REST_REV"
   if [ -z "$LIVE_REV" ] || [ -z "$REST_REV" ] || [ "$LIVE_REV" != "$REST_REV" ]; then
@@ -1200,7 +1285,7 @@ if [ "$RESTORE_OK" = 1 ]; then
   TABLES_REST=""
   if psqlq "$DB" "select n.nspname||'.'||c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
                   where c.relkind='r' and n.nspname in ('core','market','research','signals','reports','ops','notify','archive','execution')
-                  order by 1" > "$TMP/tables.restored" 2>"$TMP/tables.err" && psqlq "$LIVE" "select n.nspname||'.'||c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                  order by 1" > "$TMP/tables.restored" 2>"$TMP/tables.err" && live_query "select n.nspname||'.'||c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
                   where c.relkind='r' and n.nspname in ('core','market','research','signals','reports','ops','notify','archive','execution')
                   order by 1" > "$TMP/tables.live" 2>>"$TMP/tables.err"; then
     TABLES_REST=$(wc -l < "$TMP/tables.restored")
@@ -1216,7 +1301,7 @@ if [ "$RESTORE_OK" = 1 ]; then
   fi
 
   echo "== triggers"
-  TRIG_LIVE=$(psqlq "$LIVE" "select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid
+  TRIG_LIVE=$(live_query "select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid
                              join pg_namespace n on n.oid=c.relnamespace where not t.tgisinternal and n.nspname='signals'" 2>/dev/null || echo "")
   TRIG_REST=$(psqlq "$DB" "select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid
                            join pg_namespace n on n.oid=c.relnamespace where not t.tgisinternal and n.nspname='signals'" 2>/dev/null || echo "")
@@ -1263,6 +1348,7 @@ if [ "$SKIP_ACCEPTANCE" = 1 ]; then
   RECEIPT_STATUS="not_checked"
   DAILY_ACCEPTANCE="SKIPPED"
 elif [ "$RESTORE_OK" = 1 ]; then
+  require_scratch
   echo "== acceptance"
   if [ "$MODE" = "explicit" ] && [ -z "$RECEIPT_PATH" ]; then
     GATE_MODE="manual"
@@ -1271,8 +1357,7 @@ elif [ "$RESTORE_OK" = 1 ]; then
   fi
   ACC_DETAIL=""
   gate_rc=1
-  if ACC_DETAIL=$(cd "$RELEASE/backend" && sudo -u qp env QP_DATABASE_URL="postgresql+psycopg:///$DB_SAFE" \
-      "$RELEASE/venv/bin/python" -B -c "$gate" "$LAST_DEC" "$LAST_CHAIN" "$NAME" "$SIZE" "$SHA" "$GATE_MODE" < "$TMP/receipt.json" 2>"$TMP/gate.err"); then
+  if ACC_DETAIL=$(qp_scratch "$RELEASE/venv/bin/python" -B -c "$gate" "$LAST_DEC" "$LAST_CHAIN" "$NAME" "$SIZE" "$SHA" "$GATE_MODE" < "$TMP/receipt.json" 2>"$TMP/gate.err"); then
     gate_rc=0
   else
     gate_rc=$?

@@ -11,6 +11,7 @@
  */
 import fs from 'node:fs'
 import { chromium } from 'playwright'
+import { verifyOverview } from './overview.mjs'
 import {
   compareApiRows,
   compareExpected,
@@ -199,8 +200,12 @@ try {
     failures.push(...compareUiRows(decisionRows, runEvent.decisions, `runs.${runEvent.key}.decisions.ui`))
     console.log(`runs.${runEvent.key}: API + drawer verified ${runEvent.decisions.length} decisions`)
   }
+  await verifyOverview(page, urlFor, fixture.research_token)
 } catch (err) {
-  failures.push(`fatal: ${err.name}: ${String(err.message).split('\n')[0]}`)
+  if (process.env.QP_E2E_FAILURE_SCREENSHOT) {
+    await page.screenshot({ path: process.env.QP_E2E_FAILURE_SCREENSHOT, fullPage: true }).catch(() => {})
+  }
+  failures.push(`fatal: ${err.name}: ${String(err.message).split('\n').slice(0, 4).join(' ')}`)
 } finally {
   await context.close()
   await browser.close()

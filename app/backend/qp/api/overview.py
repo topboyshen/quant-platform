@@ -11,8 +11,8 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from fastapi import APIRouter, Depends, HTTPException, Path
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from qp.api.main import Principal, get_db, require_auth
@@ -27,8 +27,8 @@ from qp.models.reports import Report
 from qp.models.signals import EodRun
 from qp.release import release_info
 from qp.research import etf_score
-from qp.signals.acceptance import accepted_timer_run, delivery_summary
-from qp.signals.chain_base import scheduled_run
+from qp.signals.acceptance import accepted_timer_run, delivery_summaries, delivery_summary
+from qp.signals.chain_base import scheduled_run, scheduled_run_filter
 
 router = APIRouter(prefix="/api/overview")
 
@@ -159,7 +159,9 @@ def _acknowledged_run_ids(session: Session, run_ids: list[int]) -> set[int]:
     return acknowledged
 
 
-def _same_day_failures(session: Session, day: dt.date, *, now: dt.datetime | None = None) -> list[dict[str, Any]]:
+def _same_day_failures(
+    session: Session, day: dt.date, *, now: dt.datetime | None = None, principal: Principal | None = None
+) -> list[dict[str, Any]]:
     """Failures earlier today that a later success for the same job superseded.
 
     The module status uses the latest run; this list keeps the earlier internal
@@ -174,50 +176,38 @@ def _same_day_failures(session: Session, day: dt.date, *, now: dt.datetime | Non
     """
     start = dt.datetime.combine(day, dt.time.min, tzinfo=CST)
     end = start + dt.timedelta(days=1)
-    rows = list(
-        session.scalars(
-            select(JobRun)
-            .where(
-                JobRun.started_at >= start,
-                JobRun.started_at < end,
-                JobRun.status.in_(("failed", "blocked", "succeeded")),
-                JobRun.job_name != REVIEW_JOB,
-            )
-            .order_by(JobRun.started_at.desc(), JobRun.id.desc())
-            .limit(500)
-        )
+    statement = select(JobRun).where(
+        JobRun.started_at >= start,
+        JobRun.started_at < end,
+        JobRun.status.in_(("failed", "blocked", "succeeded")),
+        JobRun.job_name != REVIEW_JOB,
     )
-    acknowledged = _acknowledged_run_ids(session, [run.id for run in rows])
+    # Operations can read the complete job history. All other service tokens
+    # must be restricted before exposing even ids or timestamps.
+    if principal is not None and not _allowed(principal, "ops"):
+        domains = [domain for domain in MODULE_SCOPES if _allowed(principal, domain)]
+        if not domains:
+            return []
+        statement = statement.where(or_(*(JobRun.job_name.startswith(domain + ".") for domain in domains)))
+    rows = session.scalars(statement.order_by(JobRun.started_at.desc(), JobRun.id.desc()))
+    # Scan the whole business day once, newest first. An unrelated burst of
+    # jobs cannot evict an unacknowledged incident. Track timer recoveries
+    # independently so manual runs cannot repair scheduled research evidence.
+    recovered: dict[tuple[str, bool], JobRun] = {}
     out: list[dict[str, Any]] = []
+    at = now or _now()
     for run in rows:
-        if run.id in acknowledged:
-            continue
-        if _job_day(run) != day:
-            continue
         internal_failure = _result_failed(run)
-        if run.status not in ("failed", "blocked") and not internal_failure:
+        name = run.job_name
+        if run.status == "succeeded" and not internal_failure:
+            if name != "research.compare" or _research_compare_gap(run, day, at, scheduled=False) is None:
+                recovered[name, False] = run
+            if run.trigger == "timer" and (name != "research.compare" or _research_compare_gap(run, day, at) is None):
+                recovered[name, True] = run
             continue
-        recoveries = (
-            select(JobRun)
-            .where(JobRun.job_name == run.job_name, JobRun.id > run.id, JobRun.status == "succeeded")
-            .order_by(JobRun.id)
-        )
-        if run.job_name == SHADOW_JOB and run.trigger == "timer":
-            recoveries = recoveries.where(JobRun.trigger == "timer")
-            recovered_by = next((r for r in session.scalars(recoveries) if not shadow_failure(r)), None)
-        elif run.job_name == "research.compare":
-            recoveries = recoveries.where(JobRun.started_at >= run.started_at, JobRun.started_at < end)
-            recovered_by = next(
-                (
-                    r
-                    for r in session.scalars(recoveries)
-                    if _research_compare_gap(r, day, now or _now(), scheduled=run.trigger == "timer") is None
-                ),
-                None,
-            )
-        else:
-            recovered_by = session.scalar(recoveries.limit(1))
-        if recovered_by is None or _result_failed(recovered_by):
+        require_timer = name in (SHADOW_JOB, "research.compare") and run.trigger == "timer"
+        recovered_by = recovered.get((name, require_timer))
+        if recovered_by is None:
             continue
         out.append(
             {
@@ -229,7 +219,8 @@ def _same_day_failures(session: Session, day: dt.date, *, now: dt.datetime | Non
                 "recovered_by_run_id": recovered_by.id,
             }
         )
-    return out
+    acknowledged = _acknowledged_run_ids(session, [item["run_id"] for item in out])
+    return [item for item in out if item["run_id"] not in acknowledged]
 
 
 def _outbox_summary(session: Session, outbox: Outbox | None) -> dict[str, Any] | None:
@@ -714,6 +705,10 @@ def _quality_sample(session: Session, day: dt.date, eod: EodRun | None) -> tuple
 
 def _window_sample(session: Session, day: dt.date) -> tuple[JobRun | None, str | None]:
     run = _timer_job(session, "signals.chain_window", day)
+    return _window_result(run, day)
+
+
+def _window_result(run: JobRun | None, day: dt.date) -> tuple[JobRun | None, str | None]:
     if run is None:
         return None, None
     result = run.result if isinstance(run.result, dict) else {}
@@ -731,12 +726,54 @@ def _window_sample(session: Session, day: dt.date) -> tuple[JobRun | None, str |
 
 def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int = 10) -> list[dict[str, Any]]:
     days = _open_days(session, day, limit=limit)
+    if not days:
+        return []
+    runs = {
+        row.decision_date: row
+        for row in session.scalars(
+            select(EodRun)
+            .where(EodRun.decision_date.in_(days), scheduled_run_filter())
+            .distinct(EodRun.decision_date)
+            .order_by(EodRun.decision_date, EodRun.attempt_no.desc(), EodRun.run_id.desc())
+        )
+    }
+    start = dt.datetime.combine(days[0], dt.time.min, tzinfo=CST)
+    end = dt.datetime.combine(days[-1] + dt.timedelta(days=1), dt.time.min, tzinfo=CST)
+    # Match _timer_job and the result-date fallback in _quality_sample.
+    timers: dict[tuple[str, dt.date], JobRun] = {}
+    fallback: dict[str, JobRun] = {}
+    for job in session.scalars(
+        select(JobRun)
+        .where(
+            JobRun.job_name.in_(("signals.acceptance", "signals.chain_window")),
+            or_(
+                (JobRun.started_at >= start) & (JobRun.started_at < end),
+                JobRun.result["date"].astext.in_([d.isoformat() for d in days]),
+            ),
+        )
+        .order_by(JobRun.started_at.desc(), JobRun.id.desc())
+    ):
+        run_day = _job_day(job)
+        if run_day and job.trigger == "timer" and job.status in ("succeeded", "failed", "blocked", "running"):
+            timers.setdefault((job.job_name, run_day), job)
+        if job.job_name == "signals.acceptance" and isinstance(job.result, dict):
+            fallback.setdefault(str(job.result.get("date")), job)
+    keys = {key: d for d in days for key in (f"watchdog:{d}:daily", f"daily-combined:{d}")}
+    daily_rows: dict[dt.date, Outbox] = {}
+    for row in session.scalars(
+        select(Outbox)
+        .where(Outbox.dedup_key.in_(keys))
+        .order_by(((Outbox.mode == "live") & (Outbox.status == "sent")).desc(), Outbox.id.desc())
+    ):
+        daily_rows.setdefault(keys[row.dedup_key], row)
+    deliveries = delivery_summaries(session, list(daily_rows.values()))
     out: list[dict[str, Any]] = []
     for current in days:
-        run = scheduled_run(session, current)
-        _, acceptance_result = _quality_sample(session, current, run)
-        _, window_status = _window_sample(session, current)
-        daily = _outbox_summary(session, _daily_outbox(session, current, "daily"))
+        run = runs.get(current)
+        acceptance = timers.get(("signals.acceptance", current)) or fallback.get(current.isoformat())
+        acceptance_result = _acceptance_result(acceptance, current, run) if acceptance else {}
+        _, window_status = _window_result(timers.get(("signals.chain_window", current)), current)
+        daily = deliveries[daily_rows[current].id] if current in daily_rows else None
         if current == day and not _due(day, DEADLINES["signals"], now):
             quality = "pending"
         elif acceptance_result.get("run_quality"):
@@ -823,6 +860,36 @@ def _issues(
     return unique[:20]
 
 
+@router.get("/evidence/{module}/{job_id}")
+def overview_evidence(
+    module: str,
+    job_id: int = Path(ge=1, le=2**63 - 1),
+    p: Principal = Depends(require_auth),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Follow the card's exact run, exposing only the domain's public checks."""
+    names = {"market": "market.health", "research": "research.compare"}
+    if module not in names:
+        raise HTTPException(status_code=404, detail="没有对应的证据入口")
+    if not _allowed(p, module):
+        raise HTTPException(status_code=403, detail="无权查看此领域的运行证据")
+    run = db.scalar(select(JobRun).where(JobRun.id == job_id, JobRun.job_name == names[module]))
+    if run is None:
+        raise HTTPException(status_code=404, detail="找不到对应的运行证据")
+    result = run.result if isinstance(run.result, dict) else {}
+    if module == "market":
+        checks = result.get("checks", {})
+    else:
+        checks = {k: result[k] for k in ("overall", "business_overall", "notification_overall") if k in result}
+    return {
+        "id": run.id,
+        "job_name": run.job_name,
+        "started_at": run.started_at,
+        "status": run.status,
+        "checks": {k: v for k, v in checks.items() if isinstance(v, str)} if isinstance(checks, dict) else {},
+    }
+
+
 @router.get("")
 def overview(p: Principal = Depends(require_auth), db: Session = Depends(get_db)) -> dict[str, Any]:
     now = _now()
@@ -864,6 +931,6 @@ def overview(p: Principal = Depends(require_auth), db: Session = Depends(get_db)
         "access": {"kind": p.kind, "name": p.name, "scopes": list(p.scopes or [])},
         "modules": modules,
         "pending": _issues(modules, ops, signals),
-        "same_day_failures": _same_day_failures(db, day, now=now),
+        "same_day_failures": _same_day_failures(db, day, now=now, principal=p),
         "recent_quality": _recent_quality(db, day, now) if _allowed(p, "signals") or _allowed(p, "ops") else [],
     }
