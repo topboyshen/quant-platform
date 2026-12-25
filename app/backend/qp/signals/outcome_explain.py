@@ -35,6 +35,7 @@ from qp.models.signals import (
     ShadowSignal,
     TargetDecision,
 )
+from qp.signals.entry_basis import page_entry_basis
 from qp.signals.eod import now_cst
 from qp.signals.return_convention import LEGACY_RETURN_CONVENTION, return_metrics
 from qp.signals.return_roles import ROLE_LABELS, resolve_role
@@ -142,6 +143,8 @@ _DIAGNOSTIC_KEYS = (
     "benchmark_attempts",
     "data_gap_count",
     "data_gaps",
+    "entry_conflicts",
+    "entry_conflict_ids",
     "invalid_bar_count",
     "invalid_bars",
     "checked",
@@ -399,8 +402,10 @@ def explain_outcome(
     return explanation
 
 
-def explain_decision_outcome(outcome: DecisionOutcome, decision: TargetDecision) -> dict[str, Any]:
-    return explain_outcome(
+def explain_decision_outcome(
+    outcome: DecisionOutcome, decision: TargetDecision, *, entry_basis: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    result = explain_outcome(
         source="decision_outcome",
         fill_status=outcome.fill_status,
         fill_reason=outcome.fill_reason,
@@ -419,6 +424,12 @@ def explain_decision_outcome(outcome: DecisionOutcome, decision: TargetDecision)
         decision_state=decision.decision_state,
         risk_action=decision.risk_action,
     )
+    if entry_basis and entry_basis["status"] == "conflict":
+        if result["executable"]:
+            result.update(return_role="unknown", return_role_label=ROLE_LABELS["unknown"], executable=False)
+        result["entry_basis"] = entry_basis
+        result["summary"] = "各持有期入场记录冲突，收益仅供核对。" + result["summary"]
+    return result
 
 
 def explain_shadow_outcome(outcome: ShadowOutcome, signal: ShadowSignal) -> dict[str, Any]:
@@ -474,6 +485,8 @@ def _fetch_decision_rows(
         stmt = stmt.where(TargetDecision.decision_date == decision_date)
     if code:
         stmt = stmt.where(TargetDecision.code == code)
+    rows = session.execute(stmt).all()
+    basis = page_entry_basis(session, (outcome for outcome, _ in rows))
     return [
         {
             "source": "decision_outcome",
@@ -486,9 +499,9 @@ def _fetch_decision_rows(
             "decision_state": decision.decision_state,
             "risk_action": decision.risk_action,
             "reference_close": _num(decision.reference_close),
-            "explanation": explain_decision_outcome(outcome, decision),
+            "explanation": explain_decision_outcome(outcome, decision, entry_basis=basis[decision.id]),
         }
-        for outcome, decision in session.execute(stmt).all()
+        for outcome, decision in rows
     ]
 
 

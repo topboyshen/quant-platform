@@ -106,7 +106,7 @@ def test_build_creates_versioned_manifest_with_hashes_and_field_definitions(tmp_
     manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
     assert manifest == dataset.manifest
     assert manifest["format"] == FORMAT_VERSION == "qp-research-freeze"
-    assert manifest["schema_version"] == SCHEMA_VERSION == "1.0"
+    assert manifest["schema_version"] == SCHEMA_VERSION == "1.1"
     assert manifest["dataset_id"] == f"synthetic-{manifest['content_sha256'][:12]}"
     assert manifest["source"]["snapshot"]["sha256"] == sha256_file(source["snapshot"])
     assert manifest["source"]["event_sources"]["weekly_macd"]["sha256"] == sha256_file(source["weekly_events"])

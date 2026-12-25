@@ -14,6 +14,7 @@ describe('cross-horizon entry basis', () => {
       entry_basis: {
         status: 'conflict', horizons: [1, 3, 5], conflicts: [
           { field: 'entry_open', values_by_horizon: { 1: 0.53, 3: 0.528, 5: 0.528 } },
+          { field: 'entry_evidence', values_by_horizon: { 1: '未买入 2026-08-28 —', 3: '已买入 2026-08-28 0.528' } },
           { field: 'entry_fill', values_by_horizon: { 1: 0.530265, 3: 0.528264, 5: null } },
         ],
       },
@@ -27,6 +28,7 @@ describe('cross-horizon entry basis', () => {
       expect(cells.slice(4, 10)).toEqual(['无依据', '-0.54%', '—', '未校验', '1.00%', '-1.54%'])
       const evidence = cells[cells.length - 1]
       expect(evidence).toContain('入场依据冲突')
+      expect(evidence).toContain('入场状态、日期与价格 1日 未买入 2026-08-28 — · 3日 已买入 2026-08-28 0.528')
       expect(evidence).toContain('入场开盘价 1日 0.53 · 3日 0.528 · 5日 0.528')
       expect(evidence).toContain('含滑点入场价 1日 0.530265 · 3日 0.528264 · 5日 缺失')
     } finally { wrapper.unmount() }

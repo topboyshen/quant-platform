@@ -1,6 +1,7 @@
-# never commit secrets / runtime data
+# Local credentials, configuration and database files
 .env
 .env.*
+*.env
 **/secrets/
 *.pem
 *.key
@@ -10,19 +11,36 @@
 *.db-wal
 *.sqlite
 *.sqlite3
+*.sqlite*-shm
+*.sqlite*-wal
+*.dump
 *.log
-node_modules/
-**/dist/
-!web/workbench/**
-__pycache__/
-.venv/
-venv/
-*.egg-info/
-.pytest_cache/
-# accidental file named "!" imported from a legacy snapshot
-\!
 
-.coverage
-# local research freeze outputs (raw/frozen data stays outside the repo)
+# Local research outputs
 *.duckdb
 *.parquet
+
+# Python environments, builds and test caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+.coverage
+.coverage.*
+/app/backend/build/
+/app/backend/htmlcov/
+
+# Frontend dependencies, builds and local reports
+node_modules/
+dist/
+/app/frontend/coverage/
+/app/frontend/playwright-report/
+/app/frontend/test-results/
+
+# Accidental file named "!" imported from a legacy snapshot
+\!

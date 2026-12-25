@@ -6,13 +6,15 @@ import datetime as dt
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import cast, literal, select, text, union_all
+from sqlalchemy import cast, literal, select, union_all
 from sqlalchemy.orm import Session
 
 from qp.market.kline import DailyBar, KlineFetcher, KlineResult
 from qp.models.chain import ChainOutcome
 from qp.models.signals import DecisionOutcome, TargetDecision
 from qp.signals import chain
+from qp.signals.chain_writer import current_outcome_entries
+from qp.signals.entry_basis import entry_conflict, entry_gaps
 from qp.signals.eod import now_cst
 from qp.signals.outcome_core import (
     DEFAULT_HISTORY_DAYS,
@@ -164,6 +166,10 @@ def reconcile_recorded(
             if decision.code not in frames:
                 frames[decision.code] = frame_with_basis_for(fetcher, decision.code, as_of=as_of, invalid=invalid_bars)
             code_bars, code_rejections, code_price_basis = frames[decision.code]
+            binding = chain.outcome_binding(session, decision)
+            current = current_outcome_entries(session, binding.decision_uid, lock=not dry_run) if binding else {}
+            if not dry_run:
+                session.execute(select(TargetDecision.id).where(TargetDecision.id == decision.id).with_for_update())
             recorded = (
                 select(DecisionOutcome)
                 .where(DecisionOutcome.decision_id == decision.id)
@@ -197,23 +203,13 @@ def reconcile_recorded(
             }
             _apply_storage_precision(session, recomputed)
             gaps.extend(decision_gaps)
-            binding = chain.outcome_binding(session, decision)
             if binding is None:
                 summary["unavailable"] += len(stored.keys() & recomputed.keys())
                 continue
             window = [day for day in sessions if day > decision.decision_date]
-            current = {
-                r["horizon_sessions"]: r
-                for r in session.execute(
-                    text("""
-                        SELECT horizon_sessions, revision, source_attempt_id, source_kind, execution_state, result_state,
-                               entry_date, exit_date, fill_reason, entry_fill AS entry_price, exit_fill AS exit_price,
-                               gross_return, net_return, benchmark_return, excess_return
-                        FROM signals.chain_decision_current_outcome WHERE decision_uid = :uid
-                    """),
-                    {"uid": binding.decision_uid},
-                ).mappings()
-            }
+            changes: list[tuple[int, dict[str, Any], dt.date]] = []
+            proposed = dict(current)
+            details = []
             for horizon, row in sorted(recomputed.items()):
                 stored_row = stored.get(horizon)
                 if stored_row is None:
@@ -266,7 +262,6 @@ def reconcile_recorded(
                 if before == after and same_source:
                     summary["unchanged"] += 1
                     continue
-                summary["affected"] += 1
                 recomputed_metrics = {**after, "fill_status": row["fill_status"]}
                 for name in ("decision_price_basis", "series_price_basis"):
                     if name in row["details"]:
@@ -286,22 +281,35 @@ def reconcile_recorded(
                     "published": before,
                     "recomputed": recomputed_metrics,
                 }
-                affected_rows.append(detail)
-                if dry_run:
-                    summary["would_revise"] += 1
-                    continue
+                details.append(detail)
+                changes.append((horizon, row, window[horizon - 1]))
+                proposed[horizon] = row
+            # A missing quote, a legacy return or an unresolved price-basis
+            # check can leave part of the prior entry in force. Validate the
+            # final view, not just the rows that were recomputed.
+            if entry_conflict(proposed.values()):
+                gaps.extend(entry_gaps(recomputed.values()))
+                summary["failed"] += 1
+                continue
+            affected_rows.extend(details)
+            summary["affected"] += len(changes)
+            if dry_run:
+                summary["would_revise"] += len(changes)
+            elif changes:
+                horizon, row, expected = changes[0]
                 if chain.append_outcome_revision(
                     session,
                     decision_uid=binding.decision_uid,
                     source_attempt_id=binding.attempt_id,
                     horizon=horizon,
                     row=row,
-                    expected=window[horizon - 1],
+                    expected=expected,
                     as_of=as_of,
+                    related=changes[1:],
                 ):
-                    summary["revised"] += 1
+                    summary["revised"] += len(changes)
                 else:
-                    summary["unavailable"] += 1
+                    summary["unavailable"] += len(changes)
             for horizon in stored:
                 if horizon not in recomputed:
                     summary["waiting_data"] += 1
@@ -310,5 +318,6 @@ def reconcile_recorded(
     summary["ok"] = summary["failed"] == 0
     summary["affected_rows"] = affected_rows[:DETAIL_LIMIT]
     summary["data_gap_count"] = len(gaps)
+    summary["data_gaps"] = gaps[:DETAIL_LIMIT]
     summary["invalid_bar_count"] = len(invalid_bars)
     return summary

@@ -21,7 +21,7 @@ from .errors import StatisticsInputError
 
 STATISTICS_FORMAT = "qp-research-statistics"
 STATISTICS_SCHEMA_VERSION = "1.0"
-STATISTICS_METHOD_VERSION = "independent-statistical-validation.v3"
+STATISTICS_METHOD_VERSION = "independent-statistical-validation.v4"
 
 BOOTSTRAP_N = 10_000
 BOOTSTRAP_SEED = 20261210
@@ -55,7 +55,9 @@ PACKAGE_DIR = Path(__file__).resolve().parent
 @dataclass(frozen=True)
 class StatisticsWindow:
     years: tuple[int, ...]
-    partial_years: tuple[int, ...] = ()
+    partial_years: tuple[int, ...]
+    start: dt.date
+    end: dt.date
 
     @classmethod
     def from_manifest(cls, window: Mapping[str, Any]) -> StatisticsWindow:
@@ -67,7 +69,12 @@ class StatisticsWindow:
         if start > end:
             raise StatisticsInputError("reversed frozen research_window")
         flags = partial_year_flags((), start, end)
-        return cls(tuple(range(start.year, end.year + 1)), tuple(year for year, partial in flags.items() if partial))
+        return cls(
+            tuple(range(start.year, end.year + 1)),
+            tuple(year for year, partial in flags.items() if partial),
+            start,
+            end,
+        )
 
     @property
     def full_years(self) -> tuple[int, ...]:
@@ -122,6 +129,7 @@ def statistics_parameters(
         "block_length": BLOCK_LENGTH,
         "alpha": ALPHA,
         "walk_forward_years": list(window.years),
+        "rolling_annualization": "geometric_full_calendar_years_only",
         "rolling_windows": [list(bounds) for bounds in window.rolling_windows],
         "splits": {name: list(years) for name, years in window.splits.items()},
         "full_years": list(window.full_years),

@@ -25,7 +25,7 @@ export const router = createRouter({
         { path: '', name: 'overview', component: () => import('./views/Overview.vue') },
         {
           path: 'market', component: () => import('./views/market/MarketLayout.vue'), children: [
-            { path: '', name: 'market', component: () => import('./views/market/Health.vue') },
+            { path: '', name: 'market', props: r => ({ job: r.query.job }), component: () => import('./views/market/Health.vue') },
             { path: 'instruments', name: 'market-instruments', component: () => import('./views/market/Instruments.vue') },
             { path: 'calendar', name: 'market-calendar', component: () => import('./views/market/Calendar.vue') },
             { path: 'index-close', name: 'market-indexclose', component: () => import('./views/market/IndexClose.vue') },
@@ -38,12 +38,15 @@ export const router = createRouter({
             { path: '', name: 'research-backtests', component: () => import('./views/research/Backtests.vue') },
             { path: 'ai', name: 'research-ai', component: () => import('./views/research/Ai.vue') },
             { path: 'projects', name: 'research-projects', component: () => import('./views/research/Projects.vue') },
-            { path: 'etf-score', name: 'research-etf-score', component: () => import('./views/research/EtfScore.vue') },
+            { path: 'etf-score', name: 'research-etf-score',
+              props: r => ({ job: r.query.job, initialHorizon: r.query.horizon === '5' ? 5 : 20, snapshot: r.query.snapshot,
+                missingFor: r.query.missingFor, noCompare: r.query.noCompare }),
+              component: () => import('./views/research/EtfScore.vue') },
           ],
         },
         {
           path: 'signals', component: () => import('./views/signals/SignalsLayout.vue'), children: [
-            { path: '', name: 'signals-runs', component: () => import('./views/signals/Runs.vue') },
+            { path: '', name: 'signals-runs', props: r => ({ evidenceRun: r.query.run }), component: () => import('./views/signals/Runs.vue') },
             { path: 'pool', name: 'signals-pool', component: () => import('./views/signals/EtfPool.vue') },
             { path: 'trends', name: 'signals-trends', component: () => import('./views/signals/Trends.vue') },
             { path: 'outcomes', name: 'signals-outcomes', component: () => import('./views/signals/Outcomes.vue') },

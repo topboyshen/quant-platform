@@ -7,7 +7,9 @@ source is not configured the job is a no-op so the timer can stay enabled.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -17,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from qp.config import get_settings
 from qp.jobs.registry import JobContext, job
+from qp.market.trading_calendar import day_status, previous_open_day, weekday_gaps
 from qp.models.ops import JobRun
 from qp.models.signals import RotationShadowDay, RotationShadowRun
 from qp.research import etf_score
@@ -113,7 +116,13 @@ def _score_block(session: Session, horizon: int) -> dict | None:
     run = out.get("run")
     if not run:
         return None
-    rows = [row for row in (out.get("scores") or []) if row.get("eligible")]
+    scores = out.get("scores") or []
+    try:
+        etf_score.validate_scores(scores)
+        complete = True
+    except etf_score.ScorePayloadError:
+        complete = False
+    rows = [row for row in scores if row.get("eligible")]
     rows.sort(key=lambda row: row.get("rank") or 999)
     return {
         "run_id": run["id"],
@@ -121,15 +130,24 @@ def _score_block(session: Session, horizon: int) -> dict | None:
         "data_cutoff": run["data_cutoff"],
         "stale": bool(run["stale"]),
         "expected_cutoff": run["expected_cutoff"],
+        "complete": complete,
+        "total": len(scores),
         "eligible": len(rows),
         "top8": [
-            {"code": row["code"], "name": row["name"], "rank": row["rank"], "score": row["score"]} for row in rows[:8]
+            {"code": row["code"], "name": row["name"], "rank": row["rank"], "score": row["score"]}
+            for row in (rows[:8] if complete else [])
         ],
         "metrics": run.get("metrics") or {},
     }
 
 
-def _rotation_block(session: Session, today) -> dict | None:
+def _return(current: float | None, baseline: float | None) -> float | None:
+    if current is None or baseline is None or baseline <= 0 or not math.isfinite(baseline):
+        return None
+    return current / baseline - 1 if math.isfinite(current) else None
+
+
+def _rotation_block(session: Session, today: dt.date) -> dict | None:
     rule_version, phase = "qp-rotation.v1", "forward"
     days = select(RotationShadowDay).where(
         RotationShadowDay.rule_version == rule_version,
@@ -140,13 +158,19 @@ def _rotation_block(session: Session, today) -> dict | None:
     if day is None:
         return None
     first = session.scalar(days.order_by(RotationShadowDay.trade_date.asc()).limit(1))
+    # A missing weekday or mark must never turn a multi-session change into a daily one.
+    previous = None
+    if day.trade_date == today and day_status(session, today).is_open:
+        prior = previous_open_day(session, today)
+        if prior and not weekday_gaps(session, start=prior, as_of=today):
+            previous = session.scalar(days.where(RotationShadowDay.trade_date == prior))
     run = session.scalar(
         select(RotationShadowRun)
         .where(
             RotationShadowRun.rule_version == rule_version,
             RotationShadowRun.phase == phase,
             RotationShadowRun.status == "executed",
-            RotationShadowRun.execute_date <= today,
+            RotationShadowRun.execute_date <= day.trade_date,
         )
         .order_by(RotationShadowRun.execute_date.desc(), RotationShadowRun.id.desc())
         .limit(1)
@@ -166,11 +190,19 @@ def _rotation_block(session: Session, today) -> dict | None:
         "signal_date": run.signal_date.isoformat() if run and run.signal_date else None,
         "execute_date": run.execute_date.isoformat() if run and run.execute_date else None,
         "nav": nav,
-        "nav_return": (nav / first_nav - 1) if first_nav else None,
+        # Preserve the meaning of the three v1 return fields for existing readers.
+        "baseline_date": first.trade_date.isoformat() if first else None,
+        "previous_trade_date": previous.trade_date.isoformat() if previous else None,
+        "nav_return": _return(nav, first_nav),
+        "daily_nav_return": _return(nav, float(previous.nav)) if previous else None,
         "benchmark_nav": benchmark,
-        "benchmark_return": (benchmark / first_bench - 1) if benchmark and first_bench else None,
+        "benchmark_return": _return(benchmark, first_bench),
+        "daily_benchmark_return": _return(benchmark, float(previous.benchmark_nav))
+        if previous and previous.benchmark_nav is not None
+        else None,
         "ew_nav": ew,
-        "ew_return": (ew / first_ew - 1) if ew and first_ew else None,
+        "ew_return": _return(ew, first_ew),
+        "daily_ew_return": _return(ew, float(previous.ew_nav)) if previous and previous.ew_nav is not None else None,
         "positions": positions,
     }
 
@@ -180,10 +212,18 @@ def build_etf_shadow_report(session: Session, *, today) -> dict:
     score20 = _score_block(session, 20)
     score5 = _score_block(session, 5)
     missing = [f"{h}d 快照缺失" for h, block in ((20, score20), (5, score5)) if block is None]
+    missing.extend(
+        f"{h}日评分明细未通过完整性检查" for h, block in ((20, score20), (5, score5)) if block and not block["complete"]
+    )
     stale = [
         f"{h}d stale（cutoff {block['data_cutoff']}）"
         for h, block in ((20, score20), (5, score5))
         if block and block["stale"]
+    ]
+    coverage = [
+        f"{h}日 {block['eligible']}/{block['total']} 可评分（截至 {block['data_cutoff']}）"
+        for h, block in ((5, score5), (20, score20))
+        if block
     ]
     rotation = _rotation_block(session, today)
     rolling = ((score5 or {}).get("metrics") or {}).get("rolling_14f") or {}
@@ -206,7 +246,7 @@ def build_etf_shadow_report(session: Session, *, today) -> dict:
         "data_quality": {
             "missing": missing,
             "stale": stale,
-            "note": "；".join(missing + stale) if (missing or stale) else "5d/20d 均为当日快照，40/40 可评分",
+            "note": "；".join(coverage + missing + stale),
         },
         "conclusion": conclusion,
     }

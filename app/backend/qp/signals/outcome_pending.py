@@ -18,6 +18,8 @@ from qp.models.market import TradingDay
 from qp.models.signals import DecisionOutcome, TargetDecision
 from qp.signals import chain
 from qp.signals.chain_base import session_window_ref
+from qp.signals.chain_writer import current_outcome_entries
+from qp.signals.entry_basis import conflicting_decision_ids, entry_conflict, entry_gaps
 from qp.signals.eod import now_cst
 from qp.signals.outcome_core import (
     DEFAULT_HISTORY_DAYS,
@@ -255,6 +257,17 @@ def frame_for(
     return bars, rejections
 
 
+def collection_ok(result: dict[str, Any]) -> bool:
+    return (
+        result.get("ok") is not False
+        and result.get("benchmark_ok") is True
+        and not any(
+            result.get(field)
+            for field in ("failed", "chain_unavailable", "waiting_data", "data_gap_count", "entry_conflicts")
+        )
+    )
+
+
 def evaluate_pending(
     session: Session,
     *,
@@ -274,7 +287,10 @@ def evaluate_pending(
     decisions = _pending_decisions(
         session, limit=limit, decision_date=decision_date, allowed_only=chain_on, as_of=as_of
     )
+    conflicts = conflicting_decision_ids(session, as_of=as_of, decision_date=decision_date)
     summary: dict[str, Any] = {
+        "entry_conflicts": len(conflicts),
+        "entry_conflict_ids": conflicts[:DETAIL_LIMIT],
         "checked": 0,
         "inserted": 0,
         "chain_unavailable": 0,
@@ -296,6 +312,7 @@ def evaluate_pending(
     }
     if not decisions:
         summary["benchmark_ok"] = True
+        summary["ok"] = collection_ok(summary)
         return summary
     # A missing calendar must not fall through to benchmark dates. A complete
     # calendar with no open day yet is not mature, not missing.
@@ -303,14 +320,17 @@ def evaluate_pending(
         session, decision_dates=[decision.decision_date for decision in decisions], as_of=as_of
     )
     if coverage == "missing":
+        summary["ok"] = False
         summary["skipped"] = "trading_calendar_missing"
         return summary
     if coverage == "incomplete":
+        summary["ok"] = False
         summary["skipped"] = "trading_calendar_incomplete"
         summary["calendar_holes"] = [day.isoformat() for day in holes[:DETAIL_LIMIT]]
         return summary
     if coverage == "not_mature":
         summary["benchmark_ok"] = True
+        summary["ok"] = collection_ok(summary)
         return summary
     summary["window_basis"] = WINDOW_CALENDAR
     invalid_bars: list[dict[str, Any]] = []
@@ -334,6 +354,7 @@ def evaluate_pending(
         benchmark_rejections = {}
         summary["benchmark_error"] = type(exc).__name__
     if not benchmark:
+        summary["ok"] = False
         summary["failed"] = len(decisions)
         summary["invalid_bars"] = invalid_bars[:DETAIL_LIMIT]
         summary["invalid_bar_count"] = len(invalid_bars)
@@ -367,13 +388,25 @@ def evaluate_pending(
                 data_gaps=gaps,
                 code_price_basis=code_price_basis,
             )
+            binding = None
+            if outcomes:
+                # Re-read after the fetch. A competing collector can have
+                # inserted an entirely different horizon of this purchase.
+                binding = chain.outcome_binding(session, decision) if chain_on else None
+                current = current_outcome_entries(session, binding.decision_uid) if binding else {}
+                session.execute(select(TargetDecision.id).where(TargetDecision.id == decision.id).with_for_update())
+                recorded = session.scalars(select(DecisionOutcome).where(DecisionOutcome.decision_id == decision.id))
+                if entry_conflict([*recorded, *outcomes]) or entry_conflict([*current.values(), *outcomes]):
+                    gaps.extend(entry_gaps(outcomes))
+                    outcomes = []
             for gap in gaps:
                 gap["code"] = decision.code
             all_gaps.extend(gaps)
+            if gaps:
+                summary["waiting_data"] += 1
             if not outcomes:
-                summary["not_mature"] += 1
-                if gaps:
-                    summary["waiting_data"] += 1
+                if not gaps:
+                    summary["not_mature"] += 1
                 continue
             role = role_for_decision(decision.decision_state, decision.risk_action)
             window = [day for day in sessions_for_eval if day > decision.decision_date]
@@ -382,32 +415,35 @@ def evaluate_pending(
                 horizon = int(row["horizon_sessions"])
                 if row["fill_status"] == "filled" and len(window) >= horizon:
                     row["details"]["calendar_ref"] = session_window_ref(horizon, window[0], window[horizon - 1])
-            inserted = _persist(session, outcomes)
-            summary["inserted"] += len(inserted)
-            summary["unfilled"] += sum(1 for status in inserted.values() if status == "unfilled")
-            if chain_on and inserted:
-                binding = chain.outcome_binding(session, decision)
-                if binding is None:
-                    summary["chain_unavailable"] += len(inserted)
-                    continue
-                for row in outcomes:
-                    horizon = int(row["horizon_sessions"])
-                    if horizon not in inserted:
-                        continue
+            with session.begin_nested():
+                inserted = _persist(session, outcomes)
+                if binding and inserted:
+                    changes = [
+                        (row["horizon_sessions"], row, window[row["horizon_sessions"] - 1])
+                        for row in outcomes
+                        if row["horizon_sessions"] in inserted
+                    ]
+                    horizon, row, expected = changes[0]
                     if not chain.append_outcome_revision(
                         session,
                         decision_uid=binding.decision_uid,
                         source_attempt_id=binding.attempt_id,
                         horizon=horizon,
                         row=row,
-                        expected=window[horizon - 1],
+                        expected=expected,
                         as_of=as_of,
+                        related=changes[1:],
                     ):
-                        summary["chain_unavailable"] += 1
+                        summary["chain_unavailable"] += len(changes)
+                elif chain_on:
+                    summary["chain_unavailable"] += len(inserted)
+            summary["inserted"] += len(inserted)
+            summary["unfilled"] += sum(1 for status in inserted.values() if status == "unfilled")
         except Exception:
             summary["failed"] += 1
     summary["invalid_bars"] = invalid_bars[:DETAIL_LIMIT]
     summary["invalid_bar_count"] = len(invalid_bars)
     summary["data_gaps"] = all_gaps[:DETAIL_LIMIT]
     summary["data_gap_count"] = len(all_gaps)
+    summary["ok"] = collection_ok(summary)
     return summary

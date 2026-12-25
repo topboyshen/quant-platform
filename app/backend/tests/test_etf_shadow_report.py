@@ -82,7 +82,9 @@ def test_render_etf_shadow_report():
     assert "ETF 研究影子 2026-11-16" in text
     assert "ETF 研究观察（不是买卖建议）" in text
     assert "5日/20日模型都选中这1只：5G通信ETF" in text
-    assert "纸面轮动：今天 -0.54%；沪深300 -0.42%；40只等权 -1.22%" in text
+    assert "纸面轮动：单日 待更新" in text
+    assert "累计 -0.54%；沪深300 -0.42%；40只等权 -1.22%" in text
+    assert "今天 -0.54%" not in text
     assert "持有：纳指ETF、半导体ETF" in text
     assert "只观察，不用于实盘" in text
     assert '"report_type"' not in text
@@ -221,9 +223,11 @@ def test_job_is_shadow_only_when_combined_disabled(engine, monkeypatch):
         s.execute(delete(Outbox).where(Outbox.dedup_key == key))
         s.commit()
     out = etf_shadow_report_job(JobContext(engine=engine, run_id=0, name="research.etf_shadow_report"))
-    assert out["combined"] is False
+    assert out["combined"] is False and out["enqueued"] is True and out["mode"] == "shadow"
+    retry = etf_shadow_report_job(JobContext(engine=engine, run_id=0, name="research.etf_shadow_report"))
+    assert retry["enqueued"] is False
     with Session(engine) as s:
-        row = s.scalar(select(Outbox).where(Outbox.dedup_key == key))
+        row = s.scalars(select(Outbox).where(Outbox.dedup_key == key)).one()
         assert row is not None and row.subject.startswith("ETF 研究观察")
         assert json.loads(row.body)["report_type"] == "etf_shadow_report"
         s.execute(delete(Outbox).where(Outbox.dedup_key == key))
@@ -342,3 +346,95 @@ def test_timer_registered():
     text = (DEPLOY / "systemd" / "qp-research-etf-shadow.timer").read_text(encoding="utf-8")
     assert "17:40:00 Asia/Shanghai" in text
     assert "Unit=qp-job@research.etf_shadow_report.service" in text
+
+
+@pytest.mark.parametrize("missing", [None, "today", "previous", "calendar", "benchmark"])
+def test_daily_and_cumulative_use_independent_bases(engine, missing):
+    from qp.models.market import TradingDay
+
+    friday = dt.date(2032, 1, 9)
+    monday = friday + dt.timedelta(days=3)
+    base = friday - dt.timedelta(days=1)
+    assert friday.weekday() == 4
+    with Session(engine) as session:
+        for index, (day, nav, bench, ew) in enumerate(
+            [(base, 100, 100, 100), (friday, 98, 102, 105), (monday, 99, 101, 105)]
+        ):
+            if not (missing == "calendar" and day == friday):
+                session.merge(TradingDay(origin="qp", date=day, is_open=True, source="test"))
+            if (missing == "previous" and day == friday) or (missing == "today" and day == monday):
+                continue
+            session.add(
+                RotationShadowDay(
+                    rule_version="qp-rotation.v1",
+                    phase="forward",
+                    trade_date=day,
+                    session_index=index,
+                    nav=nav,
+                    cash=nav,
+                    invested=0,
+                    positions={},
+                    benchmark_nav=None if day == friday and missing == "benchmark" else bench,
+                    ew_nav=ew,
+                )
+            )
+        session.flush()
+        report = build_etf_shadow_report(session, today=monday)
+        rotation = report["rotation"]
+        for body in (report, {"report_type": "daily_combined_report", "etf_shadow": report}):
+            message = render_outbox(Outbox(body=json.dumps(body)))
+            if missing in ("today", "previous", "calendar"):
+                assert rotation["daily_nav_return"] is None
+                assert "单日 待更新" in message
+                if missing == "today":
+                    assert f"截至 {friday}" in message
+                continue
+            assert rotation["daily_nav_return"] == pytest.approx(99 / 98 - 1)
+            assert rotation["daily_ew_return"] == 0
+            assert "单日 +1.02%" in message and "累计 -1.00%" in message
+            assert "沪深300 +1.00%" in message and "40只等权 +5.00%" in message
+            assert ("沪深300 待更新" if missing == "benchmark" else "沪深300 -0.98%") in message
+
+
+def test_report_counts_each_horizon_and_displays_real_cutoffs(engine, monkeypatch):
+    from test_m15_etf_score import payload as score_payload
+
+    from qp.research import etf_score
+
+    today = dt.date(2032, 1, 12)
+    monkeypatch.setattr(etf_score, "now_cst", lambda: dt.datetime.combine(today, dt.time(17, 40)))
+    with Session(engine) as session:
+        for h, cutoff in [(5, today), (20, today - dt.timedelta(days=3))]:
+            snapshot = score_payload(version=f"daily-{h}", horizon=h, cutoff=cutoff)
+            if h == 20:
+                for rank, row in enumerate(snapshot["scores"], 1):
+                    row.update(eligible=True, score=1.0, rank=rank, reason="")
+            etf_score.import_payload(session, snapshot)
+            session.flush()
+            report = build_etf_shadow_report(session, today=today)
+            message = render_outbox(Outbox(body=json.dumps(report)))
+            assert "5日 8/40 可评分" in report["data_quality"]["note"]
+            assert "5日 8/40 可评分" in message and str(today) in message
+            if h == 5:
+                assert "20日模型：今天没有快照" in message
+            else:
+                assert "20日 40/40 可评分" in message and str(cutoff) in message
+                assert report["data_quality"]["stale"]
+
+
+def test_incomplete_snapshot_is_not_promoted_as_a_full_ranking(engine, monkeypatch):
+    from test_m15_etf_score import payload as score_payload
+
+    from qp.models.research import EtfScore
+    from qp.research import etf_score
+
+    today = dt.date(2032, 1, 12)
+    monkeypatch.setattr(etf_score, "now_cst", lambda: dt.datetime.combine(today, dt.time(17, 40)))
+    with Session(engine) as session:
+        etf_score.import_payload(session, score_payload(version="truncated", horizon=5, cutoff=today))
+        session.flush()
+        run_id = etf_score.latest(session, horizon=5)["run"]["id"]
+        session.execute(delete(EtfScore).where(EtfScore.run_id == run_id, EtfScore.eligible.is_(False)))
+        report = build_etf_shadow_report(session, today=today)
+        assert report["scores"]["5"]["top8"] == []
+        assert "5日评分明细未通过完整性检查" in render_outbox(Outbox(body=json.dumps(report)))

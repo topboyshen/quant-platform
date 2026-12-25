@@ -143,22 +143,36 @@ def _shadow_lines(payload: dict) -> list[str]:
             lines.append("20日模型：今天没有快照")
     rotation = payload.get("rotation") or {}
     if rotation:
-        lines.append(
-            "纸面轮动：今天 "
-            + _pct(rotation.get("nav_return"))
-            + "；沪深300 "
-            + _pct(rotation.get("benchmark_return"))
-            + "；40只等权 "
-            + _pct(rotation.get("ew_return"))
-        )
+        cutoff = rotation.get("trade_date")
+        baseline = rotation.get("baseline_date")
+        # Historical outbox bodies carry cumulative values only. Never infer a
+        # daily change from these or from a mark belonging to a different day.
+        current = bool(cutoff and cutoff == payload.get("trade_date"))
+
+        def returns(prefix: str) -> str:
+            def value(key: str) -> str:
+                result = rotation.get(prefix + key) if current or not prefix else None
+                return _pct(result) if result is not None else "待更新"
+
+            return f"{value('nav_return')}；沪深300 {value('benchmark_return')}；40只等权 {value('ew_return')}"
+
+        lines.append("纸面轮动：单日 " + returns("daily_"))
+        period = f"自 {baseline} " if baseline else ""
+        lines.append(f"{period}累计 " + returns("") + (f"（截至 {cutoff}）" if cutoff else ""))
         positions = rotation.get("positions") or []
         if positions:
             lines.append("持有：" + "、".join(str(item.get("name") or item.get("code")) for item in positions))
+    else:
+        lines.append("纸面轮动：净值待更新")
     quality = payload.get("data_quality") or {}
+    for horizon, block in ((5, s5), (20, s20)):
+        if block:
+            total = block.get("total", "—")
+            lines.append(
+                f"{horizon}日 {block.get('eligible', '—')}/{total} 可评分（截至 {block.get('data_cutoff') or '未知'}）"
+            )
     if quality.get("missing") or quality.get("stale"):
         lines.append("数据：" + "；".join((quality.get("missing") or []) + (quality.get("stale") or [])))
-    else:
-        lines.append("数据：40只ETF齐全，截至今天收盘")
     lines.append("说明：5日模型历史检验仍不稳定，只观察，不用于实盘。")
     return lines
 

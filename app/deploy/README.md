@@ -1,0 +1,76 @@
+# 部署、运行与验收
+
+[应用开发与测试](../README.md) · [架构与每日任务](../../ARCHITECTURE.md) · [2026-12-25 测试发布 0.3.169](RELEASE-NOTES-2026-12-25-0.3.169-zh-CN.md)
+
+项目处于开发和测试观察阶段。发布说明记录切换当时的结果。核对正在运行的版本时，检查 `/opt/qp/current` 指向、发布清单和 `/api/health` 返回的版本及数据库状态。
+
+## 常用操作
+
+| 要做的事 | 从这里开始 | 核对内容 |
+|---|---|---|
+| 复验开发候选版 | [验收指南](DEVELOPMENT-REVIEW-2026-12-25.md) · [隔离复验脚本](bin/qp-verify-development) · [端到端验收](E2E-ACCEPTANCE-2026-12-16.md) | 使用隔离测试库，分别核对数据库、API 和浏览器结果。 |
+| 构建发布包 | [依赖锁](DEPLOY-LOCK.md) · [依赖审计规则](DEPENDENCY-POLICY.md) · [构建虚拟环境](bin/qp-release-venv) | 核对候选提交、运行依赖及前端构建产物。 |
+| 验证、切换或回退 | [清单核验](bin/qp-verify-release) · [切换手册](RELEASE-ACTIVATION.md) · [激活脚本](bin/qp-release-activate) | 切换前备份并核对迁移版本。自动回退覆盖代码和虚拟环境，数据库、系统脚本与单元另行处理。 |
+| 核验备份与恢复 | [恢复手册](BACKUP-RESTORE-RUNBOOK.md) · [恢复演练](bin/qp-restore-drill) | 分别核对 03:50 本机日备、04:15 本机导出及 Unraid 实收凭证。季度演练在独立集群恢复本机日备，分别看恢复点、业务验收及清理结果。 |
+| 排查任务或告警 | [同日上游检查](JOB-GATES.md) · [告警规则](ALERT-RULES.md) · [已知限制](KNOWN-LIMITATIONS.md) | 从 `ops.job_run` 找到任务及上游运行，再核对实际消费的文件和数据日期。 |
+| 排查行情、信号或结算 | [Qlib 交接](QLIB-INCREMENTAL-VERIFICATION.md) · [记录链与影子结算](CHAIN-SHADOW-RUNBOOK.md) · [收益解释](OUTCOME-EXPLAINABILITY-2026-12-06.md) | 核对行情来源、交易日、决策归属及生效修订。 |
+| 核对报告与通知 | [投递状态](NOTIFY-DELIVERY-STATES-2026-12-06.md) · [真实通知开关](M4-LIVE-RUNBOOK.md) · [Telegram 出口](TELEGRAM-EGRESS-HA.md) | 区分任务完成、消息入队与送达。测试环境也可能启用真实投递。 |
+| 评估策略 | [轮动影子](C13-ROTATION-SHADOW-RUNBOOK.md) · [归因显著性](ATTRIBUTION-SIGNIFICANCE.md) · [策略上线门禁](SIGNAL-GO-LIVE-GATE.md) | 区分信号覆盖与成熟样本。门禁只读，测试发布、通知送达、影子命中或门禁通过均不授予实盘权限。 |
+
+### 配置与实现
+
+- [环境变量示例](qp.env.example)、[Nginx 入口](nginx/qp-next-locations.conf)、[systemd 单元](systemd/)、[API 服务](systemd/qp-api.service)和[任务模板](systemd/qp-job@.service)用于对照主机实际配置。检查生效单元时一并查看覆盖配置。
+- [工具目录](bin/)包含发布、恢复、依赖审计和网络工具。[部署测试](tests/)覆盖出口与路由，[后端测试](../backend/tests/)包含单元文件和发布脚本检查。
+- 网络切换与诊断可查 [Mihomo 主备](MIHOMO-FAILOVER.md)、[SSH 配置](ssh/)、[独立出口示例](telegram-independent.yaml.example)和[周度探测查询](telegram-egress-week.sql)。
+
+## 研究数据与自然观察
+
+功能冻结记录代码变更范围，研究数据冻结保存可复验的输入。规则影子与双引擎各自累计有效开市日。核对定时凭证、研究起点和引擎指纹，保留首跑与重试记录。手工重放不增加自然观察天数。
+
+| 检查顺序 | 对应资料 |
+|---|---|
+| 1. 确认输入来源 | [研究数据冻结](RESEARCH-FREEZE-LAYER-2026-12-15.md) · [外部证据清单](EVIDENCE-MANIFEST.md) · [前复权口径](NATURAL-QFQ-STRICT-2026-12-18.md) · [分页完整性](NATURAL-QFQ-PAGINATION-2026-12-21.md) |
+| 2. 确认调度来源 | [自然观察凭证](NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md) · [oneshot 凭证修复](ONESHOT-PROVENANCE-FIX-2026-12-18.md) · [冻结定时器](systemd/qp-research-freeze-daily.timer) · [双引擎定时器](systemd/qp-research-dual-engine.timer) · [规则影子定时器](systemd/qp-signals-rule-shadow.timer) |
+| 3. 检查两端结果 | [DuckDB 独立验证](RESEARCH-VALIDATION-2026-12-15.md) · [持续双引擎对账](CONTINUOUS-DUAL-ENGINE-RECONCILIATION-2026-12-16.md) · [研究门禁复核](RESEARCH-GATE-HARDENING-2026-12-18.md) |
+| 4. 复算研究结论 | [收益口径](RETURN-CONVENTION-2026-12-16.md) · [交易日历](TRADING-CALENDAR-STATISTICS-2026-12-16.md) · [统计验证](STATISTICAL-VALIDATION-2026-12-16.md) · [历史重算](HISTORICAL-RECOMPUTATION-2026-12-16.md) |
+| 5. 追溯实验 | [实验管理](EXPERIMENT-MANAGEMENT-2026-12-16.md) · [研究流程验收](RESEARCH-COMPLETION-2026-12-17.md) |
+
+## 历史记录
+
+下列材料保留当时的版本、开关和执行范围。复盘时按日期取证。涉及旧组件时，先查[退役路线与组件清单](DECOMMISSION-ROADMAP.md)，草案和历史操作记录不构成停服授权。
+
+### 工程评审与阶段手册
+
+- 评审与冻结记录包括[第三轮复评](REVIEW-2026-12-23.md)、[P1 源码冻结](P1-FREEZE-2026-12-11.md)、[PR 166 回归](P1-PR166-2026-12-11.md)、[工程评分](PLATFORM-SCORECARD-2026-11-25.md)、[类型检查基线](TYPE-CHECK-BASELINE.md)和[功能冻结基线](FREEZE-BASELINE-2026-11-24.md)。
+- 模块验收按阶段查阅 [M4 信号自检](M4-SHADOW-RUNBOOK.md)、[M5 研究导入](M5-SHADOW-RUNBOOK.md)、[M6 旧报告链](M6-SHADOW-RUNBOOK.md)、[M7 前端](M7-FRONTEND-RUNBOOK.md)和 [M8 旧早报链](M8-SHADOW-RUNBOOK.md)。
+- M9 退役材料包括[停服手册](M9-DECOMMISSION-RUNBOOK.md)、[逐单元检查](M9-EXECUTION-CHECKLIST.md)和[退出证据](M9-EXIT-EVIDENCE-2026-11-25.md)。第二阶段另存[准备记录](M9-PHASE2-PREP-2026-11-28.md)、[执行分组草案](M9-PHASE2-EXECUTION-PACKETS-2026-11-28.md)、[指数对账前提](M9-PHASE2-INDEX-COMPARE-PREREQ-2026-11-28.md)和[执行日草案](M9-PHASE2-EXECUTION-RUNBOOK-2026-11-30.md)。
+
+### 事件与演练
+
+| 主题 | 记录 |
+|---|---|
+| 数据恢复与告警 | [隔离宿主恢复](RESTORE-DRILL-2026-11-25.md) · [告警盲区复盘](ALERTING-GAPS-2026-11-30.md) |
+| Qlib | [重叠区间差异](QLIB-OVERLAP-ASSESSMENT-2026-11-26.md) · [完整版本切换](QLIB-FULL-RELEASE-CUTOVER-2026-11-26.md) · [历史修订对账](MARKET-COMPARE-QLIB-REVISION-2026-12-15.md) |
+| ETF 510050 | [公司行动恢复](ETF-510050-RECOVERY-2026-12-03.md) · [只读预演](ETF-CORPORATE-ACTION-REHEARSAL-2026-12-06.md) · [价格精度](SHADOW-510050-PRICE-PRECISION-2026-12-14.md) · [影子补算](SHADOW-510050-BACKFILL-2026-12-14.md) |
+| 网络出口 | [GitHub 探测](GITHUB-RELEASE-EGRESS-FIX-2026-12-10.md) · [Telegram 探测](TELEGRAM-EGRESS-FIX-2026-12-11.md) · [共用主备切换](TELEGRAM-SHARED-FAILOVER-2026-12-12.md) · [DMIT 中继](DMIT-RELAY-2026-12-18.md) |
+
+### 历次发布说明
+
+按 2026 年日期倒序，仅列本目录留存的版本说明。12 月 25 日的 0.3.169 测试发布见页首。
+
+| 日期 | 版本与主题 |
+|---|---|
+| 12 月 25 日 | [0.3.168 测试发布](RELEASE-NOTES-2026-12-25-0.3.168-zh-CN.md) |
+| 12 月 17 日 | [0.3.157 研究与自然对账](RELEASE-NOTES-2026-12-17-0.3.157-zh-CN.md) |
+| 12 月 15 日 | [0.3.155 研究 R10](RELEASE-NOTES-2026-12-15-0.3.155-zh-CN.md) · [0.3.154 Qlib 修订](RELEASE-NOTES-2026-12-15-0.3.154-zh-CN.md) |
+| 12 月 14 日 | [0.3.153 影子价格](RELEASE-NOTES-2026-12-14-0.3.153-zh-CN.md) |
+| 12 月 8 日 | [0.3.146 运维故障确认](RELEASE-NOTES-2026-12-08-0.3.146-zh-CN.md) · [0.3.145 宏观数据告警](RELEASE-NOTES-2026-12-08-0.3.145-zh-CN.md) · [0.3.144 当日故障确认](RELEASE-NOTES-2026-12-08-0.3.144-zh-CN.md) · [0.3.143 行情健康](RELEASE-NOTES-2026-12-08-0.3.143-zh-CN.md) |
+| 12 月 7 日 | [0.3.142 研究运行留存](RELEASE-NOTES-2026-12-07-0.3.142-zh-CN.md) · [0.3.141 腾讯价格口径](RELEASE-NOTES-2026-12-07-0.3.141-zh-CN.md) |
+| 12 月 6 日 | [0.3.140 收益对账](RELEASE-NOTES-2026-12-06-0.3.140-zh-CN.md) · [0.3.139 首次放行告警](RELEASE-NOTES-2026-12-06-0.3.139-zh-CN.md) · [0.3.138 结算与轮动](RELEASE-NOTES-2026-12-06-0.3.138-zh-CN.md) · [0.3.137 归因显著性](RELEASE-NOTES-2026-12-06-0.3.137-zh-CN.md) |
+| 12 月 6 日 | [0.3.136 策略门禁](RELEASE-NOTES-2026-12-06-0.3.136-zh-CN.md) · [0.3.135 任务告警](RELEASE-NOTES-2026-12-06-0.3.135-zh-CN.md) · [0.3.134 旧数据导入](RELEASE-NOTES-2026-12-06-0.3.134-zh-CN.md) · [0.3.133 收益与投递](RELEASE-NOTES-2026-12-06-0.3.133-zh-CN.md) |
+| 12 月 6 日 | [0.3.132 归因时效](RELEASE-NOTES-2026-12-06-0.3.132-zh-CN.md) · [0.3.131 退役单元告警](RELEASE-NOTES-2026-12-06-0.3.131-zh-CN.md) · [0.3.130 自然运行](RELEASE-NOTES-2026-12-06-0.3.130-zh-CN.md) · [0.3.129 结算日历](RELEASE-NOTES-2026-12-06-0.3.129-zh-CN.md) |
+| 11 月 30 日 | [0.3.128 研究对账](RELEASE-NOTES-2026-11-30-0.3.128-zh-CN.md) |
+| 11 月 28 日 | [0.3.123 指数收盘](RELEASE-NOTES-2026-11-28-0.3.123-zh-CN.md) · [0.3.122 回测检索](RELEASE-NOTES-2026-11-28-0.3.122-zh-CN.md) · [0.3.121 最新回测](RELEASE-NOTES-2026-11-28-0.3.121-zh-CN.md) |
+| 11 月 26 日 | [0.3.120 行情批次](RELEASE-NOTES-2026-11-26-0.3.120-zh-CN.md) · [0.3.119 日报后验收](RELEASE-NOTES-2026-11-26-zh-CN.md) |
+| 11 月 25 日 | [0.3.118 结算窗口](RELEASE-NOTES-2026-11-25-zh-CN.md) |
+| 11 月 24 日 | [0.3.108 冻结基线至 0.3.116](RELEASE-NOTES-2026-11-24-zh-CN.md) |

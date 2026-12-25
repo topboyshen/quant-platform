@@ -320,7 +320,7 @@ def latest(
     if horizon is not None:
         stmt = stmt.where(EtfScoreRun.label_horizon == horizon)
     run = (
-        session.get(EtfScoreRun, run_id)
+        session.scalar(stmt.where(EtfScoreRun.id == run_id))
         if run_id
         else session.scalar(stmt.order_by(EtfScoreRun.data_cutoff.desc(), EtfScoreRun.id.desc()).limit(1))
     )
@@ -344,18 +344,18 @@ def latest(
         )
     )
     history = []
-    for r in session.scalars(
-        select(EtfScoreRun)
+    eligible_count_query = (
+        select(func.count())
+        .select_from(EtfScore)
+        .where(EtfScore.run_id == EtfScoreRun.id, EtfScore.eligible.is_(True))
+        .scalar_subquery()
+    )
+    for r, eligible_count in session.execute(
+        select(EtfScoreRun, eligible_count_query)
         .where(EtfScoreRun.label_horizon == run.label_horizon)
         .order_by(EtfScoreRun.data_cutoff.desc(), EtfScoreRun.id.desc())
         .limit(20)
     ):
-        eligible_count = (
-            session.scalar(
-                select(func.count()).select_from(EtfScore).where(EtfScore.run_id == r.id, EtfScore.eligible.is_(True))
-            )
-            or 0
-        )
         history.append(
             {
                 "id": r.id,

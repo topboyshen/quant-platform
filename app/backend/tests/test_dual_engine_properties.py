@@ -3,130 +3,16 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import tempfile
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-from _dual_engine_provenance_support import make_provenance
+from _dual_engine_archive_support import observation_writer  # noqa: F401
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from qp.research.dualengine import REQUIRED_NATURAL_DAYS, ExplicitCalendar, ObservationStore, evaluate_window
-from qp.research.dualengine.common import OBSERVATION_FORMAT, OBSERVATION_SCHEMA_VERSION, engine_fingerprint
-from qp.research.freeze import ExperimentStore
+from qp.research.dualengine import REQUIRED_NATURAL_DAYS, ExplicitCalendar, evaluate_window
 
-CST = ZoneInfo("Asia/Shanghai")
 START = dt.date(2020, 3, 16)
-
-
-class FakeDataset:
-    def __init__(self, day: dt.date) -> None:
-        payload = f"prop:{day.isoformat()}".encode()
-        digest = hashlib.sha256(payload).hexdigest()
-        self.manifest = {
-            "dataset_id": f"prop-{day.isoformat()}-{digest[:12]}",
-            "content_sha256": digest,
-            "tables": {},
-            "parameters": {"research_window": {"start": "2020-01-02", "end": day.isoformat()}},
-        }
-        self.manifest_sha256 = hashlib.sha256(b"manifest:" + payload).hexdigest()
-        self.path = Path(f"/virtual/prop/{day.isoformat()}")
-
-
-def _summary() -> dict:
-    return {
-        "n_keys": 0,
-        "n_matched_keys": 0,
-        "n_diff_keys": 0,
-        "difference_count": 0,
-        "n_explained": 0,
-        "n_unexplained": 0,
-        "field_diff_counts": {},
-        "diff_type_counts": {},
-        "integrity_errors": [],
-        "accepted": True,
-    }
-
-
-def _record(root: Path, day: dt.date, trigger: str) -> None:
-    dataset = FakeDataset(day)
-    workspace = Path(tempfile.mkdtemp(prefix="qp-dual-prop-report-"))
-    artifacts: dict[str, Path] = {}
-    reports: dict[str, dict] = {}
-    engine = engine_fingerprint()
-    for key, case in (("c3", "c3_t20"), ("c13", "c13_same_pool")):
-        report = {
-            "case": case,
-            "report_schema_version": "1.0",
-            "dataset": {
-                "dataset_id": dataset.manifest["dataset_id"],
-                "content_sha256": dataset.manifest["content_sha256"],
-                "manifest_sha256": dataset.manifest_sha256,
-                "path": str(dataset.path),
-                "research_window": dataset.manifest["parameters"]["research_window"],
-                "tables": {},
-            },
-            "parameters": {},
-            "engines": {},
-            "events": [],
-            "differences": [],
-            "explained_differences": [],
-            "summary": _summary(),
-            "minimal_failure_sample": None,
-        }
-        name = f"{key}_report.json"
-        path = workspace / name
-        import json
-
-        path.write_text(json.dumps(report, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
-        raw = path.read_bytes()
-        reports[key] = {
-            "artifact": name,
-            "sha256": hashlib.sha256(raw).hexdigest(),
-            "bytes": len(raw),
-            "case": case,
-            "accepted": True,
-            "summary": _summary(),
-        }
-        artifacts[name] = path
-    executed = dt.datetime.combine(day, dt.time(18, 30, 30), tzinfo=CST)
-    provenance = make_provenance(day) if trigger == "natural" else None
-    if trigger == "natural":
-        ObservationStore(root).claim_natural_day(
-            day,
-            claimed_at=executed,
-            schedule_provenance=provenance,
-        )
-    parameters = {
-        "observation_format": OBSERVATION_FORMAT,
-        "observation_schema_version": OBSERVATION_SCHEMA_VERSION,
-        "observed_on": day.isoformat(),
-        "trigger": trigger,
-        "natural": trigger == "natural",
-        "executed_at": executed.isoformat(),
-        "dataset": {
-            "dataset_id": dataset.manifest["dataset_id"],
-            "content_sha256": dataset.manifest["content_sha256"],
-            "manifest_sha256": dataset.manifest_sha256,
-            "path": str(dataset.path),
-            "research_window": dataset.manifest["parameters"]["research_window"],
-        },
-        "engine": engine,
-        "status": "accepted",
-        "errors": [],
-        "reports": reports,
-        "schedule_provenance": provenance,
-    }
-    ExperimentStore(root).record(
-        name="dual-engine-c3-c13-reconciliation",
-        dataset=dataset,
-        status="succeeded",
-        command=["test"],
-        parameters=parameters,
-        code_version=engine,
-        artifacts=artifacts,
-    )
 
 
 @settings(max_examples=6, deadline=None)
@@ -137,13 +23,13 @@ def _record(root: Path, day: dt.date, trigger: str) -> None:
         max_size=REQUIRED_NATURAL_DAYS,
     )
 )
-def test_window_complete_iff_all_ten_open_days_are_valid_natural(kinds):
+def test_window_complete_iff_all_ten_open_days_are_valid_natural(write_observation, kinds):
     days = [START + dt.timedelta(days=index) for index in range(REQUIRED_NATURAL_DAYS)]
     with tempfile.TemporaryDirectory(prefix="qp-dual-prop-window-") as temp:
         root = Path(temp) / "observations"
         for day, kind in zip(days, kinds, strict=True):
             if kind != "missing":
-                _record(root, day, kind)
+                write_observation(root, day, trigger=kind)
         calendar = ExplicitCalendar({day: True for day in days}, origin="test")
         result = evaluate_window(root, calendar=calendar, start=days[0], as_of=days[-1])
         natural_count = kinds.count("natural")

@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from qp.signals.chain_base import CST, ELIGIBILITY_POLICY, session_window_ref
+from qp.signals.entry_basis import entry_conflict
 
 
 def day_end(day: dt.date) -> dt.datetime:
@@ -50,7 +51,11 @@ def display_risk_action(row: Mapping[str, Any]) -> str | None:
 
 def unverified_native_fill(row: Mapping[str, Any]) -> bool:
     """Imported data predates attempt binding. Native fills must match their attempt and horizon."""
-    if row.get("origin") != "native" or row.get("execution_state") != "filled":
+    if row.get("execution_state") != "filled":
+        return False
+    if row.get("entry_conflict"):
+        return True
+    if row.get("origin") != "native":
         return False
     expected = row.get("expected_maturity_date")
     return (
@@ -137,7 +142,7 @@ def decision_rows(
                     WHEN td.decision_state IS NOT NULL THEN 'legacy_target_decision'
                     ELSE 'unknown' END AS risk_state_source,
                o.outcome_uid, o.source_attempt_id, o.source_kind, o.revision,
-               o.horizon_sessions, o.result_state, o.execution_state,
+               o.horizon_sessions, o.result_state, o.execution_state, o.entry_evidence,
                o.source_ref AS calendar_ref, cal.scheduled_entry, cal.scheduled_exit,
                o.entry_date, o.exit_date, o.created_at AS collected_at,
                o.net_return, o.excess_return, o.benchmark_return,
@@ -201,8 +206,11 @@ def decision_rows(
             ORDER BY state_seq DESC LIMIT 1
         ) sr ON TRUE
         LEFT JOIN LATERAL (
-            SELECT * FROM signals.chain_outcome
-            WHERE decision_uid = d.decision_uid AND horizon_sessions = :horizon
+            -- Apply the same cutoff and attempt binding to all horizons
+            -- before checking whether this purchase has a single entry.
+            WITH visible AS (
+            SELECT DISTINCT ON (horizon_sessions) * FROM signals.chain_outcome
+            WHERE decision_uid = d.decision_uid
               AND (source_attempt_id IS NULL OR source_attempt_id = c.attempt_id)
               -- Several imported attempts can share a UID. The v1 writer
               -- stored the actual original outcome ID on the unbound fill.
@@ -211,7 +219,7 @@ def decision_rows(
                    OR EXISTS (
                        SELECT 1 FROM signals.decision_outcome original
                        WHERE original.decision_id = c.source_decision_id
-                         AND original.horizon_sessions = :horizon
+                         AND original.horizon_sessions = chain_outcome.horizon_sessions
                          AND source_ref = 'decision_outcome:' || original.id::text
                    ))
               AND (:live_outcomes OR (
@@ -220,7 +228,16 @@ def decision_rows(
                     AND (entry_date IS NULL OR entry_date <= :as_of)
                     AND (exit_date IS NULL OR exit_date <= :as_of)
               ))
-            ORDER BY revision DESC LIMIT 1
+            ORDER BY horizon_sessions, revision DESC
+            )
+            SELECT v.*, (
+                SELECT jsonb_agg(jsonb_build_object(
+                    'entry_date', entry_date, 'entry_price', entry_fill::text,
+                    'execution_state', execution_state, 'fill_reason', coalesce(fill_reason, invalid_reason)
+                ))
+                FROM visible WHERE execution_state IN ('filled', 'unfilled')
+            ) AS entry_evidence
+            FROM visible v WHERE v.horizon_sessions = :horizon
         ) o ON TRUE
         LEFT JOIN LATERAL (
             SELECT max(expected_maturity_date) FILTER (WHERE horizon_sessions = 1) AS scheduled_entry,
@@ -253,6 +270,7 @@ def decision_rows(
     """)
     rows = [dict(row) for row in session.execute(sql, params).mappings()]
     for row in rows:
+        row["entry_conflict"] = entry_conflict(row.pop("entry_evidence") or [])
         if row["origin"] == "native" and row["execution_state"] == "filled":
             row["session_window_verified"] = _verified_window(row, horizon)
     return rows

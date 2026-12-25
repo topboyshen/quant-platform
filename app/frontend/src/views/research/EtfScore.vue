@@ -1,12 +1,14 @@
 <template>
   <n-space vertical size="large">
+    <JobEvidence v-if="job" domain="research" :job="job" />
+    <n-alert v-else-if="noCompare" type="warning">{{ noCompare }} 缺少研究比对记录</n-alert>
     <n-alert type="info" :bordered="false">
       研究只读评分：固定当前 ETF 池、离线模型快照；不是交易信号，不下单、不通知、不写正式记录链。
     </n-alert>
     <n-space align="center" justify="space-between" wrap>
       <n-h3 style="margin: 0">ETF 研究评分 · {{ horizon }} 日</n-h3>
       <n-space align="center">
-        <n-radio-group v-model:value="horizon" size="small" @update:value="load">
+        <n-radio-group :value="horizon" size="small" @update:value="selectHorizon">
           <n-radio-button :value="20">20 日</n-radio-button>
           <n-radio-button :value="5">5 日影子</n-radio-button>
         </n-radio-group>
@@ -89,6 +91,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { NAlert, NButton, NDataTable, NDescriptions, NDescriptionsItem, NGi, NGrid, NH3, NH4,
   NRadioButton, NRadioGroup, NSpace, NStatistic, NText } from 'naive-ui'
+import JobEvidence from '../../components/JobEvidence.vue'
 import AsyncState from '../../components/AsyncState.vue'
 import { api } from '../../api/client'
 import { fmt } from '../../util'
@@ -143,7 +146,9 @@ interface Payload {
 const data = ref<Payload | null>(null)
 const loading = ref(false)
 const error = ref('')
-const horizon = ref(20)
+const props = defineProps<{ job?: string; initialHorizon?: number; snapshot?: string; missingFor?: string; noCompare?: string }>()
+const horizon = ref(props.initialHorizon ?? 20)
+let latestRequest = 0
 const eligibleCount = computed(() => data.value?.scores.filter((s) => s.eligible).length || 0)
 const metricPeriod = computed(() => String(metric('period') || '2023-01-04~2026-11-13'))
 const columns = computed(() => [
@@ -185,16 +190,33 @@ function pct(value: unknown): string {
 function rowProps(row: Score) {
   return { style: row.rank != null && row.rank <= 8 ? 'background: rgba(24, 160, 88, 0.08)' : '' }
 }
+function selectHorizon(next: number) {
+  horizon.value = next
+  void load()
+}
 async function load() {
+  const request = ++latestRequest
+  const requested = horizon.value
+  const snapshot = requested === props.initialHorizon ? props.snapshot : undefined
   loading.value = true
   error.value = ''
   data.value = null
   try {
-    data.value = await api<Payload>(`/research/etf-score?horizon=${horizon.value}`)
+    if (requested === props.initialHorizon && props.missingFor) {
+      throw new Error(`${props.missingFor} 缺少 ${requested} 日评分快照，请返回总览刷新`)
+    }
+    const suffix = snapshot ? `&run_id=${encodeURIComponent(snapshot)}` : ''
+    const result = await api<Payload>(`/research/etf-score?horizon=${requested}${suffix}`)
+    if (request !== latestRequest) return
+    if (result.horizon !== requested || (result.run && result.run.label_horizon !== requested)) {
+      throw new Error('评分周期不符，请刷新后重试')
+    }
+    if (snapshot && String(result.run?.id) !== snapshot) throw new Error('找不到对应的评分快照')
+    data.value = result
   } catch (e) {
-    error.value = (e as Error).message
+    if (request === latestRequest) error.value = (e as Error).message
   } finally {
-    loading.value = false
+    if (request === latestRequest) loading.value = false
   }
 }
 onMounted(load)

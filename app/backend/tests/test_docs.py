@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -55,3 +59,83 @@ def test_m9_archive_does_not_hide_failures():
     assert "ARCHIVE_INCOMPLETE" in runbook
     assert "2>/dev/null || true" not in runbook
     assert "禁止按名称前缀批量停服" in runbook
+
+
+# Limit link checks to maintained project guides. Imported READMEs and dated
+# receipts may refer to their original checkouts or host-only evidence.
+GUIDES = (
+    "README.md",
+    "README.zh-CN.md",
+    "ARCHITECTURE.md",
+    "app/README.md",
+    "app/deploy/README.md",
+    "research/README.md",
+    "docs/imports.md",
+    "docs/history/releases-2026-11-24-to-12-25.md",
+)
+
+
+def _local_links(guide: Path):
+    """Resolve the inline links used in the guides, ignoring examples in fenced blocks."""
+    text = re.sub(r"^```.*?^```[ \t]*$", "", guide.read_text(encoding="utf-8"), flags=re.M | re.S)
+    for href in re.findall(r"\]\(([^\s)]+)\)", text):
+        link = urlsplit(href)
+        if link.scheme or link.netloc:
+            continue
+        target = (guide.parent / unquote(link.path)).resolve() if link.path else guide
+        yield target, unquote(link.fragment)
+
+
+@pytest.mark.parametrize("guide", GUIDES)
+def test_project_guide_links(guide):
+    for path, anchor in _local_links(root() / guide):
+        assert path.is_relative_to(root()) and path.exists(), f"{guide} points to {path}"
+        if anchor and path.suffix == ".md":
+            # These guides use simple, unique ATX headings for cross-links.
+            headings = re.findall(r"^#{1,6} (.+)$", path.read_text(encoding="utf-8"), flags=re.M)
+            slugs = {re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-") for title in headings}
+            assert anchor in slugs, f"{guide} points to missing heading {path}#{anchor}"
+
+
+def test_deploy_index_covers_runbooks_and_receipts():
+    directory = root() / "app/deploy"
+    index = directory / "README.md"
+    linked = {path for path, _ in _local_links(index)}
+    assert not (set(directory.glob("*.md")) - {index} - linked)
+
+
+def test_research_index_covers_documented_projects():
+    directory = root() / "research"
+    projects = {doc.parent for doc in directory.glob("*/*.md")}
+    linked = {path.parent for path, _ in _local_links(directory / "README.md")}
+    assert not (projects - linked)
+
+
+def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
+    # Check only the repository rules, without requiring a Git checkout or
+    # inheriting a developer's global ignore file.
+    (tmp_path / ".gitignore").write_bytes((root() / ".gitignore").read_bytes())
+    env = {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
+    ignored = {
+        "web/workbench/.env",
+        "web/workbench/private.key",
+        "web/workbench/example.db",
+        "app/backend/local.env",
+        "app/backend/backup.dump",
+        "app/backend/build/lib/qp/__init__.py",
+        "app/backend/.coverage.test",
+        "app/frontend/dist/index.html",
+        "app/frontend/test-results/screen.png",
+    }
+    tracked = {"app/deploy/qp.env.example", "web/workbench/index.html", "app/frontend/src/main.ts"}
+    result = subprocess.run(
+        ["git", "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "--stdin"],
+        cwd=tmp_path,
+        env=env,
+        input="\n".join(sorted(ignored | tracked)) + "\n",
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    assert set(result.stdout.splitlines()) == ignored

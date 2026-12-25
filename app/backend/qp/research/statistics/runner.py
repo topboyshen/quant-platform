@@ -9,6 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from qp.research.freeze import FrozenDataset
+from qp.research.freeze.schema import (
+    UNIVERSE_AVAILABILITY_FIELDS,
+    UNIVERSE_COLLECTION_FIELDS,
+    UNIVERSE_PUBLICATION_FIELDS,
+    UNIVERSE_SOURCE_FIELDS,
+    UNIVERSE_TIME_FIELDS,
+    UNIVERSE_VERSION_FIELDS,
+)
 from qp.research.validation.common import as_dataset, normalize_value
 from qp.research.validation.expected import (
     expected_c3_keys,
@@ -90,15 +98,11 @@ def _provenance_value(row: dict[str, Any], keys: tuple[str, ...]) -> tuple[Any, 
             value = row[key]
             if isinstance(value, str):
                 value = value.strip()
-            if value not in (None, ""):
+            if str(value).casefold() not in {"", "unknown", "null", "none", "n/a", "未知"}:
                 return value, key
     return None, None
 
 
-PUBLICATION_TIME_FIELDS = ("published_at",)
-AVAILABILITY_TIME_FIELDS = ("available_at", "source_available_at")
-COLLECTION_TIME_FIELDS = ("collected_at", "ingested_at", "observed_at", "fetched_at")
-PROVENANCE_TIME_FIELDS = PUBLICATION_TIME_FIELDS + AVAILABILITY_TIME_FIELDS + COLLECTION_TIME_FIELDS
 BENCHMARK_CODE = "510300"
 
 
@@ -127,25 +131,12 @@ def _parse_provenance_time(value: Any) -> tuple[dt.datetime | None, str]:
 
 
 def _row_provenance(row: dict[str, Any], as_of: dt.date) -> dict[str, Any]:
-    source, source_key = _provenance_value(
-        row, ("source", "source_name", "source_id", "provider", "vendor", "upstream_source")
-    )
-    version, version_key = _provenance_value(
-        row,
-        (
-            "source_version",
-            "snapshot_version",
-            "snapshot_id",
-            "source_snapshot",
-            "source_revision",
-            "revision",
-            "version",
-        ),
-    )
+    source, source_key = _provenance_value(row, UNIVERSE_SOURCE_FIELDS)
+    version, version_key = _provenance_value(row, UNIVERSE_VERSION_FIELDS)
     times: dict[str, dt.datetime] = {}
     date_only_fields: list[str] = []
     invalid_fields: list[str] = []
-    for field in PROVENANCE_TIME_FIELDS:
+    for field in UNIVERSE_TIME_FIELDS:
         if field not in row or row[field] is None:
             continue
         raw = row[field]
@@ -162,9 +153,9 @@ def _row_provenance(row: dict[str, Any], as_of: dt.date) -> dict[str, Any]:
     close = dt.datetime.combine(as_of, dt.time(15), tzinfo=CST)
     after_close_fields = sorted(field for field, value in times.items() if value > close)
     conflict_reasons: list[str] = []
-    published = next((times[field] for field in PUBLICATION_TIME_FIELDS if field in times), None)
-    available = next((times[field] for field in AVAILABILITY_TIME_FIELDS if field in times), None)
-    collections = [times[field] for field in COLLECTION_TIME_FIELDS if field in times]
+    published = next((times[field] for field in UNIVERSE_PUBLICATION_FIELDS if field in times), None)
+    available = next((times[field] for field in UNIVERSE_AVAILABILITY_FIELDS if field in times), None)
+    collections = [times[field] for field in UNIVERSE_COLLECTION_FIELDS if field in times]
     if published is not None and available is not None and available < published:
         conflict_reasons.append("available_before_published")
     for collected in collections:
@@ -175,8 +166,8 @@ def _row_provenance(row: dict[str, Any], as_of: dt.date) -> dict[str, Any]:
         if available is not None and collected < available:
             conflict_reasons.append("collected_before_available")
             break
-    if len(AVAILABILITY_TIME_FIELDS) == 2:
-        av_values = [times[f] for f in AVAILABILITY_TIME_FIELDS if f in times]
+    if len(UNIVERSE_AVAILABILITY_FIELDS) == 2:
+        av_values = [times[f] for f in UNIVERSE_AVAILABILITY_FIELDS if f in times]
         if len(av_values) == 2 and av_values[0] != av_values[1]:
             conflict_reasons.append("availability_aliases_conflict")
     # A source/version plus at least one explicit timestamp is required. Any
@@ -829,7 +820,10 @@ def _survivorship_audit(
     base_metadata_usable = bool(
         universe and rows_and_dates_valid and has_effective_member and required_eligibility_present
     )
-    risk_detected = bool(base_metadata_usable and (static_current_pool or copied_or_inferred))
+    # A single end-date pool is static even if its exact visibility time
+    # is missing. Keep that warning without synthesizing a 15:00 timestamp.
+    static_risk = static_current_pool and rows_and_dates_valid and missing_eligibility_codes == 0
+    risk_detected = bool(static_risk or (base_metadata_usable and copied_or_inferred))
     unverified_usages = sorted(unverified)
     history_available = bool(
         len(as_of_dates) > 1
@@ -851,11 +845,11 @@ def _survivorship_audit(
     elif not rows_and_dates_valid:
         status = "invalid_universe_metadata"
         passed = False
+    elif static_risk:
+        status = "risk_detected_static_current_pool"
+        passed = False
     elif not has_effective_member or not required_eligibility_present:
         status = "insufficient_point_in_time_eligibility_evidence"
-        passed = False
-    elif static_current_pool:
-        status = "risk_detected_static_current_pool"
         passed = False
     elif copied_or_inferred:
         status = "risk_detected_copied_or_inferred_universe"

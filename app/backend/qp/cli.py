@@ -284,7 +284,7 @@ def cmd_chain_import_history(a) -> int:
     with session_scope() as s:
         out = chain_import.import_history(s, apply=a.apply, since=since)
     print(json.dumps(out, ensure_ascii=False, indent=2, default=str))
-    return 0
+    return 0 if out.get("ok", True) else 1
 
 
 def cmd_chain_window(a) -> int:

@@ -5,7 +5,6 @@ import subprocess
 import sys
 import time
 import uuid
-from pathlib import Path
 
 import bcrypt
 import pytest
@@ -277,28 +276,6 @@ def test_backup_discards_partial(engine, backup_dir, tmp_path, monkeypatch, acti
     assert failed.status == "failed" and error in failed.error
     assert list(backup_dir.iterdir()) == [dump]
     assert builtin._backup_age_hours(str(backup_dir)) == pytest.approx(49, abs=0.05)
-
-
-def test_offsite_selects_readable_copies(engine, backup_dir, tmp_path, monkeypatch):
-    from qp.jobs import run_job
-
-    r = run_job(engine, "ops.backup", dedup_key="offsite")
-    assert r.status == "succeeded", r.error
-    dump = backup_dir / r.result["file"]
-    pre = backup_dir / "qp-pre-release.dump"
-    pre.write_bytes(dump.read_bytes())
-    (backup_dir / "qp-partial.dump").write_bytes(b"x")
-    (backup_dir / ".qp-test.partial").write_bytes(b"x")
-    fake_sync = tmp_path / "rsync"
-    fake_sync.write_text('#!/bin/bash\nfor arg; do [[ $arg != --delete ]] || exit 99; done\nls -A "${@: -2:1}"\n')
-    fake_sync.chmod(0o700)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-    monkeypatch.setenv("QP_OFFSITE_KEEP", "2")
-    monkeypatch.setenv("QP_OFFSITE_DEST", str(tmp_path / "destination"))
-    script = Path(__file__).resolve().parents[2] / "deploy/bin/qp-offsite-push"
-    result = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=True)
-    assert result.stdout.splitlines() == sorted([dump.name, pre.name]) + ["pushed 2 verified dumps to Quant-Server"]
-    assert not list(backup_dir.glob(".offsite-*"))
 
 
 def test_backup(engine, backup_dir):

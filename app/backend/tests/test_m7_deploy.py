@@ -81,17 +81,18 @@ def test_restore_drill_runs_quarterly_as_root():
     assert "Persistent=true" in timer and "qp-restore-drill.service" in timer
 
 
-def test_offsite_push_is_restricted_and_daily():
-    path = DEPLOY / "bin" / "qp-offsite-push"
-    assert path.exists() and os.access(path, os.X_OK)
-    script = path.read_text(encoding="utf-8")
-    assert "/var/lib/qp/backups" in script and "--delete" in script
-    assert "BatchMode=yes" in script and "StrictHostKeyChecking=accept-new" in script
-    assert "Quant-Server" in script
-    service = (DEPLOY / "systemd" / "qp-offsite-push.service").read_text(encoding="utf-8")
-    assert "User=qp" in service and "/usr/local/sbin/qp-offsite-push" in service
-    timer = (DEPLOY / "systemd" / "qp-offsite-push.timer").read_text(encoding="utf-8")
-    assert "09:30:00" in timer and "Persistent=true" in timer
+def test_daily_backup_timer_runs_only_the_local_job():
+    timer = (DEPLOY / "systemd" / "qp-backup.timer").read_text(encoding="utf-8")
+    assert "OnCalendar=*-*-* 03:50:00 Asia/Shanghai" in timer
+    assert [line for line in timer.splitlines() if line.startswith("Unit=")] == ["Unit=qp-job@ops.backup.service"]
+
+
+def test_retired_backup_sender_is_absent_from_release_assets():
+    for directory in (DEPLOY / "bin", DEPLOY / "systemd"):
+        assert not list(directory.glob("qp-offsite-push*"))
+    for unit in (DEPLOY / "systemd").glob("qp-*"):
+        if unit.is_file():
+            assert "qp-offsite-push" not in unit.read_text(encoding="utf-8"), unit.name
 
 
 def test_release_prune_keeps_current_and_newest():

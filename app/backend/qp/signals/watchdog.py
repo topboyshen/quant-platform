@@ -45,6 +45,7 @@ from qp.models.signals import (
 )
 from qp.signals import chain_read
 from qp.signals.chain_base import OOS_SPLITS, scheduled_run_filter, scheduled_run_ids, session_window_ref
+from qp.signals.entry_basis import entry_conflict
 from qp.signals.eod import CST, now_cst, trading_day_status
 
 RETRY_ALERT_CUTOFF = dt.time(15, 48)
@@ -341,14 +342,14 @@ def _outcome_rows(
                 ChainDecision.trade_date == TargetDecision.decision_date,
                 ChainDecision.code == TargetDecision.code,
                 ChainOutcome.decision_uid == ChainAttempt.decision_uid,
-                ChainOutcome.horizon_sessions == VALIDITY_HORIZON,
+                ChainOutcome.horizon_sessions == DecisionOutcome.horizon_sessions,
                 ChainOutcome.source_kind == "native",
                 ChainOutcome.created_at < cutoff,
                 ChainOutcome.evaluation_as_of <= as_of,
             )
             .order_by(ChainOutcome.revision.desc())
             .limit(1)
-            .correlate(TargetDecision)
+            .correlate(TargetDecision, DecisionOutcome)
             .lateral()
         ),
     )
@@ -380,22 +381,24 @@ def _outcome_rows(
             EodRun.finished_at < cutoff,
             EodRun.run_id.in_(selected),
             ~superseded,
-            DecisionOutcome.horizon_sessions == VALIDITY_HORIZON,
-            DecisionOutcome.fill_status == "filled",
-            DecisionOutcome.exit_date <= as_of,
-            DecisionOutcome.net_return.is_not(None),
+            DecisionOutcome.entry_date <= as_of,
         )
     ).all()
+    entries: dict[int, list[Any]] = {}
+    eligible = []
     for trade, state, outcome, revised in legacy:
         try:
             collected = dt.datetime.fromisoformat(outcome.details["collected_at"])
             evaluated = dt.date.fromisoformat(outcome.details["evaluation_as_of"])
         except (KeyError, TypeError, ValueError):
             continue
+        if collected.tzinfo is None or collected >= cutoff or evaluated > as_of:
+            continue
+        entries.setdefault(outcome.decision_id, []).append(revised if revised is not None else outcome)
         if (
-            collected.tzinfo is None
-            or collected >= cutoff
-            or not outcome.entry_date
+            outcome.horizon_sessions != VALIDITY_HORIZON
+            or outcome.fill_status != "filled"
+            or outcome.net_return is None
             or not outcome.exit_date
             or not trade < outcome.entry_date <= outcome.exit_date <= evaluated <= as_of
             or outcome.details.get("calendar_ref")
@@ -414,7 +417,10 @@ def _outcome_rows(
             or not math.isfinite(revised.net_return)
         ):
             continue
-        verified = revised if revised is not None else outcome
+        eligible.append((state, outcome.decision_id, revised if revised is not None else outcome))
+    for state, decision_id, verified in eligible:
+        if entry_conflict(entries[decision_id]):
+            continue
         if state == "blocked":
             blocked.append(float(verified.net_return))
         elif verified.excess_return is not None and math.isfinite(verified.excess_return):

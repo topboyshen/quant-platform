@@ -48,6 +48,12 @@ downgrade the database. If a migration was applied, use the DB backup/restore
 runbook separately. A failed rollback health check is printed as
 `ROLLBACK_HEALTH_FAILED` and remains a paging condition.
 
+Manage host timers separately from the application switch. Follow the
+[current backup and restore runbook](BACKUP-RESTORE-RUNBOOK.md) when reverting
+to an older release. Leave the local backup, Unraid export and quarterly drill
+in place. Do not reinstall retired backup transfer or receipt-checking units,
+scripts or credentials from historical release directories.
+
 ## Verification
 
 - For releases with `CONTENT.sha256.json`, run `app/deploy/bin/qp-verify-release <release>`.

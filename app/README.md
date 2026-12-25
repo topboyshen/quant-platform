@@ -1,15 +1,18 @@
-# app/ — quant-platform application (`qp`)
+# quant-platform application
 
-Current application kernel: FastAPI backend, PostgreSQL 16, Vue 3 frontend at
-`/next/`, and systemd/nginx deployment. The current production release is
-recorded in the deployment receipts; do not rely on this file for a version
-number.
+[Project guide](../README.zh-CN.md) · [Architecture](../ARCHITECTURE.md) · [Research inputs](../research/README.md) · [Operations and releases](deploy/README.md)
+
+The FastAPI backend and Vue 3 frontend serve the application under `/next/`. The deployed release lives outside the checkout. Read the installed manifest and API health response to identify a running version.
 
 ## Layout
 
-- `backend/` — FastAPI + SQLAlchemy 2 + Alembic; package `qp`, CLI `qp`.
-- `frontend/` — Vue 3 + TypeScript + Vite + Naive UI; base `/next/`.
-- `deploy/` — systemd units, nginx locations, release/activation scripts and runbooks.
+| Work area | Source and checks |
+|---|---|
+| Backend | [API](backend/qp/api/) · [CLI](backend/qp/cli.py) · [Models](backend/qp/models/) · [Alembic migrations](backend/migrations/versions/) · [Tests](backend/tests/) |
+| Scheduled jobs | [Registry](backend/qp/jobs/registry.py) · [Gates](backend/qp/jobs/gates.py) · [Units](deploy/systemd/) |
+| Research and signals | [Research jobs](backend/qp/jobs/research.py) · [Research methods](backend/qp/research/) · [Signal jobs](backend/qp/jobs/signals.py) · [Signal logic](backend/qp/signals/) |
+| Web application | [Routes](frontend/src/router.ts) · [Views](frontend/src/views/) · [API client](frontend/src/api/) · [Browser checks](frontend/e2e/) |
+| Release operations | [Runbooks and receipts](deploy/README.md) · [Scripts](deploy/bin/) · [Configuration example](deploy/qp.env.example) |
 
 Schemas in database `qp`: `core`, `market`, `research`, `signals`, `execution`,
 `reports`, `ops`, `notify`, `archive`. Auth is a single admin account plus
@@ -30,15 +33,13 @@ SameSite=Lax, Path=/next/.
   ETF score import (20d/5d), research comparison and the read-only
   ETF/rotation/rule shadows. Research never creates orders or formal decisions.
 - **Reports** — 15:50 EOD daily report and 17:40 ETF research shadow report are
-  separate production deliveries. The combined-report mode exists but its
-  production switch is off.
+  separate by default. `QP_SIGNALS_COMBINED_REPORT=1` selects one report at 17:40.
 - **Notifications** — `notify.outbox` + `notify.delivery_attempt`. General
-  notifications default to `shadow`; signal/report delivery is controlled by
-  `QP_SIGNALS_NOTIFY_MODE` and is live in production. A failed live delivery is
-  not silently rewritten: the outbox and attempt history keep the failure, and
-  recovery is an explicit operator action.
+  notifications and signal/report delivery default to `shadow`. The host can
+  enable live delivery independently for each. The outbox and attempt history
+  retain failures and retries.
 - **Ops** — `ops.job_run` (advisory locks, dedup keys), same-day upstream gates,
-  healthcheck, inventory/alerts, backup, offsite push and restore drill.
+  healthcheck, inventory/alerts, local backup and restore drill.
 
 ## Modes and boundaries
 
@@ -46,8 +47,7 @@ SameSite=Lax, Path=/next/.
 - `QP_CHAIN_READS=1` reads the chain snapshot; `QP_CHAIN_READS_FALLBACK=0`
   disables the legacy fallback.
 - `QP_JOB_GATES=1` enables same-day upstream gates. A gate currently proves a
-  recent successful upstream run; it does not by itself prove the downstream
-  consumed the right artifact.
+  recent successful upstream run. Check the artifact actually consumed separately.
 - `QP_NOTIFY_MODE` controls general outbox rows; `QP_SIGNALS_NOTIFY_MODE`
   controls signal/report rows.
 - ETF scores, rotation, rule-v2 and attribution are read-only research views.
@@ -55,76 +55,56 @@ SameSite=Lax, Path=/next/.
 
 ## Tests and CI
 
-From the repository root, use Python 3.12 in a dedicated environment.
-The backend tests start a local PostgreSQL instance. Give each checkout
-its own writable test directory and keep runtime credentials out of the shell.
+Use Linux, Python 3.12 and Node.js 22. Install dependencies from the repository root.
+The restore asset tests also use `rsync` and PostgreSQL utilities. Use the [CI workflow](../.github/workflows/ci.yml) for the full set of checks.
 
 ```bash
 python3.12 -m venv .venv
 . .venv/bin/activate
-cd app/backend
-python -m pip install -r requirements.lock
-python -m pip install --no-deps -e .
-export QP_TEST_PGDATA="$(mktemp -d)/pgdata"
-python -m pytest -q
-python -m pytest -q --run-assets -m assets
+python -m pip install -r app/backend/requirements.lock
+python -m pip install --no-deps -e app/backend
+npm --prefix app/frontend ci
+make help
 ```
 
-The second suite checks repository files including docs, locks, deployment
-units and frontend source. The database fixture keeps the test server between
-runs. When finished, stop the instance started above in the same shell.
+The [Makefile](../Makefile) uses `.venv/bin/python` when available. Set `PYTHON` to choose another interpreter with the same dependencies.
+
+| Command | Scope |
+|---|---|
+| `make docs` | Check navigation, documentation coverage and Git ignore rules. |
+| `make verify` | Reproduce the [development review cases](deploy/DEVELOPMENT-REVIEW-2026-12-25.md) with synthetic inputs. Redirect stdout to retain the JSON report. |
+| `make backend` | Run the regular backend tests. |
+| `make assets` | Run repository checks for documentation, locks, deployment, recovery and frontend contracts. |
+| `make frontend` | Run lint, Vitest, acceptance helper tests and a Vite build. |
+| `make check` | Run backend, assets and frontend. |
+
+The [local runner](../tools/test_backend.py) clears inherited `QP_*`, `PG*` and `PYTEST_*` variables. It creates a fresh local cluster for each suite and stops it when pytest exits. Without Make, run `python tools/test_backend.py backend` or `python tools/test_backend.py assets` in the activated environment. To run individual files or cases, supply pytest selectors relative to `app/backend`.
 
 ```bash
-if [ -f "$QP_TEST_PGDATA/postmaster.pid" ]; then
-  python -c 'import os, pgserver
-pgserver.pg_ctl(["-w", "stop"], pgdata=os.environ["QP_TEST_PGDATA"])'
-fi
+python tools/test_backend.py backend tests/test_entry_consistency.py
+python tools/test_backend.py assets tests/test_docs.py
 ```
 
-Run the frontend checks from the repository root with Node.js 22.
-
-```bash
-cd app/frontend
-npm ci
-npm run lint
-npm test
-npm run test:e2e
-npm run build
-```
-
-CI runs both suites, ruff check/format, frontend lint/Vitest/build, Playwright
-smoke, Gitleaks and a blocking dependency audit. The [CI workflow](../.github/workflows/ci.yml)
-enforces an 85% backend coverage floor. Runtime pins
-live in `backend/requirements-runtime.lock`; the test lock additionally carries
-`pytest`/`httpx`/`pgserver`.
+CI additionally enforces 85% backend coverage, Ruff, selected mypy checks, Gitleaks, dependency audits and [browser smoke and event acceptance](deploy/E2E-ACCEPTANCE-2026-12-16.md). The browser workflow provisions an isolated database and a short-lived test identity. The [Vite development and preview proxies](frontend/vite.config.ts) target local port 18800, which is also the nnG8 service port. Use an isolated development host for interactive tests.
 
 ## Releases and recovery
 
-- Activation: `deploy/bin/qp-release-activate` checks the release and database
+- `deploy/bin/qp-release-activate` checks the release and database
   head, switches `current`, restarts `qp-api`, polls health and optionally runs
-  smoke; failure rolls the code/symlink back.
+  a smoke check. A failed restart or check triggers rollback.
 - Automatic rollback restores code and venv only. It does not downgrade the
-  database; a migration rollback needs the DB backup/restore runbook.
-- Build release venvs with `deploy/bin/qp-release-venv`; never copy the previous
-  release's lock.
-- Backup: `ops.backup` (`pg_dump -Fc`, 14 days). Offsite copy and restore drill
-  are separate units; a DB restore time is not a whole-platform RTO.
+  database. For migration recovery, see the backup and restore runbook.
+- Use `deploy/bin/qp-release-venv` with the target release's own runtime lock.
+- `ops.backup` creates a local custom-format dump at 03:50 Beijing time with
+  a 14-day default retention. At 04:15 the host publishes a local export for
+  Unraid to pull. Verify receipt separately on the receiving device.
+  The quarterly 04:30 drill uses the local dump, two distinct PostgreSQL clusters and
+  explicit socket paths and ports. Report recovery-point acceptance and cleanup
+  separately from the time to reach a login page.
 
 ## Documentation index
 
-- [`../ARCHITECTURE.md`](../ARCHITECTURE.md) — architecture and daily timeline.
-- [`deploy/CHAIN-SHADOW-RUNBOOK.md`](deploy/CHAIN-SHADOW-RUNBOOK.md) — chain
-  window, compare and attribution commands.
-- [`deploy/M4-LIVE-RUNBOOK.md`](deploy/M4-LIVE-RUNBOOK.md) — live notification
-  switch/stop and rollback.
-- [`deploy/M5-SHADOW-RUNBOOK.md`](deploy/M5-SHADOW-RUNBOOK.md) — research imports
-  and reconciliation checks.
-- [`deploy/RELEASE-ACTIVATION.md`](deploy/RELEASE-ACTIVATION.md),
-  [`deploy/DEPLOY-LOCK.md`](deploy/DEPLOY-LOCK.md),
-  [`deploy/BACKUP-RESTORE-RUNBOOK.md`](deploy/BACKUP-RESTORE-RUNBOOK.md).
-- [`deploy/KNOWN-LIMITATIONS.md`](deploy/KNOWN-LIMITATIONS.md) — source and
-  egress limits.
-- [`deploy/DEPENDENCY-POLICY.md`](deploy/DEPENDENCY-POLICY.md) — blocking
-  dependency audit, time-boxed exceptions and investigation items.
-- [`deploy/EVIDENCE-MANIFEST.md`](deploy/EVIDENCE-MANIFEST.md) — external
-  artifact identity checks.
+- [Task-based runbooks and release history](deploy/README.md)
+- [Daily timeline](../ARCHITECTURE.md#4-production-daily-timeline-scheduled-cst)
+- [Research sources and reproduction](../research/README.md)
+- [Release environment](deploy/DEPLOY-LOCK.md) · [Activation](deploy/RELEASE-ACTIVATION.md) · [Backup and restore](deploy/BACKUP-RESTORE-RUNBOOK.md)

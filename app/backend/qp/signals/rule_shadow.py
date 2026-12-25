@@ -12,19 +12,21 @@ from __future__ import annotations
 import datetime as dt
 import math
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from decimal import ROUND_HALF_UP, Decimal
+from itertools import groupby
 from typing import Any
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from qp.market.kline import KlineFetcher, KlineResult
+from qp.market.kline import DailyBar, KlineFetcher, KlineResult
 from qp.market.trading_calendar import list_open_days, weekday_gaps
 from qp.models.market import TradingDay
 from qp.models.signals import RuleShadowOutcome, RuleShadowSignal, TargetDecision
 from qp.signals.chain_base import lock_scheduled_day, scheduled_run
+from qp.signals.entry_basis import entry_conflict, entry_gaps
 from qp.signals.eod import now_cst
 from qp.signals.indicators import MA_LONG, VOLUME_WINDOW, Bar, volume_breakout
 from qp.signals.outcomes import (
@@ -63,11 +65,18 @@ def generation_ok(result: dict[str, Any]) -> bool:
 
 
 def _scan_target(
-    fetcher: Any, code: str, day: dt.date, frames: dict[str, list[Any]] | None, window: list[dt.date]
+    fetcher: Any,
+    code: str,
+    day: dt.date,
+    frames: Mapping[str, KlineResult | list[DailyBar]] | None,
+    window: list[dt.date],
 ) -> tuple[bool, dict[str, Any], dict[str, Any]]:
     """Try whole series in source order. A stale or unusable series is not a negative signal."""
     if frames is not None:
-        results = [KlineResult(bars=frames.get(code, []), source="frame")]
+        # Older offline callers supply bare bars. Preserve their scan path
+        # without inventing a price basis for later settlement.
+        frame = frames.get(code)
+        results = [KlineResult(bars=frame, source="frame") if isinstance(frame, list) else frame or KlineResult()]
     elif hasattr(fetcher, "iter_series"):
         results = fetcher.iter_series(code)
     else:
@@ -101,6 +110,8 @@ def _scan_target(
         detail: dict[str, Any] = dict(diag)
         if getattr(result, "price_basis", None):
             detail["price_basis"] = result.price_basis
+        if source:
+            detail["quote_source"] = source
         return triggered, detail, {}
     return False, {}, issue
 
@@ -154,7 +165,7 @@ def generate(
     eod_run_id: int | None = None,
     generation_job_id: int | None = None,
     fetcher: Any | None = None,
-    frames: dict[str, list[Any]] | None = None,
+    frames: Mapping[str, KlineResult | list[DailyBar]] | None = None,
     targets: Sequence[Target] = TARGETS,
     rule_version: str = V2_RULE,
     manual_replay: bool = False,
@@ -203,6 +214,11 @@ def generate(
             summary["blocked"] = "rule_shadow_incomplete_calendar"
             summary["calendar_sessions"] = len(window)
             return summary
+    # A replay shares a cooldown history across batches. Prevent two writers
+    # from accepting conflicting dates before either can see the other.
+    scheduled: list[tuple[Target, dict[str, Any]]] = []
+    if manual_replay:
+        session.execute(select(func.pg_advisory_xact_lock(20819, func.hashtext(rule_version))))
     for target in targets:
         try:
             triggered, diag, issue = _scan_target(fetcher, target.code, day, frames, window)
@@ -219,7 +235,31 @@ def generate(
         if not _cooldown_ok(session, rule_version=rule_version, code=target.code, day=day):
             summary["skipped_cooldown"] += 1
             continue
+        if manual_replay:
+            # A repeat of an existing key is harmless. Inserting a new
+            # earlier key can invalidate later cooldown decisions.
+            following = session.scalar(
+                select(func.min(RuleShadowSignal.decision_date)).where(
+                    RuleShadowSignal.rule_version == rule_version,
+                    RuleShadowSignal.code == target.code,
+                    RuleShadowSignal.decision_date >= day,
+                )
+            )
+            if following is not None and following > day:
+                summary.update(
+                    blocked="rule_shadow_replay_out_of_order", code=target.code, later_day=following.isoformat()
+                )
+                return summary
+        scheduled.append((target, diag))
+    if manual_replay and not generation_ok(summary):
+        summary["blocked"] = "rule_shadow_incomplete_coverage"
+        return summary
+    for target, diag in scheduled:
         detail: dict[str, Any] = dict(diag)
+        if manual_replay:
+            detail["manual_replay"] = True
+        else:
+            detail.pop("quote_source", None)
         detail.update({"rule": rule_version, "volume_threshold": V2_VOLUME_RATIO, "risk_level": risk.get(target.code)})
         if gated:
             detail["eod_run_id"] = eod_run_id
@@ -332,10 +372,10 @@ def backfill(
             "calendar_holes": [day.isoformat() for day in holes[:DETAIL_LIMIT]],
         }
     fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
-    frames: dict[str, list[Any]] = {}
+    frames: dict[str, KlineResult] = {}
     for target in targets:
         try:
-            frames[target.code] = normalise_bars(fetcher.get(target.code).bars, as_of=until)
+            frames[target.code] = fetcher.get(target.code)
         except Exception:
             continue
     with session.begin_nested() as replay:
@@ -392,37 +432,10 @@ def collection_ok(result: dict[str, Any]) -> bool:
     return (
         result.get("ok") is not False
         and result.get("benchmark_ok") is True
-        and not any(result.get(key) for key in ("failed", "waiting_data", "data_gap_count", "remaining"))
+        and not any(
+            result.get(key) for key in ("failed", "waiting_data", "data_gap_count", "remaining", "entry_conflicts")
+        )
     )
-
-
-def entry_conflict(rows: Sequence[RuleShadowOutcome | dict[str, Any]]) -> bool:
-    """Compare the shared entry across horizons, including rows without an entry price."""
-    dates, prices, states = set(), set(), set()
-    for row in rows:
-        if isinstance(row, dict):
-            date, price, status, reason = row["entry_date"], row["entry_price"], row["fill_status"], row["fill_reason"]
-        else:
-            date, price, status, reason = row.entry_date, row.entry_price, row.fill_status, row.fill_reason
-        if date is not None:
-            dates.add(date)
-        if price is not None:
-            if not math.isfinite(price) or price <= 0:
-                return True
-            prices.add(_stored_price(price))
-        # A sealed exit proves ownership. A missing exit quote says nothing
-        # about the purchase, and legacy rows may lack a stored price.
-        if status == "filled" or reason == "limit_down_no_executable_liquidity":
-            states.add("entered")
-        elif status == "unfilled" and (
-            reason
-            in ("limit_up_no_executable_liquidity", "suspended_or_no_next_session_bar", "notional_below_one_board_lot")
-            or (reason or "").startswith("entry_bar_invalid:")
-        ):
-            states.add("not_entered")
-        elif status == "uncertain" and reason in ("queue_uncertain", "price_basis_conflict"):
-            states.add("uncertain")
-    return len(dates) > 1 or len(prices) > 1 or len(states) > 1
 
 
 def _persist(session: Session, rows: list[dict[str, Any]]) -> dict[int, str]:
@@ -469,7 +482,26 @@ def collect(
     as_of = as_of or now_cst().date()
     fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
     candidates = _incomplete_samples(session, as_of=as_of, rule_version=rule_version)
+    settled = session.execute(
+        select(
+            RuleShadowOutcome.signal_id,
+            RuleShadowOutcome.entry_date,
+            RuleShadowOutcome.entry_price,
+            RuleShadowOutcome.fill_status,
+            RuleShadowOutcome.fill_reason,
+        )
+        .join(RuleShadowSignal, RuleShadowSignal.id == RuleShadowOutcome.signal_id)
+        .where(
+            RuleShadowSignal.rule_version == rule_version,
+            RuleShadowSignal.decision_date < as_of,
+            RuleShadowOutcome.horizon_sessions.in_(HORIZONS),
+        )
+        .order_by(RuleShadowOutcome.signal_id)
+    ).mappings()
+    conflicts = [sid for sid, rows in groupby(settled, key=lambda row: row["signal_id"]) if entry_conflict(rows)]
     summary: dict[str, Any] = {
+        "entry_conflicts": len(conflicts),
+        "entry_conflict_ids": conflicts[:DETAIL_LIMIT],
         "rule_version": rule_version,
         "checked": 0,
         "inserted": 0,
@@ -515,7 +547,8 @@ def collect(
         if len(windows) < max(1, int(limit)):
             windows[sid] = window
     if not windows:
-        summary["benchmark_ok"] = summary["ok"] = True
+        summary["benchmark_ok"] = True
+        summary["ok"] = collection_ok(summary)
         return summary
     summary["remaining"] = summary["due"]
     summary["window_basis"] = WINDOW_CALENDAR
@@ -605,6 +638,8 @@ def collect(
                 "decision_date": signal.decision_date,
                 "reference_close": (float(signal.reference_close) if signal.reference_close is not None else None),
                 "price_basis": (signal.detail or {}).get("price_basis"),
+                "require_price_basis": rule_version == V2_REPLAY_RULE
+                or (signal.detail or {}).get("manual_replay") is True,
                 "completed_horizons": set(HORIZONS).difference(due) | deferred,
             }
             outcomes = evaluate_decision(
@@ -629,15 +664,7 @@ def collect(
                     )
                 )
                 if entry_conflict([*recorded, *outcomes]):
-                    gaps.extend(
-                        {
-                            "horizon": row["horizon_sessions"],
-                            "date": entry.isoformat(),
-                            "sides": ["entry"],
-                            "reason": "target_entry_conflict",
-                        }
-                        for row in outcomes
-                    )
+                    gaps.extend(entry_gaps(outcomes))
                     outcomes = []
             for gap in gaps:
                 gap.update({"decision_id": signal.id, "code": signal.code})

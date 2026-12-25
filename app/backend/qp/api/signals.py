@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections import defaultdict
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -29,7 +28,7 @@ from qp.models.signals import (
 from qp.signals.chain_base import scheduled_run, scheduled_run_filter
 from qp.signals.chain_read import display_risk_action
 from qp.signals.chain_snapshot import latest_snapshot, snapshot_decisions, snapshot_run_ids
-from qp.signals.entry_basis import compare_entry_basis
+from qp.signals.entry_basis import page_entry_basis
 from qp.signals.outcome_explain import (
     explain_decision_outcome,
     explain_rule_shadow_outcome,
@@ -57,6 +56,7 @@ def _return_view(
     decision_state: str | None = None,
     risk_action: str | None = None,
     source: str | None = None,
+    conflicted: bool = False,
 ) -> dict[str, Any]:
     """Expose role and the executable number. The recorded net_return stays."""
     role = resolve_role(
@@ -65,6 +65,8 @@ def _return_view(
         risk_action=risk_action,
         source=source,
     )
+    if conflicted and role == "executable":
+        role = "unknown"
     approved = role == "executable"
     return {
         "net_return": net_return,
@@ -184,20 +186,7 @@ def outcomes(
         .limit(limit)
         .offset(offset)
     ).all()
-    # The requested page can split the horizons of a decision. Compare its
-    # full set of recorded outcomes while preserving the original page.
-    siblings: dict[int, list[DecisionOutcome]] = defaultdict(list)
-    for outcome, _ in rows:
-        siblings[outcome.decision_id].append(outcome)
-    if rows:
-        remaining = select(DecisionOutcome).where(
-            DecisionOutcome.decision_id.in_(siblings.keys()),
-            DecisionOutcome.id.not_in([outcome.id for outcome, _ in rows]),
-            DecisionOutcome.fill_status == "filled",
-        )
-        for sibling in db.scalars(remaining):
-            siblings[sibling.decision_id].append(sibling)
-    entry_basis = {decision_id: compare_entry_basis(group) for decision_id, group in siblings.items()}
+    entry_basis = page_entry_basis(db, (outcome for outcome, _ in rows))
     return {
         "total": total,
         "rows": [
@@ -217,11 +206,12 @@ def outcomes(
                     net_return=_num(o.net_return),
                     decision_state=d.decision_state,
                     risk_action=d.risk_action,
+                    conflicted=entry_basis[o.decision_id]["status"] == "conflict",
                 ),
                 "benchmark_return": _num(o.benchmark_return),
                 "excess_return": _num(o.excess_return),
                 "fill_status": o.fill_status,
-                "explanation": explain_decision_outcome(o, d),
+                "explanation": explain_decision_outcome(o, d, entry_basis=entry_basis[o.decision_id]),
             }
             for o, d in rows
         ],

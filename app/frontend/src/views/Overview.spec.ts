@@ -3,7 +3,8 @@ import { expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import Overview from './Overview.vue'
 
-vi.mock('vue-router', () => ({ useRouter: () => ({ push: vi.fn() }) }))
+const push = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 vi.mock('../api/client', () => ({ api: vi.fn() }))
 
 it.each([
@@ -45,4 +46,48 @@ it('describes a missing scheduled comparison and incomplete score details', asyn
   } finally {
     wrapper.unmount()
   }
+})
+
+it('links the three evidence buttons to named pages and selects the relevant model', async () => {
+  push.mockClear()
+  vi.mocked(api).mockResolvedValueOnce({
+    generated_at: new Date().toISOString(),
+    modules: {
+      market: { available: true, evidence: { api: '/api/market/health', job_run_id: 19 } },
+      signals: { available: true, evidence: { api: '/api/signals/runs' }, metrics: { run_id: 20 } },
+      research: { available: true, evidence: { api: '/api/research/etf-score', compare_job_run_id: 21 },
+        gaps: ['score_5d_stale'], metrics: { feeds: { '5d': { run_id: 32 } } } },
+    },
+    same_day_failures: [], pending: [], recent_quality: [],
+  })
+  const wrapper = mount(Overview)
+  try {
+    await flushPromises()
+    const buttons = wrapper.findAll('button').filter(b => b.text() === '查看证据')
+    expect(buttons).toHaveLength(3)
+    for (const button of buttons) await button.trigger('click')
+    expect(push.mock.calls.map(c => c[0])).toEqual([
+      { name: 'market', query: { job: 19 } },
+      { name: 'signals-runs', query: { run: 20 } },
+      { name: 'research-etf-score', query: { job: 21, horizon: 5, snapshot: 32 } },
+    ])
+  } finally { wrapper.unmount() }
+})
+
+it('labels missing evidence with its date and never links to unrelated history', async () => {
+  vi.mocked(api).mockResolvedValueOnce({
+    generated_at: new Date().toISOString(), today: '2026-12-26', business_date: '2026-12-25',
+    modules: Object.fromEntries(['market', 'signals', 'research'].map(key => [
+      key, { available: true, evidence: { api: '/api/' + key } },
+    ])),
+    same_day_failures: [], pending: [], recent_quality: [],
+  })
+  const wrapper = mount(Overview)
+  try {
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('查看证据')
+    expect(wrapper.text()).toContain('2026-12-25 · 缺少 EOD 运行记录')
+    expect(wrapper.text()).toContain('2026-12-25 · 缺少行情检查记录')
+    expect(wrapper.text()).toContain('2026-12-26 · 缺少研究比对记录和评分快照')
+  } finally { wrapper.unmount() }
 })

@@ -30,6 +30,8 @@ from qp.models.chain import (
 )
 from qp.models.signals import DecisionOutcome, EodRun, TargetDecision
 from qp.signals import chain
+from qp.signals.chain_writer import current_outcome_entries
+from qp.signals.entry_basis import entry_conflict
 
 LEGACY_RULE = "legacy.v0"
 LEGACY_UNIVERSE = "legacy.etf40"
@@ -201,6 +203,9 @@ def import_history(
         outcomes_by_decision.setdefault(decision_id, []).append(outcome)
 
     summary: dict[str, Any] = {
+        "ok": True,
+        "entry_conflicts": 0,
+        "entry_conflict_ids": [],
         "apply": apply,
         "dates": len(by_date),
         "source_decisions": len(rows),
@@ -211,6 +216,18 @@ def import_history(
         "eligibility": {},
         "per_date": [],
     }
+    # Preflight every complete source group before creating any import rows.
+    # Dry-run and apply must identify the same quarantined decisions.
+    conflicts = [ident for ident, group in outcomes_by_decision.items() if entry_conflict(group)]
+    if conflicts:
+        summary.update(
+            ok=False,
+            blocked="target_entry_conflict",
+            entry_conflicts=len(conflicts),
+            entry_conflict_ids=sorted(conflicts)[:100],
+            source_outcomes=sum(map(len, outcomes_by_decision.values())),
+        )
+        return summary
     if apply and by_date:
         _legacy_policy(session, now)
         all_codes = [d.code for _, group in sorted(by_date.items()) for d in group]
@@ -231,7 +248,8 @@ def import_history(
         for decision in decisions:
             uid = chain.decision_uid(trade_date, decision.code, batch_key, LEGACY_RULE, LEGACY_UNIVERSE)
             source_ref = f"target_decision:{decision.id}"
-            if uid not in original_refs:
+            existing_uid = uid in original_refs
+            if not existing_uid:
                 if apply:
                     session.execute(
                         pg_insert(ChainDecision)
@@ -296,10 +314,30 @@ def import_history(
             date_counts["decisions"] += 1
             date_counts["outcomes"] += len(outcomes)
             summary["source_outcomes"] += len(outcomes)
+            additions = {
+                outcome.horizon_sessions: outcome
+                for outcome in outcomes
+                if f"decision_outcome:{outcome.id}" not in imported_refs
+                and (attempt_id, outcome.horizon_sessions) not in bound_horizons
+            }
+            if additions and existing_uid:
+                # Never combine a newly imported horizon with an incompatible
+                # append-only correction already published for this attempt.
+                current = current_outcome_entries(session, uid, lock=apply)
+                proposed: dict[int, dict[str, Any] | DecisionOutcome] = {
+                    h: row for h, row in current.items() if row["source_attempt_id"] in (None, attempt_id)
+                }
+                proposed.update(additions)
+                if entry_conflict(proposed.values()):
+                    summary.update(ok=False, blocked="target_entry_conflict")
+                    summary["entry_conflicts"] += 1
+                    if len(summary["entry_conflict_ids"]) < 100:
+                        summary["entry_conflict_ids"].append(decision.id)
+                    continue
             for outcome in outcomes:
                 key = (uid, outcome.horizon_sessions)
                 ref = f"decision_outcome:{outcome.id}"
-                if ref not in imported_refs and (attempt_id, outcome.horizon_sessions) not in bound_horizons:
+                if outcome.horizon_sessions in additions:
                     revision = revisions.get(key, 0) + 1
                     if apply:
                         session.execute(

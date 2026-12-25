@@ -1230,3 +1230,35 @@ def test_r4_empty_instruments_and_portfolio_check_fail_closed():
     assert missing["portfolio_table_status"] == "read_error"
     assert "portfolio_rebalance_targets" in missing["unverified_usages"]
     assert missing["passed"] is False
+
+
+@pytest.mark.parametrize(
+    "start,end,partial",
+    [
+        ("2025-12-30", "2027-01-02", True),
+        ("2024-01-01", "2026-12-31", False),
+        ("2024-01-01", "2026-12-01", True),
+        ("2024-03-01", "2024-07-01", True),
+    ],
+)
+def test_annualization_requires_full_years(start, end, partial):
+    window = StatisticsWindow.from_manifest({"start": start, "end": end})
+    portfolio = {
+        "return_status": "available",
+        "metrics": {"total_return": 1.1 ** len(window.years) - 1},
+        "yearly": {str(year): 0.1 for year in window.years},
+        "rebalances": [],
+    }
+    entry, errors = _analyze_portfolio("c13", portfolio, nboot=10, nperm=10, window=window)
+    assert not errors
+    rolling = entry["rolling_3y_calendar"]["windows"]
+    if len(window.years) < 3:
+        assert not rolling
+        return
+    (row,) = rolling
+    assert row["cumulative_return"] == pytest.approx(0.331)
+    if partial:
+        assert row["annualized"] is None and row["annualization_status"] == "partial_year"
+    else:
+        assert row["annualized"] == pytest.approx(0.1)
+    assert (row["window_start"], row["window_end"]) == (start, end)
