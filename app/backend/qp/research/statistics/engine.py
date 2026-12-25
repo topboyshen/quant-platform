@@ -1799,7 +1799,6 @@ def analyze_recomputation_report(
             "period_returns_exclude_initial_stub_and_final_segment_after_last_rebalance",
             "paired_comparisons_use_common_rebalance_intervals_and_dependent_family_holm_is_exploratory",
             "rolling_oos_is_purged_expanding_diagnostic_not_unseen_holdout",
-            "survivorship_audit_uses_single_current_pool_as_of_snapshot",
         ],
     }
     return {

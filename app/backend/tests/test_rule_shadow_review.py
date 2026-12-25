@@ -296,3 +296,46 @@ def test_cli_uses_read_only_snapshot(engine, monkeypatch, capsys):
     assert audit.main(["--start", "2026-12-23", "--end", "2027-01-06"], now=early) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "pending" and result["summary"]["trading_days"] == 0
+
+
+@pytest.mark.parametrize(
+    ("reason", "price", "conflict"),
+    [
+        ("limit_up_no_executable_liquidity", None, True),
+        ("limit_down_no_executable_liquidity", 10, False),
+        ("limit_down_no_executable_liquidity", 11, True),
+        ("exit_bar_missing_or_suspended", None, False),
+    ],
+)
+def test_review_distinguishes_entry_conflicts_from_blocked_exits(db, reason, price, conflict):
+    sample = signal(db, run(db, triggered=1, inserted=1))
+    run(db, job=audit.COLLECT)
+    for n in (1, 2, 3):
+        date = DAY + dt.timedelta(days=n)
+        db.add(TradingDay(origin="qp", date=date, is_open=True, source="test"))
+        run(db, date)
+        collector = run(db, date, job=audit.COLLECT)
+        if n != 2:
+            db.add(
+                RuleShadowOutcome(
+                    signal_id=sample.id,
+                    horizon_sessions=n,
+                    entry_date=NEXT,
+                    exit_date=date if n == 3 or price else None,
+                    entry_price=10 if n == 3 else price,
+                    fill_status="filled" if n == 3 else "unfilled",
+                    fill_reason="next_session_open" if n == 3 else reason,
+                    net_return=0.0 if n == 3 else None,
+                    created_at=collector.started_at,
+                    return_convention=audit.RETURN_CONVENTION_VERSION,
+                    details={"window_basis": "calendar"},
+                )
+            )
+    result = report(db, end=DAY + dt.timedelta(days=3))
+    assert result["status"] == ("issues" if conflict else "healthy")
+    assert result["summary"]["invalid_outcomes"] == int(conflict)
+    assert result["summary"]["settled"] == 2 - int(conflict)
+    if conflict:
+        assert result["days"][-1]["issues"] == [
+            {"reason": "target_entry_conflict", "code": sample.code, "signal_id": sample.id, "horizon": 3}
+        ]

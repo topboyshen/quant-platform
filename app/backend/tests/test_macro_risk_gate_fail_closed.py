@@ -235,16 +235,10 @@ def test_eod_signal_path_blocks_when_vix_missing_and_rate_breaches(engine):
             risk_state=risk_state,
             targets=[Target("510300", "沪深300ETF", "宽基")],
         )
-        session.commit()
-    try:
+        session.flush()
         assert out["signal_count"] == 1
         assert out["blocked_signal_count"] == 1
-    finally:
-        from qp.models.signals import TrendSignal
-
-        with Session(engine) as session:
-            session.query(TrendSignal).filter(TrendSignal.decision_date == day).delete()
-            session.commit()
+        # Session close rolls back this fixture's EOD run, decisions and signals.
 
 
 class _CsvResp:

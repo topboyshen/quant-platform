@@ -15,6 +15,7 @@ from qp.models.ops import Alert, JobRun
 from qp.models.reports import Report
 from qp.models.research import EtfScore, EtfScoreRun
 from qp.models.signals import EodRun
+from qp.research.etf_score import CODES
 
 DAY = dt.date(2026, 11, 23)
 NOW = dt.datetime(2026, 11, 23, 18, 15, tzinfo=dt.timezone(dt.timedelta(hours=8)))
@@ -131,7 +132,7 @@ def seed(engine, *, manual: bool = False) -> None:
             )
             session.add(run)
             session.flush()
-            for rank, code in enumerate(("510300", "510500"), start=1):
+            for rank, code in enumerate(sorted(CODES), start=1):
                 session.add(
                     EtfScore(
                         run_id=run.id,
@@ -229,7 +230,7 @@ def test_overview_returns_business_modules(engine, client, monkeypatch):
         assert data["modules"]["signals"]["status"] == "ok"
         assert data["modules"]["signals"]["metrics"]["acceptance_verdict"] == "PASS"
         assert data["modules"]["research"]["status"] == "ok"
-        assert data["modules"]["research"]["metrics"]["feeds"]["20d"]["eligible"] == 2
+        assert data["modules"]["research"]["metrics"]["feeds"]["20d"]["eligible"] == len(CODES)
         assert data["modules"]["reports"]["status"] == "ok"
         assert data["modules"]["reports"]["metrics"]["daily"]["message_id"] == 5001
         assert data["modules"]["reports"]["metrics"]["daily"]["receipt_status"] == "unknown"
@@ -275,7 +276,7 @@ def test_overview_research_requires_completed_current_pass(
         monkeypatch.setattr("qp.api.overview._now", lambda: NOW.replace(minute=9))
         before = _get(client, engine, ["research:read"])["modules"]["research"]
         assert before["status"] == "pending" and not before["gaps"]
-        monkeypatch.setattr("qp.api.overview._now", lambda: NOW.replace(minute=10))
+        monkeypatch.setattr("qp.api.overview._now", lambda: NOW)
         data = _get(client, engine, ["research:read"])
         card = data["modules"]["research"]
         assert card["status"] == status and card["gaps"] == [f"research_compare_{gap}"]
@@ -286,6 +287,101 @@ def test_overview_research_requires_completed_current_pass(
             assert card["metrics"]["notification_overall"] == "FAIL"
     finally:
         cleanup(engine)
+
+
+@pytest.fixture
+def research_overview(engine, client, monkeypatch):
+    cleanup(engine)
+    try:
+        seed(engine)
+
+        def card(now=NOW):
+            monkeypatch.setattr("qp.api.overview._now", lambda: now)
+            return _get(client, engine, ["research:read"])["modules"]["research"]
+
+        yield card
+    finally:
+        cleanup(engine)
+
+
+def test_research_requires_a_daily_timer_even_after_manual_pass(engine, research_overview):
+    with Session(engine) as session:
+        row = session.scalars(select(JobRun).where(JobRun.job_name == "research.compare")).one()
+        row.trigger = "manual"
+        row.started_at = row.finished_at = NOW.replace(hour=9)
+        session.commit()
+    assert research_overview(NOW.replace(minute=10, second=29))["status"] == "pending"
+    card = research_overview(NOW.replace(minute=10, second=30))
+    assert card["status"] == "warning" and card["gaps"] == ["research_compare_missing"]
+    assert card["evidence"]["compare_job_run_id"] is None
+
+
+def test_research_manual_retry_cannot_replace_or_recover_first_timer(engine, client, research_overview):
+    with Session(engine) as session:
+        first = session.scalars(select(JobRun).where(JobRun.job_name == "research.compare")).one()
+        first.started_at = first.finished_at = NOW.replace(minute=11)
+        first.result = {"overall": "FAIL"}
+        first_id = first.id
+        _add_job(session, "research.compare", {"overall": "PASS"}).trigger = "manual"
+        session.commit()
+    card = research_overview()
+    assert card["status"] == "failed" and card["evidence"]["compare_job_run_id"] == first_id
+    assert not _get(client, engine, ["research:read"])["same_day_failures"]
+    with Session(engine) as session:
+        _add_job(session, "research.compare", {"overall": "PASS"})
+        session.commit()
+    assert research_overview()["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("start", "finish", "gap"),
+    [
+        (NOW.replace(minute=9), NOW, "unscheduled"),
+        (NOW.replace(minute=11), NOW, None),
+        (NOW, None, "incomplete"),
+        (NOW, NOW.replace(minute=14), "incomplete"),
+        (NOW, NOW.replace(minute=16), "incomplete"),
+    ],
+)
+def test_research_timer_must_finish_after_scheduled_start(engine, research_overview, start, finish, gap):
+    with Session(engine) as session:
+        row = session.scalars(select(JobRun).where(JobRun.job_name == "research.compare")).one()
+        row.started_at, row.finished_at = start, finish
+        session.commit()
+    card = research_overview()
+    assert card["gaps"] == ([f"research_compare_{gap}"] if gap else [])
+    assert card["status"] == ("warning" if gap else "ok")
+
+
+def test_research_timer_runs_on_closed_days_but_scores_use_last_open_session(engine, research_overview):
+    tomorrow = NOW + dt.timedelta(days=1)
+    with Session(engine) as session:
+        session.add(TradingDay(origin="qp", date=tomorrow.date(), is_open=False, source="test"))
+        session.commit()
+    assert research_overview(tomorrow)["gaps"] == ["research_compare_stale"]
+    with Session(engine) as session:
+        row = _add_job(session, "research.compare", {"overall": "PASS"})
+        row.started_at = row.finished_at = tomorrow
+        session.commit()
+    assert research_overview(tomorrow)["status"] == "ok"
+
+
+@pytest.mark.parametrize("damage", ["empty", "missing_code", "duplicate_rank", "missing_value"])
+def test_research_rechecks_stored_score_details(engine, research_overview, damage):
+    with Session(engine) as session:
+        rows = session.scalars(select(EtfScore).join(EtfScoreRun).where(EtfScoreRun.label_horizon == 5)).all()
+        if damage == "empty":
+            session.execute(delete(EtfScore))
+        elif damage == "missing_code":
+            session.delete(rows[0])
+        elif damage == "duplicate_rank":
+            rows[0].rank = rows[1].rank
+        else:
+            rows[0].score = None
+        session.commit()
+    card = research_overview()
+    expected = ["score_20d_incomplete", "score_5d_incomplete"] if damage == "empty" else ["score_5d_incomplete"]
+    assert card["status"] == "warning" and card["gaps"] == expected
 
 
 def test_overview_filters_domains_by_scope(engine, client, monkeypatch):

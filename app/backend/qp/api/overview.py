@@ -159,7 +159,7 @@ def _acknowledged_run_ids(session: Session, run_ids: list[int]) -> set[int]:
     return acknowledged
 
 
-def _same_day_failures(session: Session, day: dt.date) -> list[dict[str, Any]]:
+def _same_day_failures(session: Session, day: dt.date, *, now: dt.datetime | None = None) -> list[dict[str, Any]]:
     """Failures earlier today that a later success for the same job superseded.
 
     The module status uses the latest run; this list keeps the earlier internal
@@ -206,7 +206,15 @@ def _same_day_failures(session: Session, day: dt.date) -> list[dict[str, Any]]:
             recoveries = recoveries.where(JobRun.trigger == "timer")
             recovered_by = next((r for r in session.scalars(recoveries) if not shadow_failure(r)), None)
         elif run.job_name == "research.compare":
-            recovered_by = next((r for r in session.scalars(recoveries) if _research_compare_gap(r, day) is None), None)
+            recoveries = recoveries.where(JobRun.started_at >= run.started_at, JobRun.started_at < end)
+            recovered_by = next(
+                (
+                    r
+                    for r in session.scalars(recoveries)
+                    if _research_compare_gap(r, day, now or _now(), scheduled=run.trigger == "timer") is None
+                ),
+                None,
+            )
         else:
             recovered_by = session.scalar(recoveries.limit(1))
         if recovered_by is None or _result_failed(recovered_by):
@@ -432,21 +440,54 @@ def _signals_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]
     )
 
 
-def _research_compare_gap(run: JobRun | None, day: dt.date) -> str | None:
+def _research_timer(session: Session, day: dt.date) -> JobRun | None:
+    """Use the first daily timer, matching the report index's first_scheduled entry."""
+    start = dt.datetime.combine(day, dt.time.min, tzinfo=CST)
+    timers = select(JobRun).where(JobRun.job_name == "research.compare", JobRun.trigger == "timer")
+    first = session.scalar(
+        timers.where(JobRun.started_at >= start, JobRun.started_at < start + dt.timedelta(days=1))
+        .order_by(JobRun.started_at, JobRun.id)
+        .limit(1)
+    )
+    if first is not None:
+        return first
+    # Keep yesterday's evidence distinguishable from never having run.
+    return session.scalar(
+        timers.where(JobRun.started_at < start).order_by(JobRun.started_at.desc(), JobRun.id.desc()).limit(1)
+    )
+
+
+def _research_compare_gap(run: JobRun | None, day: dt.date, now: dt.datetime, *, scheduled: bool = True) -> str | None:
     """A completed job and a passing comparison are separate requirements."""
     if run is None:
         return "research_compare_missing"
-    run_day = _job_day(run)
-    if run_day is None or run_day < day:
+    if _job_day(run) != day:
         return "research_compare_stale"
+    if scheduled and (run.trigger != "timer" or not _due(day, DEADLINES["research"], run.started_at.astimezone(CST))):
+        return "research_compare_unscheduled"
+    if run.started_at > now:
+        return "research_compare_incomplete"
     if run.status == "failed":
         return "research_compare_failed"
     if run.status == "blocked":
         return "research_compare_blocked"
-    if run.status != "succeeded" or run.finished_at is None:
+    if (
+        run.status != "succeeded"
+        or run.finished_at is None
+        or not run.started_at <= run.finished_at <= now
+        or run.finished_at.astimezone(CST).date() != day
+    ):
         return "research_compare_incomplete"
-    verdict = run.result.get("overall") if isinstance(run.result, dict) else None
+    if run.error is not None:
+        return "research_compare_failed"
+    result = run.result if isinstance(run.result, dict) else {}
+    verdict = result.get("overall")
     if verdict == "PASS":
+        # Older receipts only stored the combined verdict. If a breakdown
+        # is supplied, conflicting or partial evidence cannot certify a pass.
+        fields = ("business_overall", "notification_overall")
+        if any(field in result for field in fields) and not all(result.get(field) == "PASS" for field in fields):
+            return "research_compare_unverified"
         return None
     if verdict == "FAIL":
         return "research_compare_fail"
@@ -457,11 +498,14 @@ def _research_compare_gap(run: JobRun | None, day: dt.date) -> str | None:
     return "research_compare_unverified"
 
 
-def _research_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]:
+def _research_module(session: Session, now: dt.datetime) -> dict[str, Any]:
+    # research.compare runs every calendar day. Scores follow the trading calendar.
+    day = now.date()
+    due = dt.datetime.combine(day, dt.time.fromisoformat(DEADLINES["research"]), tzinfo=CST)
     feeds: dict[str, Any] = {}
     gaps: list[str] = []
     for horizon in (20, 5):
-        data = etf_score.latest(session, horizon=horizon)
+        data = etf_score.latest(session, horizon=horizon, now=now)
         run = data.get("run")
         scores = data.get("scores") or []
         if run is None:
@@ -470,6 +514,12 @@ def _research_module(session: Session, day: dt.date, due: bool) -> dict[str, Any
             continue
         if run.get("stale"):
             gaps.append(f"score_{horizon}d_stale")
+        elif run["data_cutoff"] != run["expected_cutoff"]:
+            gaps.append(f"score_{horizon}d_cutoff")
+        try:
+            etf_score.validate_scores(scores)
+        except etf_score.ScorePayloadError:
+            gaps.append(f"score_{horizon}d_incomplete")
         feeds[f"{horizon}d"] = {
             "run_id": run.get("id"),
             "model_version": run.get("model_version"),
@@ -478,20 +528,30 @@ def _research_module(session: Session, day: dt.date, due: bool) -> dict[str, Any
             "scores": len(scores),
             "stale": bool(run.get("stale")),
         }
-    compare = _latest_job(session, "research.compare")
-    compare_result = compare.result if compare is not None and isinstance(compare.result, dict) else {}
-    if not due:
+    compare = _research_timer(session, day)
+    # qp-research-compare.timer uses AccuracySec=30s. A later start due to
+    # queuing remains eligible, but a missed trigger must become visible.
+    waiting = _job_day(compare) != day and now < due + dt.timedelta(seconds=30)
+    gap = _research_compare_gap(compare, day, now)
+    if now < due or waiting:
         status = "pending"
         gaps = []
-        summary = "研究比对尚未到点"
+        summary = "研究比对尚未到点" if now < due else "等待研究比对定时任务启动"
     else:
-        gap = _research_compare_gap(compare, day)
         if gap:
             gaps.append(gap)
         status = "warning" if gaps else "ok"
         if gap in ("research_compare_failed", "research_compare_fail"):
             status = "failed"
         summary = "评分或研究比对仍有缺口" if gaps else "5d/20d 评分快照已导入，研究比对通过，仅供观察"
+    compare_result = (
+        compare.result
+        if compare is not None
+        and isinstance(compare.result, dict)
+        and status != "pending"
+        and gap not in ("research_compare_stale", "research_compare_unscheduled", "research_compare_incomplete")
+        else {}
+    )
     return _module(
         True,
         status,
@@ -502,6 +562,7 @@ def _research_module(session: Session, day: dt.date, due: bool) -> dict[str, Any
             "feeds": feeds,
             "compare": compare_result.get("overall"),
             "compare_status": compare.status if compare is not None else None,
+            "compare_trigger": compare.trigger if compare is not None else None,
             "business_overall": compare_result.get("business_overall"),
             "notification_overall": compare_result.get("notification_overall"),
             "compare_at": _iso(compare.started_at) if compare is not None else None,
@@ -777,7 +838,7 @@ def overview(p: Principal = Depends(require_auth), db: Session = Depends(get_db)
     else:
         modules["signals"] = _module(False, "unknown", required_scope=MODULE_SCOPES["signals"])
     if _allowed(p, "research"):
-        modules["research"] = _research_module(db, day, _due(day, DEADLINES["research"], now))
+        modules["research"] = _research_module(db, now)
     else:
         modules["research"] = _module(False, "unknown", required_scope=MODULE_SCOPES["research"])
     if _allowed(p, "reports"):
@@ -803,6 +864,6 @@ def overview(p: Principal = Depends(require_auth), db: Session = Depends(get_db)
         "access": {"kind": p.kind, "name": p.name, "scopes": list(p.scopes or [])},
         "modules": modules,
         "pending": _issues(modules, ops, signals),
-        "same_day_failures": _same_day_failures(db, day),
+        "same_day_failures": _same_day_failures(db, day, now=now),
         "recent_quality": _recent_quality(db, day, now) if _allowed(p, "signals") or _allowed(p, "ops") else [],
     }

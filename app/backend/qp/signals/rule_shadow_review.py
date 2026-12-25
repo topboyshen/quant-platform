@@ -18,7 +18,7 @@ from qp.models.ops import JobRun
 from qp.models.signals import RuleShadowOutcome, RuleShadowSignal
 from qp.signals.outcomes import HORIZONS
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION
-from qp.signals.rule_shadow import V2_RULE, V2_SIGNAL_TYPE
+from qp.signals.rule_shadow import V2_RULE, V2_SIGNAL_TYPE, entry_conflict
 from qp.signals.universe import TARGETS
 
 CST = ZoneInfo("Asia/Shanghai")
@@ -187,6 +187,7 @@ def _settlements(session, days, unknown, samples):
         # A missing weekday must not shift every subsequent due date.
         gap = next((d for d in unknown if d > sample.decision_date), None)
         sessions = [d for d in days if sample.decision_date < d and (gap is None or d < gap)]
+        accepted = []
         for horizon in HORIZONS:
             if len(sessions) < horizon:
                 totals["unknown_horizons" if gap else "immature"] += 1
@@ -198,7 +199,14 @@ def _settlements(session, days, unknown, samples):
                 reason = "missing_outcomes"
             elif outcome.created_at < _at(due, dt.time(15)) or not _valid(outcome, sessions[0], due):
                 reason = "invalid_outcomes"
+            elif entry_conflict([*accepted, outcome]):
+                totals["invalid_outcomes"] += 1
+                days[due]["issues"].append(
+                    {"reason": "target_entry_conflict", "code": sample.code, "signal_id": sample.id, "horizon": horizon}
+                )
+                continue
             else:
+                accepted.append(outcome)
                 totals["settled"] += 1
                 continue
             totals[reason] += 1

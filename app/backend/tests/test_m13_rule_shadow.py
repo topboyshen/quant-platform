@@ -6,6 +6,7 @@ import datetime as dt
 import json
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
@@ -15,7 +16,7 @@ from qp.models.market import TradingDay
 from qp.models.signals import RuleShadowOutcome, RuleShadowSignal, TargetDecision
 from qp.signals import rule_shadow
 from qp.signals.outcome_explain import explain_rule_shadow_outcome
-from qp.signals.universe import Target
+from qp.signals.universe import TARGETS, Target
 
 DAY = dt.date(2027, 7, 5)  # Monday, outside the fixture calendar
 CODE = "159915"
@@ -32,7 +33,7 @@ def business_days(start: dt.date, count: int) -> list[dt.date]:
     return days
 
 
-BEFORE = [d for d in business_days(DAY - dt.timedelta(days=130), 80) if d < DAY]
+BEFORE = business_days(DAY - dt.timedelta(weeks=16), 80)
 AFTER = business_days(DAY + dt.timedelta(days=1), 25)
 
 
@@ -130,19 +131,30 @@ def test_generate_is_idempotent(engine):
 def test_backfill_replays_open_days(engine):
     cleanup(engine)
     try:
-        calendar(engine, [DAY, AFTER[0]])
+        calendar(engine, [*BEFORE, DAY, AFTER[0]])
         with Session(engine) as session:
             out = rule_shadow.backfill(
                 session,
                 since=DAY,
                 until=AFTER[0],
-                fetcher=FakeFetcher({CODE: cross_bars(3000.0)}),
+                fetcher=FakeFetcher({CODE: cross_bars() + flat_bars(AFTER[:1])}),
                 targets=[target()],
             )
             session.commit()
+            assert rule_shadow.generation_ok(out)
+            assert session.scalar(select(RuleShadowSignal.rule_version)) == rule_shadow.V2_REPLAY_RULE
+            assert rule_shadow._cooldown_ok(session, rule_version=rule_shadow.V2_RULE, code=CODE, day=AFTER[0])
+            assert not rule_shadow._cooldown_ok(
+                session, rule_version=rule_shadow.V2_REPLAY_RULE, code=CODE, day=AFTER[0]
+            )
+            # The scheduled scan can still claim the same day's unique key.
+            fresh = rule_shadow.generate(
+                session, day=DAY, fetcher=FakeFetcher({CODE: cross_bars()}), targets=[target()]
+            )
+            assert fresh["inserted"] == 1
         assert out["days"] == 2
         assert out["inserted"] == 1
-        assert out["no_bar"] == 1
+        assert out["no_bar"] == 0
         assert out["details"] == [{"day": DAY.isoformat(), "inserted": 1}]
     finally:
         cleanup(engine)
@@ -154,7 +166,7 @@ def test_incomplete_cli_backfill_does_not_start_cooldown(engine, monkeypatch, ca
 
     cleanup(engine)
     try:
-        calendar(engine, [DAY, AFTER[0]])
+        calendar(engine, [*BEFORE, DAY, AFTER[0]])
         fetcher = FakeFetcher({CODE: cross_bars()})
         monkeypatch.setattr(rule_shadow, "KlineFetcher", lambda **_: fetcher)
         monkeypatch.setattr(eod, "now_cst", lambda: dt.datetime.combine(DAY, dt.time(17), tzinfo=eod.CST))
@@ -439,8 +451,8 @@ def test_cli_only_uses_closed_sessions_and_reports_gaps(monkeypatch, capsys):
 
     calls = []
 
-    def collect(_session, *, as_of):
-        calls.append(as_of)
+    def collect(_session, *, as_of, rule_version=rule_shadow.V2_RULE):
+        calls.append((as_of, rule_version))
         return {"benchmark_ok": True, "remaining": 1, "as_of": as_of.isoformat()}
 
     monkeypatch.setattr(db, "session_scope", nullcontext)
@@ -449,6 +461,53 @@ def test_cli_only_uses_closed_sessions_and_reports_gaps(monkeypatch, capsys):
     assert cli.main(["signals", "rule-shadow", "--date", DAY.isoformat()]) == 1
     assert json.loads(capsys.readouterr().out)["blocked"] == "session_not_closed"
     assert cli.main(["signals", "rule-shadow", "--outcomes", "--until", DAY.isoformat()]) == 1
-    assert calls == [DAY - dt.timedelta(days=1)]
+    assert calls == [(DAY - dt.timedelta(days=1), rule_shadow.V2_RULE)]
     out = json.loads(capsys.readouterr().out)
     assert out["requested_as_of"] == DAY.isoformat() and out["ok"] is False
+    assert cli.main(["signals", "rule-shadow", "--outcomes", "--replay"]) == 1
+    assert calls[-1] == (DAY - dt.timedelta(days=1), rule_shadow.V2_REPLAY_RULE)
+
+
+@pytest.mark.parametrize("mode", ["--date", "--since"])
+def test_manual_scan_rejects_interior_quote_gap(engine, monkeypatch, capsys, mode):
+    from qp import cli
+    from qp.signals import eod
+
+    cleanup(engine)
+    try:
+        calendar(engine, [*BEFORE, DAY, AFTER[0]])
+        bars = cross_bars()
+        bars.pop(-4)
+        fetcher = FakeFetcher({t.code: bars for t in TARGETS})
+        monkeypatch.setattr(rule_shadow, "KlineFetcher", lambda **_: fetcher)
+        monkeypatch.setattr(eod, "now_cst", lambda: dt.datetime.combine(DAY, dt.time(17), tzinfo=eod.CST))
+        assert cli.main(["signals", "rule-shadow", mode, DAY.isoformat()]) == 1
+        result = json.loads(capsys.readouterr().out)
+        assert result["blocked"] == "rule_shadow_incomplete_coverage"
+        assert result["insufficient_history"] == len(TARGETS)
+        assert result["inserted"] == 0 and result["checked"] == 0
+        with Session(engine) as session:
+            assert session.scalar(select(RuleShadowSignal.id)) is None
+    finally:
+        cleanup(engine)
+
+
+@pytest.mark.parametrize("missing", ["calendar", "quote"])
+def test_multiday_replay_rolls_back_on_missing_last_session(engine, missing):
+    cleanup(engine)
+    try:
+        calendar(engine, [*BEFORE, DAY] if missing == "calendar" else [*BEFORE, DAY, AFTER[0]])
+        with Session(engine) as session:
+            out = rule_shadow.backfill(
+                session, since=DAY, until=AFTER[0], fetcher=FakeFetcher({CODE: cross_bars()}), targets=[target()]
+            )
+            session.commit()
+            assert not rule_shadow.generation_ok(out)
+            assert out["inserted"] == 0 and not out["details"]
+            assert session.scalar(select(RuleShadowSignal.id)) is None
+            if missing == "calendar":
+                assert out["calendar_holes"] == [AFTER[0].isoformat()]
+            else:
+                assert out["no_bar"] == 1 and out["failed_day"] == AFTER[0].isoformat()
+    finally:
+        cleanup(engine)
