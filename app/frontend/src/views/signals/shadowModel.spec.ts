@@ -63,6 +63,7 @@ describe('horizonCell', () => {
         return_role: 'counterfactual_ungated', explanation },
     })
     expect(horizonCell(row, 1)).toBe('价格口径冲突')
+    expect(horizonCell(row, 1, 'excess_return')).toBe('价格口径冲突')
     expect(row.outcomes['1'].net_return).toBe(0.0123)
   })
 
@@ -85,6 +86,7 @@ describe('horizonCell', () => {
       '5': { net_return: 0.02, excess_return: 0.01, fill_status: 'filled', return_role: 'executable' },
     })
     expect(horizonCell(row, 1)).toBe('反事实 4.10%')
+    expect(horizonCell(row, 1, 'excess_return')).toBe('反事实 1.00%')
     expect(horizonCell(row, 5)).toBe('获准未校验 2.00%')
   })
 })

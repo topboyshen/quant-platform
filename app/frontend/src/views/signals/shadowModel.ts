@@ -45,7 +45,11 @@ export function returnRoleLabel(role: string | null | undefined): string {
   return RETURN_ROLE_LABEL[role] || role
 }
 
-export function horizonCell(sample: Pick<ShadowSample, 'outcomes' | 'missing_horizons'>, horizon: number): string {
+export function horizonCell(
+  sample: Pick<ShadowSample, 'outcomes' | 'missing_horizons'>,
+  horizon: number,
+  metric: 'net_return' | 'excess_return' = 'net_return',
+): string {
   const value = sample.outcomes[String(horizon)]
   if (!value) {
     if (sample.missing_horizons === null) return '日历待核'
@@ -57,7 +61,7 @@ export function horizonCell(sample: Pick<ShadowSample, 'outcomes' | 'missing_hor
   if (value.fill_status === 'uncertain') return '成交待确认'
   if (value.fill_status !== 'filled') return '未成交'
   if (value.explanation?.computed === false) return '未计算'
-  const text = pct(value.net_return)
+  const text = pct(value[metric])
   if (!value.return_role || value.return_role === 'unknown') return `无依据 ${text}`
   if (value.return_role === 'executable') return `获准未校验 ${text}`
   return `反事实 ${text}`

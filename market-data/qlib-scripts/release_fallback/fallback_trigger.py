@@ -238,7 +238,7 @@ def _invoke(target: str) -> tuple[int, dict]:
 
 def nightly(*, now: datetime, run_started_at: datetime | None, run_rc: int,
             status_path: Path = PRODUCTION_STATUS, state_path: Path = PRODUCTION_STATE,
-            calendar_lookup=production_calendar, invoke=_invoke) -> dict:
+            calendar_lookup=production_calendar, invoke=_invoke, nightly_run_id: str | None = None) -> dict:
     """One immediate fallback attempt after the nightly SQL run failed."""
     base = {"event": "release_fallback_trigger", "phase": "nightly", "time": now.isoformat()}
     if run_rc == 0:
@@ -250,6 +250,11 @@ def nightly(*, now: datetime, run_started_at: datetime | None, run_rc: int,
         return {**base, "result": "skipped", "reason": "no_terminal_failure"}
     if not is_fresh(document, run_started_at):
         return {**base, "result": "skipped", "reason": "stale_terminal_failure"}
+    # A different updater can acquire the data lock during SQL retry backoff.
+    # Only this invocation's first attempt or its one child can authorize fallback.
+    if nightly_run_id is not None and (not RUN_ID_RE.fullmatch(nightly_run_id)
+            or nightly_run_id not in (document["runId"], document.get("retryOf"))):
+        return {**base, "result": "skipped", "reason": "failure_identity_changed"}
     target = target_from_status(document)
     if target is None:
         return {**base, "result": "skipped", "reason": "target_invalid"}
@@ -358,6 +363,7 @@ def main() -> int:
     parser.add_argument("--phase", choices=("nightly", "morning", "inspect"), required=True)
     parser.add_argument("--run-rc", type=int, default=0)
     parser.add_argument("--run-started-at")
+    parser.add_argument("--nightly-run-id")
     parser.add_argument("--status-file", type=Path, default=PRODUCTION_STATUS)
     parser.add_argument("--state-file", type=Path, default=PRODUCTION_STATE)
     args = parser.parse_args()
@@ -366,7 +372,7 @@ def main() -> int:
         result = inspect(status_path=args.status_file, state_path=args.state_file)
     elif args.phase == "nightly":
         started = _parse_instant(args.run_started_at)
-        result = nightly(now=now, run_started_at=started, run_rc=args.run_rc,
+        result = nightly(now=now, run_started_at=started, run_rc=args.run_rc, nightly_run_id=args.nightly_run_id,
                          status_path=args.status_file, state_path=args.state_file)
     else:
         result = morning(now=now, status_path=args.status_file, state_path=args.state_file)

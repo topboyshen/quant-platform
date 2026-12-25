@@ -28,8 +28,7 @@
         </n-space>
         <n-text depth="3">共 {{ rows.length }} 个分组满足样本门槛</n-text>
       </n-space>
-      <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !rows.length"
-                  :empty-text="showBaseline ? '没有满足样本门槛的归因分组' : '没有非基线分组满足样本门槛（仅基线分组已隐藏）'">
+      <AsyncState :loading="loading" :error="error">
         <template v-if="report">
           <n-space size="small" style="margin-bottom: 12px">
             <n-tag size="small" type="warning">确认成交：撮合未校验</n-tag>
@@ -45,7 +44,10 @@
                    style="margin-bottom: 8px">
             {{ warning.message }}
           </n-alert>
-          <n-data-table size="small" :columns="columns" :data="rows" :pagination="{ pageSize: 15 }" />
+          <n-data-table v-if="rows.length" size="small" :columns="columns" :data="rows"
+                        :pagination="{ pageSize: 15 }" />
+          <n-empty v-else :description="showBaseline ? '没有满足样本门槛的归因分组' : '没有非基线分组满足样本门槛（仅基线分组已隐藏）'"
+                   style="padding: 32px 0" />
         </template>
       </AsyncState>
     </n-card>
@@ -53,7 +55,7 @@
 </template>
 <script setup lang="ts">
 import { computed, h, onMounted, ref } from 'vue'
-import { NAlert, NCard, NDataTable, NSelect, NSpace, NSwitch, NTag, NText } from 'naive-ui'
+import { NAlert, NCard, NDataTable, NEmpty, NSelect, NSpace, NSwitch, NTag, NText } from 'naive-ui'
 import AsyncState from '../../components/AsyncState.vue'
 import { api, ApiError } from '../../api/client'
 import {

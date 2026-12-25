@@ -49,6 +49,34 @@ class FakeClient:
                 for day in dates for stock in sorted(self.groups[code][day])]
 
 
+class OfficialClient(FakeClient):
+    digest = "a" * 64
+
+    def query(self, sql):
+        self.calls.append(sql)
+        if "`ts_index_weight`" in sql:
+            return []
+        assert "`ts_index_constituent`" in sql
+        assert "AS OF '" + REF + "'" in sql
+        code = re.search(r"index_code='([^']+)'", sql).group(1)
+        groups = self.groups[code]
+        if "LIMIT 1" in sql:
+            dates = sorted(day for day in groups if day <= BASE)
+            return [{"trade_date": dates[-1]}] if dates else []
+        exact = re.search(r"trade_date='([^']+)'", sql)
+        if exact:
+            return [{"member_count": str(len(groups[exact.group(1)]))}]
+        assert f"trade_date>'{BASE}'" in sql
+        return [{"trade_date": day, "member_count": str(len(members))}
+                for day, members in sorted(groups.items()) if BASE < day <= TARGET]
+
+    def paginated_rows(self, table, columns, where, order_fields):
+        assert table == "ts_index_constituent"
+        assert "source_sha256" in columns
+        rows = super().paginated_rows("ts_index_weight", columns, where, order_fields)
+        return [dict(row, source_sha256=self.digest) for row in rows]
+
+
 class IndexTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="qlib-index-test-")
@@ -93,6 +121,42 @@ class IndexTests(unittest.TestCase):
         report = self.run_update()
         self.assertEqual(report["indices"]["csi300"]["target_snapshot"], "2026-09-01")
         self.assertIn("SH600000\t2026-09-01\t2026-09-08", (self.stage / "instruments/csi300.txt").read_text())
+
+    def test_empty_monthly_weight_uses_official_snapshot_with_provenance(self):
+        client = OfficialClient()
+        for groups in client.groups.values():
+            groups.pop(TARGET)
+        entry = self.run_update(client=client)["indices"]["csi300"]
+        self.assertEqual(entry["source_table"], "ts_index_constituent")
+        self.assertEqual(entry["target_snapshot"], "2026-09-07")
+        self.assertEqual(entry["source_snapshot_sha256"], dict.fromkeys(entry["source_snapshot_dates"], client.digest))
+        self.unchanged(self.old)
+
+    def test_official_snapshot_requires_valid_provenance_and_matching_baseline(self):
+        client = OfficialClient()
+        client.digest = "invalid"
+        with self.assertRaisesRegex(IndicesError, "invalid_snapshot_source_sha256"):
+            self.run_update(client=client)
+        self.unchanged(self.stage)
+
+        client = OfficialClient()
+        paginated_rows = client.paginated_rows
+
+        def inconsistent_source(*args):
+            rows = paginated_rows(*args)
+            rows[0]["source_sha256"] = "b" * 64
+            return rows
+
+        with patch.object(client, "paginated_rows", side_effect=inconsistent_source):
+            with self.assertRaisesRegex(IndicesError, "conflicting_snapshot_source_sha256"):
+                self.run_update(client=client)
+        self.unchanged(self.stage)
+
+        client = OfficialClient()
+        client.groups[INDEX_MAP["csiall"]]["2026-09-01"] = ["600001.SH", "000001.SZ"]
+        with self.assertRaisesRegex(IndicesError, "base_membership_mismatch"):
+            self.run_update(client=client)
+        self.unchanged(self.stage)
 
     def test_closed_legacy_ids_retained_without_mapping_or_membership(self):
         historical = (b"SHT00018\t2005-04-08\t2005-12-30\n"

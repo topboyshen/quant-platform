@@ -15,7 +15,8 @@ source deadline. The exact pinned final COUNT succeeded in a 23.35-second
 direct probe after the former 20-second limit had cut it off. Class defaults
 remain separate from this explicit CLI configuration. CSI and future-calendar
 fetches now finish before expensive local feature conversion; the source clock
-is not reset and the scheduled whole-process cap remains 25 minutes.
+is not reset within an attempt. The nightly wrapper limits both SQL runs
+and the delay between them to 35 minutes in total.
 
 Read-only observations 14:08–14:11 CST. No bulk price download, upstream write,
 login, production update, executable download or proxy change was performed.
@@ -48,8 +49,9 @@ successful dataset. A moving branch head must never silently repin later pages.
 
 [Official historical-query documentation](https://www.dolthub.com/docs/sql-reference/version-control/querying-history/)
 documents per-table AS OF commits and warns that historical views may use the
-current view definition. The client therefore permits only the four base tables
-below and does not rely on `max_index_date` (a view).
+current view definition. The client permits the four base tables observed at
+the original commit and the `ts_index_constituent` fallback described below.
+All reads use the pinned commit. The client does not query the `max_index_date` view.
 
 ## Result acceptance and pagination
 
@@ -60,6 +62,11 @@ below and does not rely on `max_index_date` (a view).
   failure. The [official SQL API](https://www.dolthub.com/docs/products/dolthub/api/v1alpha1/sql/)
   explicitly demonstrates `RowLimit`; it does not document a pagination cursor
   or a numeric row ceiling in the reviewed page.
+- Discard the entire failed response. For a verified `Error` reporting a
+  transient failure, repeat the exact SQL after 2 and 8 seconds when the
+  shared transport deadline, route count and request budget allow it.
+  An empty error message only qualifies for the single delayed nightly
+  rerun. Each full run obtains its own fixed source commit.
 - Client defaults to SQL LIMIT 200, configurable through 1000 as a **local safety
   cap**, not a verified service allowance. Only LIMIT 2/1 was tested live here.
   A requested 500-row page needs integration validation; never accept RowLimit.
@@ -67,6 +74,11 @@ below and does not rely on `max_index_date` (a view).
   fixed commit and predicate. Reject duplicate/non-increasing keys, excess rows,
   omitted projected keys, count mismatch and changed final count. Return rows
   only after complete validation, including a terminal short/empty page.
+- For price rows ordered by `(tradedate, symbol)`, continue a full page on
+  its last date with `symbol > last_symbol`. A short or empty same-day
+  page ends only that date. Seek `tradedate > last_date` under the original
+  filter even if the initial count has been reached. This keeps each seek
+  contiguous and leaves off-calendar rows visible to the calendar check.
 - HTTP, body bytes, per-query transport time, total client time, requests and
   rows are bounded. Explicit direct then existing SOCKS5h 127.0.0.1:7891 only;
   no curl config, persisted response, credentials, TLS weakening or proxy edits.
@@ -120,6 +132,14 @@ max_requests=256, max_bytes=2097152, max_seconds=900)`; keyword-only limits.
   raw response bodies or URLs. Offline tests prohibit real subprocess/network.
 
 ## CSI interval module
+
+Only a successful, empty `ts_index_weight` query over the entire requested
+interval enables the `ts_index_constituent` fallback. A failed query or
+invalid nonempty snapshot stops the update. The fallback reads
+`(index_code, trade_date, stock_code)` plus `source_sha256` at the same
+commit. All rows in a snapshot must carry one matching 64-character lowercase
+hex digest. The report records the table and each snapshot digest. This
+checks the supplied metadata without downloading the original workbooks.
 
 `indices.update_indices(old_root, stage_root, client, base_date, target_date,
 new_calendar)` validates every required CSI plan before writing any staging file.

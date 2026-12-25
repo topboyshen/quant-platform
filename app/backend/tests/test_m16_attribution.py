@@ -5,15 +5,24 @@ from __future__ import annotations
 import datetime as dt
 
 import pytest
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from qp.models.chain import ChainAttempt, ChainDecision, ChainEligibility, ChainOutcome
 from qp.models.market import TradingDay
 from qp.models.signals import EodRun, TargetDecision
 from qp.signals import attribution, chain
 
-DAY = dt.date(2027, 4, 1)  # Thursday, outside the calendar fixtures used by other tests
+DAY = dt.date(2027, 4, 1)
 CST = dt.timezone(dt.timedelta(hours=8))
+
+
+@pytest.fixture
+def conn(engine):
+    """Roll back the synthetic calendar and decisions even when helpers commit."""
+    with engine.connect() as connection:
+        transaction = connection.begin()
+        yield connection
+        transaction.rollback()
 
 
 def _row(
@@ -431,9 +440,9 @@ def test_attribution_cli_is_registered():
     assert out.value.code == 0
 
 
-def test_report_uses_latest_revision_and_chain_joins(engine, monkeypatch):
-    _seed(engine, monkeypatch)
-    with Session(engine) as session:
+def test_report_uses_latest_revision_and_chain_joins(conn, monkeypatch):
+    _seed(conn, monkeypatch)
+    with Session(conn) as session:
         data = attribution.report(session, horizon=20, start=DAY, end=DAY)
     sample = data["sample"]
     assert (sample["decisions"], sample["triggered"], sample["matured_filled"]) == (3, 2, 1)
@@ -448,7 +457,7 @@ def test_report_uses_latest_revision_and_chain_joins(engine, monkeypatch):
     assert data["groups"]["signal_type"][0]["bucket"] == "weekly_macd_golden_cross"
     assert data["sample"]["eligible_matured"] < data["threshold"]
 
-    with Session(engine) as session:
+    with Session(conn) as session:
         uid = chain.decision_uid_for(session, DAY, "510300")
         expected = chain.expected_maturity(session, uid, 20)
         assert chain.append_outcome_revision(
@@ -471,7 +480,7 @@ def test_report_uses_latest_revision_and_chain_joins(engine, monkeypatch):
             as_of=expected,
         )
         session.commit()
-    with Session(engine) as session:
+    with Session(conn) as session:
         updated = attribution.report(session, horizon=20, start=DAY, end=DAY)
     assert updated["overall"]["n"] == 1
     assert updated["overall"]["avg_net_return"] == pytest.approx(0.09)
@@ -561,11 +570,11 @@ def _add_legacy(engine, seed: dict, day: dt.date) -> None:
         session.commit()
 
 
-def test_legacy_rows_fall_back_to_target_decision_state(engine, monkeypatch):
-    seed = _seed(engine, monkeypatch, DAY + dt.timedelta(days=2))
+def test_legacy_rows_fall_back_to_target_decision_state(conn, monkeypatch):
+    seed = _seed(conn, monkeypatch, DAY + dt.timedelta(days=2))
     day = DAY + dt.timedelta(days=2)
-    _add_legacy(engine, seed, day)
-    with Session(engine) as session:
+    _add_legacy(conn, seed, day)
+    with Session(conn) as session:
         data = attribution.report(session, horizon=20, start=day, end=day)
     assert data["sample"]["matured_filled"] == 2
     assert data["sample"]["state_fallback_legacy"] == 1
@@ -577,14 +586,19 @@ def test_legacy_rows_fall_back_to_target_decision_state(engine, monkeypatch):
     assert "state_fallback_legacy" in {warning["code"] for warning in data["warnings"]}
 
 
-def test_attribution_api_is_read_only_view(engine, client, monkeypatch):
+def test_attribution_api_is_read_only_view(conn, client, monkeypatch):
+    from qp.api import main
+
+    # A rejected request rolls back its own savepoint, leaving fixture rows visible.
+    factory = sessionmaker(bind=conn, expire_on_commit=False, join_transaction_mode="create_savepoint")
+    monkeypatch.setattr(main, "session_factory", lambda: factory)
     api_day = DAY + dt.timedelta(days=1)
-    _seed(engine, monkeypatch, api_day)
+    _seed(conn, monkeypatch, api_day)
     import uuid
 
     from qp.auth.sessions import create_service_token
 
-    with Session(engine) as session:
+    with Session(conn) as session:
         token = create_service_token(session, f"m16-attribution-{uuid.uuid4().hex[:8]}", ["signals:read"])
         session.commit()
     response = client.get(

@@ -47,6 +47,34 @@ class FakeInvoke:
 
 
 class TransportRetryTests(unittest.TestCase):
+    def test_nightly_binds_release_and_morning_to_the_last_sql_attempt(self):
+        retry_id = "3e78d899-dbeb-4699-9c1d-114772490c88"
+        for final_id, parent, accepted in ((RUN_ID, None, True), (retry_id, RUN_ID, True),
+                                           (retry_id, None, False), (retry_id, "malformed", False)):
+            with self.subTest(final_id=final_id, parent=parent), tempfile.TemporaryDirectory() as temp:
+                status = Path(temp) / "status.json"
+                state = Path(temp) / "state.json"
+                doc = status_document(runId=final_id, generation=final_id,
+                                      failureStage="market_fetch", error="query_transient")
+                if parent:
+                    doc["retryOf"] = parent
+                status.write_text(json.dumps(doc))
+                invoke = FakeInvoke([(3, {"error": "release_not_published"}), (0, {"status": "published"})])
+                result = ft.nightly(now=NOW, run_started_at=STARTED, run_rc=124, nightly_run_id=RUN_ID,
+                                    status_path=status, state_path=state, invoke=invoke,
+                                    calendar_lookup=lambda now: ("open", TARGET, "2026-12-15"))
+                if not accepted:
+                    self.assertEqual(result["reason"], "failure_identity_changed")
+                    self.assertFalse(state.exists())
+                    self.assertEqual(invoke.calls, [])
+                    continue
+                self.assertEqual(result["state"], "pending_retry")
+                self.assertEqual(json.loads(state.read_text())["sourceFailureRunId"], final_id)
+                morning = ft.morning(now=datetime(2026, 12, 17, 6, 30, tzinfo=CST),
+                                     status_path=status, state_path=state, invoke=invoke)
+                self.assertEqual(morning["state"], "completed")
+                self.assertEqual(invoke.calls, [TARGET, TARGET])
+
     def test_transport_failure_schedules_morning_retry(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

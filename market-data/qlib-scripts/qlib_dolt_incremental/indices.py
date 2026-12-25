@@ -134,10 +134,37 @@ def _count(value):
     return int(value)
 
 
+def _official_snapshot_groups(client, table, index_code, start, base, target):
+    index = f"index_code='{index_code}'"
+    # Find the most recent baseline on the primary key before counting its rows.
+    # Grouping the entire daily history makes the all-share index query time out.
+    latest = client.query(f"SELECT trade_date FROM {table} WHERE {index} "
+                          f"AND trade_date>='{start}' AND trade_date<='{base}' ORDER BY trade_date DESC LIMIT 1")
+    baseline = []
+    if latest:
+        if len(latest) != 1 or not isinstance(latest[0], dict) or set(latest[0]) != {"trade_date"}:
+            raise IndicesError("invalid_baseline_snapshot_metadata")
+        day = _day(latest[0]["trade_date"])
+        if not start <= day <= base:
+            raise IndicesError("baseline_snapshot_out_of_range")
+        count = client.query(f"SELECT COUNT(*) AS member_count FROM {table} WHERE {index} AND trade_date='{day}'")
+        if len(count) != 1 or not isinstance(count[0], dict) or set(count[0]) != {"member_count"}:
+            raise IndicesError("invalid_baseline_snapshot_count")
+        baseline.append({"trade_date": day, "member_count": count[0]["member_count"]})
+    new = client.query(f"SELECT trade_date,COUNT(*) AS member_count FROM {table} WHERE {index} "
+                       f"AND trade_date>'{base}' AND trade_date<='{target}' GROUP BY trade_date ORDER BY trade_date")
+    return baseline + new
+
+
 def _snapshots(client, index_code, start, base, target, calendar):
-    table = client.table("ts_index_weight")
+    source_table = "ts_index_weight"
     predicate = f"index_code='{index_code}' AND trade_date>='{start}' AND trade_date<='{target}'"
-    groups = client.query(f"SELECT trade_date,COUNT(*) AS member_count FROM {table} WHERE {predicate} GROUP BY trade_date ORDER BY trade_date")
+    groups = client.query(f"SELECT trade_date,COUNT(*) AS member_count FROM {client.table(source_table)} "
+                          f"WHERE {predicate} GROUP BY trade_date ORDER BY trade_date")
+    # The upstream export also uses official CSI workbooks when monthly weights lag.
+    if not groups:
+        source_table = "ts_index_constituent"
+        groups = _official_snapshot_groups(client, client.table(source_table), index_code, start, base, target)
     if not groups:
         raise IndicesError("no_source_membership_snapshot")
     counts, prior = {}, None
@@ -157,25 +184,37 @@ def _snapshots(client, index_code, start, base, target, calendar):
     if any(day not in calendar for day in selected):
         raise IndicesError("snapshot_not_in_trading_calendar")
     dates_sql = ",".join("'" + day + "'" for day in selected)
+    columns = ("index_code", "stock_code", "trade_date")
+    official = source_table == "ts_index_constituent"
+    if official:
+        columns += ("source_sha256",)
     rows = client.paginated_rows(
-        "ts_index_weight", ("index_code", "stock_code", "trade_date"),
+        source_table, columns,
         f"index_code='{index_code}' AND trade_date IN ({dates_sql})",
         ("index_code", "trade_date", "stock_code"),
     )
+    fields = set(columns)
     snapshots = {day: set() for day in selected}
+    source_hashes = {}
     for row in rows:
-        if not isinstance(row, dict) or set(row) != {"index_code", "stock_code", "trade_date"} or row["index_code"] != index_code:
+        if not isinstance(row, dict) or set(row) != fields or row["index_code"] != index_code:
             raise IndicesError("source_membership_identity_mismatch")
         day = _day(row["trade_date"])
         if day not in snapshots:
             raise IndicesError("unexpected_membership_date")
+        if official:
+            digest = row["source_sha256"]
+            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                raise IndicesError("invalid_snapshot_source_sha256")
+            if source_hashes.setdefault(day, digest) != digest:
+                raise IndicesError("conflicting_snapshot_source_sha256")
         symbol = _symbol(row["stock_code"], source=True)
         if symbol in snapshots[day]:
             raise IndicesError("duplicate_source_member")
         snapshots[day].add(symbol)
     if any(len(snapshots[day]) != counts[day] for day in selected):
         raise IndicesError("incomplete_membership_snapshot")
-    return baseline, snapshots
+    return baseline, snapshots, source_table, source_hashes
 
 
 def _historical(intervals, base):
@@ -255,7 +294,8 @@ def update_indices(old_root, stage_root, client, base_date, target_date, new_cal
         intervals, active_base, terminal_start, style = _parse(original, base)
         if name in NOMINAL_COUNTS and len(active_base) != NOMINAL_COUNTS[name]:
             raise IndicesError(f"old_membership_cardinality:{name}:expected={NOMINAL_COUNTS[name]}:actual={len(active_base)}")
-        baseline, snapshots = _snapshots(client, index_code, terminal_start, base, target, set(calendar))
+        baseline, snapshots, source_table, source_hashes = _snapshots(
+            client, index_code, terminal_start, base, target, set(calendar))
         if snapshots[baseline] != active_base:
             raise IndicesError("base_membership_mismatch:" + name)
         # Fixed-size CSI indices must not silently turn an incomplete source
@@ -284,11 +324,14 @@ def update_indices(old_root, stage_root, client, base_date, target_date, new_cal
         outputs[name] = output
         reports[name] = {
             "source_index": index_code, "terminal_start": terminal_start,
+            "source_table": source_table,
             "base_snapshot": baseline, "target_snapshot": snapshot_date,
             "source_snapshot_dates": sorted(snapshots), "base_members": len(active_base),
             "target_members": len(active), "changed": output != original,
             "sha256": hashlib.sha256(output).hexdigest(),
         }
+        if source_hashes:
+            reports[name]["source_snapshot_sha256"] = source_hashes
     if client.latest_ref() != ref:
         raise IndicesError("source_commit_changed")
     # Recheck all originals before the first stage write. Parent owns the lock;
