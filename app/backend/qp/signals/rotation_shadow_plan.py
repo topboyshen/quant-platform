@@ -71,9 +71,8 @@ def _load_frames(session: Session, *, until: dt.date, codes: Sequence[str]) -> d
     return {code: _frame(bars) for code, bars in grouped.items()}
 
 
-def _selection(
-    frames: dict[str, Frame], day: dt.date, *, lookback: int = LOOKBACK, top: int = TOP_K
-) -> tuple[list[dict[str, Any]], int]:
+def _ranking(frames: dict[str, Frame], day: dt.date, lookback: int = LOOKBACK) -> list[tuple[float, str]]:
+    """All eligible codes, before truncation. Both research controls use this exact universe."""
     ranked = []
     for code, frame in frames.items():
         j = frame.idx.get(day)
@@ -81,6 +80,13 @@ def _selection(
             continue
         ranked.append((frame.closes[j] / frame.closes[j - lookback] - 1, code))
     ranked.sort(reverse=True)
+    return ranked
+
+
+def _selection(
+    frames: dict[str, Frame], day: dt.date, *, lookback: int = LOOKBACK, top: int = TOP_K
+) -> tuple[list[dict[str, Any]], int]:
+    ranked = _ranking(frames, day, lookback)
     return (
         [
             {"code": code, "name": NAMES.get(code, code), "score": round(score, 8), "weight": 1 / top}

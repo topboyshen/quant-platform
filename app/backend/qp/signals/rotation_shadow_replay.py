@@ -160,17 +160,21 @@ def _trade(
     bars: dict[str, DailyBar],
     *,
     increase_blocked: set[str] | None = None,
+    cost_multiple: int = 1,
 ) -> tuple[float, list[dict[str, Any]], float, float]:
     """Real raw-price lots; sell every reduction before any buy, both sides costed."""
+    if cost_multiple not in (1, 2):
+        raise ValueError("expected standard or double costs")
+    commission, slippage, minimum = COMMISSION * cost_multiple, SLIPPAGE * cost_multiple, MIN_COMMISSION * cost_multiple
     needed = set(shares) | set(target)
     if needed - bars.keys():
         raise DataIssue("execution_bar_missing")
     if any(bars[c].volume <= 0 for c in needed):
         raise DataIssue("execution_volume_zero")
     value_open = cash + sum(qty * bars[code].open for code, qty in shares.items())
-    budget = value_open * (1 - 2 * (COMMISSION + SLIPPAGE))
+    budget = value_open * (1 - 2 * (commission + slippage))
     desired = {
-        code: math.floor(budget * weight / (bars[code].open * (1 + SLIPPAGE)) / LOT) * LOT
+        code: math.floor(budget * weight / (bars[code].open * (1 + slippage)) / LOT) * LOT
         for code, weight in target.items()
         if weight > 0
     }
@@ -184,14 +188,14 @@ def _trade(
             if (side == "sell" and difference >= 0) or (side == "buy" and difference <= 0):
                 continue
             qty = abs(difference)
-            price = bars[code].open * (1 - SLIPPAGE if side == "sell" else 1 + SLIPPAGE)
+            price = bars[code].open * (1 - slippage if side == "sell" else 1 + slippage)
             if side == "buy":
-                affordable = math.floor(max(0, cash - MIN_COMMISSION) / (price * (1 + COMMISSION)) / LOT) * LOT
+                affordable = math.floor(max(0, cash - minimum) / (price * (1 + commission)) / LOT) * LOT
                 qty = min(qty, affordable)
             if qty <= 0:
                 continue
             amount = qty * price
-            fee = max(amount * COMMISSION, MIN_COMMISSION)
+            fee = max(amount * commission, minimum)
             cash = round(cash + (amount - fee if side == "sell" else -amount - fee), 4)
             shares[code] = shares.get(code, 0) + (qty if side == "buy" else -qty)
             if not shares[code]:
