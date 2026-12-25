@@ -9,8 +9,10 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from qp.jobs.registry import JobContext
-from qp.jobs.signals import _attribution_text, attribution_weekly_job
+from qp.jobs.signals import _attribution_text, _weekly_outcome_collection, attribution_weekly_job
+from qp.models.market import TradingDay
 from qp.models.notify import Outbox
+from qp.models.ops import JobRun
 from qp.notify.render import render_outbox
 
 
@@ -46,11 +48,51 @@ def test_weekly_attribution_enqueues_once_and_renders(engine, monkeypatch):
         assert "可执行（撮合未确认）" in payload["text"]
         assert "确认成交：未产出" in payload["text"]
         assert row.recipient == "shadow:signals-attribution"
+        assert payload["briefing"]["validation"]["threshold"] == 30
         text = render_outbox(row)
-        assert "信号链绩效归因" in text
-        assert "只读归因，不是交易建议" in text
+        assert "信号策略周报" in text
+        assert "实盘评估样本 0/30" in text
+        assert "总体（全样本" not in text
     finally:
         _clean(engine)
+
+
+def test_weekly_collection_reports_gaps_on_open_days(engine):
+    start = dt.date(2026, 12, 14)
+    days = [start + dt.timedelta(days=i) for i in range(8)]
+    cst = dt.timezone(dt.timedelta(hours=8))
+    with Session(engine) as session:
+        session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date.in_(days)))
+        session.execute(delete(JobRun).where(JobRun.job_name == "signals.outcomes"))
+        # Monday through Wednesday are open, Thursday is closed, Friday is unknown.
+        session.add_all(
+            TradingDay(origin="qp", date=day, is_open=i < 3, source="fixture") for i, day in enumerate(days[:4])
+        )
+        for index, trigger, status in (
+            (0, "timer", "succeeded"),
+            (1, "timer", "failed"),
+            (1, "manual", "succeeded"),
+            (2, "timer", "running"),
+            (7, "timer", "succeeded"),
+        ):
+            started = dt.datetime.combine(days[index], dt.time(16, 10), tzinfo=cst)
+            session.add(
+                JobRun(
+                    job_name="signals.outcomes",
+                    status=status,
+                    trigger=trigger,
+                    started_at=started,
+                    finished_at=None if status == "running" else started + dt.timedelta(seconds=1),
+                )
+            )
+        assert _weekly_outcome_collection(session, start=start, end=days[-1]) == {
+            "expected_days": 3,
+            "succeeded_days": 1,
+            "failed_days": 1,
+            "missing_days": 1,
+            "unknown_calendar_days": 1,
+            "latest_success_date": "2026-12-14",
+        }
 
 
 def test_weekly_attribution_previous_week_uses_its_own_cutoff(engine, monkeypatch):

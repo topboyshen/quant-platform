@@ -20,12 +20,32 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from atomic import LockBusy, Transaction, read_small
-from source import CurlTransport, DoltClient, SourceError, TABLE_KEYS
+from source import CurlTransport, DoltClient, RetryableQueryError, SourceError, TABLE_KEYS
 from alignment import validate_index_market_alignment
 
 RAW_COLUMNS = ("tradedate", "symbol", "open", "high", "low", "close", "adjclose", "volume", "amount")
 SYMBOL = re.compile(r"(?:SH|SZ|BJ)[0-9]{6}\Z")
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+NIGHTLY_RETRY_DELAY = 120
+# The production wrapper gives both attempts 35 minutes in total. Leave
+# at least 23 minutes for the second download, validation and publication.
+NIGHTLY_RETRY_START_LIMIT = 12 * 60
+SOURCE_STAGES = frozenset({
+    "source_pin", "calendar_fetch", "market_freshness_check", "required_symbol_check",
+    "market_fetch", "historical_source_validation", "index_update", "future_calendar_fetch",
+})
+
+
+class RetrySuperseded(Exception):
+    """Another updater took over during the nightly backoff."""
+
+
+def retryable_nightly_failure(exc, failure):
+    if (not failure or failure["mode"] != "production" or failure["status"] != "failed"
+            or failure["plannedDate"] != failure["cutoff"] or failure["failureStage"] not in SOURCE_STAGES):
+        return False
+    return isinstance(exc, RetryableQueryError) or (
+        isinstance(exc, SourceError) and str(exc) in {"transport_exhausted", "transport_budget_exhausted"})
 
 
 def source_client():
@@ -484,7 +504,7 @@ def preflight_indices(root, base):
 
 
 def run_update(data_dir, *, dry_run=False, through=None, client=None, now=None, emit=print, candidate_check=None,
-               consumer_factory=None, min_eligible=5000, min_coverage=0.999, lifecycle=None):
+               consumer_factory=None, min_eligible=5000, min_coverage=0.999, lifecycle=None, retry_of=None):
     if candidate_check is not None and consumer_factory is not None:
         raise ValueError("candidate_check_ambiguous")
     # Domain/tree modules have no import-time IO; imports are kept out of the
@@ -519,6 +539,13 @@ def run_update(data_dir, *, dry_run=False, through=None, client=None, now=None, 
             record["runId"] = lifecycle["runId"]
         emit(json.dumps(record, sort_keys=True))
 
+    if isinstance(client, DoltClient):
+        def log_retry(number, delay, source_event):
+            fields = ("request_i", "queryKind", "table", "pageIndex", "elapsedMs")
+            event("dolt_query_retry", retry=number, delaySeconds=delay,
+                  lastSourceEvent=safe_last_events([source_event], fields, 1))
+        client.on_retry = log_retry
+
     if lifecycle is not None:
         lifecycle["stage"] = "transaction_open"
     status_path, status_mode = status_destination(data_dir, dry_run=dry_run)
@@ -538,6 +565,8 @@ def run_update(data_dir, *, dry_run=False, through=None, client=None, now=None, 
         payload["sourceCommit"] = (lifecycle or {}).get("sourceCommit")
         payload["failureStage"] = (lifecycle or {}).get("stage")
         write_update_status(status_path, payload)
+        if status == "failed" and lifecycle is not None:
+            lifecycle["failure"] = payload
         published["done"] = status != "running"
 
     def before_unlock(kind, value):
@@ -547,9 +576,23 @@ def run_update(data_dir, *, dry_run=False, through=None, client=None, now=None, 
         publish("interrupted" if isinstance(value, InterruptedRun) else "failed", error=error)
 
     txn = Transaction(data_dir)
-    txn.before_unlock = before_unlock
+    if retry_of is None:
+        txn.before_unlock = before_unlock
     txn.on_lock_busy = lambda: record_lock_busy(status_path, identity, lifecycle)
     with txn:
+        if retry_of is not None:
+            # Compare under the publication lock. Until the old failure is
+            # confirmed we have no right to overwrite another run's status.
+            try:
+                current = json.loads(read_small(status_path))
+            except (OSError, ValueError):
+                raise RetrySuperseded from None
+            if (current != retry_of or planned != retry_of["plannedDate"]
+                    or cutoff != retry_of["cutoff"] or status_mode != "production"):
+                raise RetrySuperseded
+            txn.before_unlock = before_unlock
+            identity["retryOf"] = retry_of["runId"]
+            event("dolt_nightly_retry_started", retryOf=retry_of["runId"], cutoff=cutoff)
         publish("running")
         if consumer_factory is not None:
             # Capture the reviewed consumer identity only after this run owns
@@ -921,17 +964,23 @@ def main():
     parser.add_argument("--data-dir", default="/home/ubuntu/qlib/data")
     parser.add_argument("--through", help="Optional completed date cap, YYYY-MM-DD")
     parser.add_argument("--dry-run", action="store_true", help="Validate candidate but never promote it")
+    parser.add_argument("--nightly-retry", type=uuid.UUID, metavar="RUN_ID",
+                        help="Scheduled production run ID, enabling one delayed retry of an early source failure")
     parser.add_argument("--health-file", type=Path, default=Path("/home/ubuntu/research-data/data_health.py"),
                         help="Reviewed read-only Qlib consumer, checked before promotion")
     args = parser.parse_args()
+    if args.nightly_retry and (args.through or args.dry_run or Path(args.data_dir).resolve() != PRODUCTION_DATA_ROOT.resolve()):
+        parser.error("--nightly-retry requires the scheduled production update")
+
+    run_id = str(args.nightly_retry or uuid.uuid4())
+    lifecycle = {"runId": run_id, "sourceCommit": None, "cutoff": None, "stage": "source_client_init"}
+    client = None
+    retry_deadline = time.monotonic() + NIGHTLY_RETRY_START_LIMIT
+
     def stop(signum, _frame):
         raise InterruptedRun(signum)
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    run_id = str(uuid.uuid4())
-    lifecycle = {"runId": run_id, "sourceCommit": None, "cutoff": None,
-                 "stage": "source_client_init"}
-    client = None
 
     def terminal(status, *, observed_monotonic=None, **values):
         observed = time.monotonic() if observed_monotonic is None else observed_monotonic
@@ -949,9 +998,6 @@ def main():
         print(json.dumps(payload), flush=True)
 
     try:
-        client = source_client()
-        lifecycle["stage"] = "candidate_check_init"
-
         def consumer_factory():
             # Import and identity capture happen under the update lock, after
             # this run's terminal-status publisher exists. A missing, unsafe
@@ -959,11 +1005,34 @@ def main():
             from candidate import consumer_check
             return consumer_check(args.health_file)
 
-        run_update(args.data_dir, through=args.through, dry_run=args.dry_run,
-                   client=client,
-                   consumer_factory=consumer_factory,
-                   emit=lambda value: print(value, flush=True), lifecycle=lifecycle)
-        return 0
+        retry_of = None
+        while True:
+            client = source_client()
+            lifecycle["stage"] = "candidate_check_init"
+            try:
+                run_update(args.data_dir, through=args.through, dry_run=args.dry_run,
+                           client=client, consumer_factory=consumer_factory, retry_of=retry_of,
+                           emit=lambda value: print(value, flush=True), lifecycle=lifecycle)
+                return 0
+            except SourceError as exc:
+                failure = lifecycle.get("failure")
+                if (not args.nightly_retry or retry_of is not None or not retryable_nightly_failure(exc, failure)
+                        or time.monotonic() + NIGHTLY_RETRY_DELAY > retry_deadline):
+                    raise
+                terminal("dolt_nightly_retry_scheduled", error=str(exc), delaySeconds=NIGHTLY_RETRY_DELAY,
+                         sourceRequests=client.requests,
+                         lastSourceEvent=safe_last_events([getattr(client, "last_source_event", None)],
+                             ("request_i", "http", "queryKind", "table", "pageIndex", "elapsedMs"), 1))
+                time.sleep(NIGHTLY_RETRY_DELAY)
+                if time.monotonic() > retry_deadline:
+                    raise
+                retry_of = failure
+                run_id = str(uuid.uuid4())
+                lifecycle = {"runId": run_id, "sourceCommit": None, "cutoff": None, "stage": "source_client_init"}
+                client = None
+    except RetrySuperseded:
+        terminal("dolt_nightly_retry_skipped", reason="failure_superseded")
+        return 75
     except InterruptedRun as exc:
         terminal("interrupted", signal=exc.signum, interruptedAt=exc.observed_at,
                  observed_monotonic=exc.observed_monotonic,

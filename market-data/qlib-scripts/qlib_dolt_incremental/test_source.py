@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from source import CurlTransport, DoltClient, HEAD_SQL, SourceError
+from source import CurlTransport, DoltClient, HEAD_SQL, RetryableQueryError, SourceError
 
 
 REF = "80q7jtqjrga15h61uufm60h6uqirk6iq"
@@ -23,6 +23,12 @@ def payload(sql, rows, columns=None, **changes):
     }
     result.update(changes)
     return 200, json.dumps(result).encode()
+
+
+def transient_error(sql):
+    # A failed execution must never contribute rows, even if it returns some.
+    return payload(sql, [{"tradedate": "2026-12-24", "symbol": "SECRET_PARTIAL"}],
+                   query_execution_status="Error", query_execution_message="context deadline exceeded SECRET_SERVER")
 
 
 class Fake:
@@ -60,17 +66,17 @@ class SourceTests(unittest.TestCase):
 
     def test_keyset_pagination_counted_before_and_after(self):
         rows = [{"tradedate": "2026-09-08", "symbol": f"BJ92000{i}"} for i in range(3)]
-        fake = Fake([[{"row_count": "3"}], rows[:2], rows[2:], [{"row_count": "3"}]])
+        fake = Fake([[{"row_count": "3"}], rows[:2], rows[2:], [], [{"row_count": "3"}]])
         client = DoltClient(fake, REF, page_size=2)
         self.assertEqual(client.paginated_rows("final_a_stock_eod_price", ("tradedate", "symbol"), "tradedate='2026-09-08'"), rows)
         self.assertIn("`symbol` > 'BJ920001'", fake.sql[2])
         self.assertTrue(all("AS OF '" + REF + "'" in sql for sql in fake.sql))
-        self.assertEqual(client.requests, 4)
+        self.assertEqual(client.requests, 5)
         common = {"request_i", "http", "rows", "status", "elapsedMs", "queryKind", "table"}
         self.assertTrue(all(set(event) == common | ({"pageIndex"} if event["queryKind"] == "page" else set())
                             for event in client.events))
-        self.assertEqual([event["queryKind"] for event in client.events], ["count", "page", "page", "count"])
-        self.assertEqual([event["pageIndex"] for event in client.events if "pageIndex" in event], [0, 1])
+        self.assertEqual([event["queryKind"] for event in client.events], ["count", "page", "page", "page", "count"])
+        self.assertEqual([event["pageIndex"] for event in client.events if "pageIndex" in event], [0, 1, 2])
         self.assertTrue(all(event["table"] == "final_a_stock_eod_price" for event in client.events))
         self.assertTrue(all(type(event["elapsedMs"]) is int and event["elapsedMs"] >= 0 for event in client.events))
         self.assertNotIn("sql", json.dumps(client.events))
@@ -92,6 +98,192 @@ class SourceTests(unittest.TestCase):
         self.assertEqual([event["elapsedMs"] for event in client.events], [1250, 1250, 1250])
         self.assertNotIn("table", client.events[0])
         self.assertTrue(all("pageIndex" not in event for event in client.events))
+
+    def test_price_pages_finish_one_day_then_seek_all_later_dates(self):
+        # The first day ends on a full page, the second on a short page.
+        # The third date is a Saturday and must reach the downstream calendar check.
+        a, b, c = "2026-12-23", "2026-12-24", "2026-12-26"
+        rows = [{"tradedate": day, "symbol": symbol}
+                for day, symbols in [(a, "AB"), (b, "ABC"), (c, "A")] for symbol in symbols]
+        count = [{"row_count": "6"}]
+        fake = Fake([count, rows[:2], [], rows[2:4], rows[4:5], rows[5:], count])
+        client = DoltClient(fake, REF, page_size=2)
+        where = f"tradedate >= '{a}' AND tradedate <= '{c}'"
+        self.assertEqual(client.paginated_rows("final_a_stock_eod_price", ("tradedate", "symbol"), where), rows)
+        self.assertIn(f"`tradedate` = '{a}' AND `symbol` > 'B'", fake.sql[2])
+        self.assertIn(f"`tradedate` > '{a}'", fake.sql[3])
+        self.assertIn(f"`tradedate` = '{b}' AND `symbol` > 'B'", fake.sql[4])
+        self.assertIn(f"`tradedate` > '{b}'", fake.sql[5])
+        self.assertTrue(all(f"AS OF '{REF}' WHERE ({where})" in sql and " OR " not in sql for sql in fake.sql))
+        self.assertEqual(fake.sql[0], fake.sql[-1])
+        self.assertEqual([e["pageIndex"] for e in client.events if "pageIndex" in e], list(range(5)))
+
+    def test_price_page_spanning_dates_resumes_from_its_last_row(self):
+        rows = [{"tradedate": day, "symbol": symbol} for day, symbol in (
+            ("2026-12-23", "Z"), ("2026-12-24", "A"), ("2026-12-24", "B"))]
+        count = [{"row_count": "3"}]
+        fake = Fake([count, rows[:2], rows[2:], [], count])
+        client = DoltClient(fake, REF, page_size=2)
+        self.assertEqual(client.paginated_rows("final_a_stock_eod_price", ("tradedate", "symbol")), rows)
+        self.assertIn("`tradedate` = '2026-12-24' AND `symbol` > 'A'", fake.sql[2])
+        self.assertIn("`tradedate` > '2026-12-24'", fake.sql[3])
+
+    def test_failed_price_page_never_advances_the_date(self):
+        row = {"tradedate": "2026-12-23", "symbol": "A"}
+        for status in ("Error", "RowLimit"):
+            with self.subTest(status=status):
+                fake = Fake([[{"row_count": "2"}], [row],
+                             lambda sql: payload(sql, [], query_execution_status=status)])
+                client = DoltClient(fake, REF, page_size=1)
+                with self.assertRaisesRegex(SourceError, "query_not_success"):
+                    client.paginated_rows("final_a_stock_eod_price", ("tradedate", "symbol"))
+                self.assertEqual(client.requests, 3)
+                self.assertEqual(client.last_source_event["pageIndex"], 1)
+
+    def test_query_retry_replays_the_same_pinned_price_cursor_and_discards_partial_rows(self):
+        rows = [{"tradedate": "2026-12-24", "symbol": s} for s in ("A", "SECRET_CURSOR", "Z")]
+        count = [{"row_count": "3"}]
+        fake = Fake([[{"head_hash": REF}], count, rows[:2], transient_error, rows[2:], [], count])
+        client = DoltClient(fake, page_size=2)
+        notices = []
+        client.on_retry = lambda *args: notices.append(args)
+        with patch("source.time.sleep") as sleep:
+            actual = client.paginated_rows("final_a_stock_eod_price", ("tradedate", "symbol"))
+        self.assertEqual(actual, rows)
+        sleep.assert_called_once_with(2)
+        self.assertEqual(fake.sql.count(HEAD_SQL), 1)
+        self.assertTrue(all(f"AS OF '{REF}'" in sql for sql in fake.sql[1:]))
+        self.assertIn("`symbol` > 'SECRET_CURSOR'", fake.sql[3])
+        self.assertEqual(fake.sql[3], fake.sql[4])
+        self.assertEqual(fake.sql[1], fake.sql[-1])
+        self.assertEqual(client.requests, 7)
+        pages = [e for e in client.events if e["queryKind"] == "page"]
+        self.assertEqual([(e["pageIndex"], e["rows"], e["status"]) for e in pages],
+                         [(0, 2, "Success"), (1, 0, "failed"), (1, 1, "Success"), (2, 0, "Success")])
+        self.assertEqual(notices, [(1, 2, pages[1])])
+        for forbidden in ("SECRET", REF, "2026-12-24", "SELECT", "deadline exceeded"):
+            self.assertNotIn(forbidden, json.dumps([notices, client.events]))
+
+    def test_query_retry_stops_after_two_delays_or_at_request_limit(self):
+        for limit, delays in ((10, [2, 8]), (2, [2]), (1, [])):
+            with self.subTest(limit=limit), patch("source.time.sleep") as sleep:
+                fake = Fake([transient_error] * 3)
+                client = DoltClient(fake, REF, max_requests=limit)
+                sql = "SELECT symbol FROM " + client.table("final_a_stock_eod_price")
+                with self.assertRaisesRegex(RetryableQueryError, "^query_transient$"):
+                    client.query(sql)
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], delays)
+                self.assertEqual(fake.sql, [sql] * (len(delays) + 1))
+                self.assertEqual(client.requests, len(fake.sql))
+                self.assertEqual([e["request_i"] for e in client.events], list(range(1, client.requests + 1)))
+                self.assertTrue(all(e["status"] == "failed" and e["rows"] == 0 for e in client.events))
+                self.assertEqual(client.last_source_event, client.events[-1])
+
+    def test_transient_service_errors_retry_but_never_admit_a_bad_second_response(self):
+        for message in ("rpc error: code = Unavailable", "execution time limit exceeded",
+                        "exceeded the maximum execution time", "query timed out", "service unavailable"):
+            with self.subTest(message=message), patch("source.time.sleep") as sleep:
+                fake = Fake([lambda sql: payload(sql, [], query_execution_status="Error",
+                                                query_execution_message=message),
+                             lambda sql: payload(sql, [], sql_query="SELECT 1")])
+                client = DoltClient(fake, REF)
+                with self.assertRaisesRegex(SourceError, "query_echo_mismatch"):
+                    client.query("SELECT symbol FROM " + client.table("final_a_stock_eod_price"))
+                self.assertEqual(client.requests, 2)
+                sleep.assert_called_once_with(2)
+
+    def test_query_retry_preserves_identity_and_rejects_permanent_or_malformed_errors(self):
+        changes = [
+            {"repository_owner": "other"}, {"repository_name": "other"}, {"commit_ref": OTHER},
+            {"sql_query": "SELECT 1"}, {"query_execution_status": "RowLimit"},
+            {"query_execution_status": None}, {"query_execution_status": "Success"},
+            {"query_execution_message": None}, {"query_execution_message": "timeout" + " " * 4096},
+        ]
+        changes += [{"query_execution_message": msg} for msg in (
+            "unknown error", "timeout: quota exceeded", "rate limited: timeout", "429 service unavailable",
+            "permission denied: timeout", "syntax error near timeout", "commit not found: timeout",
+        )]
+        for change in changes:
+            with self.subTest(change=change), patch("source.time.sleep") as sleep:
+                fields = {"query_execution_status": "Error", "query_execution_message": "query timed out", **change}
+                fake = Fake([lambda sql: payload(sql, [], **fields)])
+                client = DoltClient(fake, REF)
+                with self.assertRaises(SourceError) as caught:
+                    client.query("SELECT symbol FROM " + client.table("final_a_stock_eod_price"))
+                self.assertNotIsInstance(caught.exception, RetryableQueryError)
+                self.assertEqual(client.requests, 1)
+                sleep.assert_not_called()
+
+    def test_opaque_error_only_signals_a_later_run_retry(self):
+        fake = Fake([lambda sql: payload(sql, [], query_execution_status="Error")])
+        client = DoltClient(fake, REF)
+        with patch("source.time.sleep") as sleep, self.assertRaisesRegex(RetryableQueryError, "^query_not_success$"):
+            client.query("SELECT symbol FROM " + client.table("final_a_stock_eod_price"))
+        self.assertEqual(client.requests, 1)
+        sleep.assert_not_called()
+
+    def test_query_retry_and_curl_failures_share_four_attempts(self):
+        transport = CurlTransport(timeout=40)
+        client = DoltClient(transport, REF)
+        sql = "SELECT symbol FROM " + client.table("final_a_stock_eod_price")
+        attempts = [(28, 0, b""), (0, 502, b""), (0, *transient_error(sql)), (0, 503, b"")]
+        with (patch.object(transport, "_once", side_effect=attempts) as once,
+              patch("source.time.sleep") as sleep, self.assertRaisesRegex(SourceError, "^transport_exhausted$")):
+            client.query(sql)
+        self.assertEqual(once.call_count, 4)
+        self.assertEqual(len({call.args[0] for call in once.call_args_list}), 1)
+        self.assertEqual([call.args[1] for call in once.call_args_list], ["direct", "proxy", "direct", "proxy"])
+        self.assertEqual([item["attempt"] for item in transport.events], [1, 2, 3, 4])
+        self.assertEqual(client.requests, 2)
+        sleep.assert_called_once_with(2)
+        self.assertEqual(len(client.last_transport_events), 1)
+        self.assertEqual(client.last_transport_events[0]["request_i"], 2)
+        self.assertNotIn("SECRET", json.dumps([transport.events, client.events, client.last_transport_events]))
+
+    def test_query_retry_backoff_and_curl_share_original_deadline(self):
+        for max_seconds, timeouts in ((1000, [40, 40]), (49, [40, 5]), (44, [40])):
+            now = [100.0]
+            def advance(seconds):
+                now[0] += seconds
+            def response(url, route, **kwargs):
+                advance(kwargs["timeout"])
+                return 0, *transient_error(parse_qs(urlsplit(url).query)["q"][0])
+            transport = CurlTransport(timeout=40, clock=lambda: now[0])
+            with (self.subTest(max_seconds=max_seconds), patch("source.time.monotonic", side_effect=lambda: now[0]),
+                  patch("source.time.sleep", side_effect=advance) as sleep,
+                  patch.object(transport, "_once", side_effect=response) as once):
+                client = DoltClient(transport, REF, max_seconds=max_seconds)
+                with self.assertRaisesRegex(RetryableQueryError, "^query_transient$"):
+                    client.query("SELECT symbol FROM " + client.table("final_a_stock_eod_price"))
+                deadline = 100 + min(84, max_seconds) - 2
+                self.assertEqual([call.kwargs["timeout"] for call in once.call_args_list], timeouts)
+                self.assertTrue(all(call.kwargs["deadline"] == deadline for call in once.call_args_list))
+                self.assertLessEqual(now[0], deadline)
+                self.assertEqual(sleep.call_count, len(timeouts) - 1)
+
+    def test_price_pages_reject_wrong_date_or_incomplete_range(self):
+        a = {"tradedate": "2026-12-23", "symbol": "A"}
+        b = {"tradedate": "2026-12-24", "symbol": "A"}
+        count = [{"row_count": "2"}]
+        for pages, error in (
+            ([[a], [b]], "page_date_mismatch"),
+            ([[a], [], [dict(a, symbol="B")]], "page_date_mismatch"),
+            ([[a], [], []], "count_mismatch"),
+            ([[a], [], [b], [], [], [{"row_count": "3"}]], "count_mismatch"),
+            ([[a], [dict(a, symbol="B")], [], [b]], "count_mismatch"),
+        ):
+            with self.subTest(pages=pages):
+                client = DoltClient(Fake([count, *pages]), REF, page_size=1)
+                with self.assertRaisesRegex(SourceError, error):
+                    client.paginated_rows("final_a_stock_eod_price", ("tradedate", "symbol"))
+
+    def test_price_day_transition_respects_original_request_budget(self):
+        row = {"tradedate": "2026-12-23", "symbol": "A"}
+        fake = Fake([[{"row_count": "2"}], [row], []])
+        client = DoltClient(fake, REF, page_size=1, max_requests=3)
+        with self.assertRaisesRegex(SourceError, "request_budget_exhausted"):
+            client.paginated_rows("final_a_stock_eod_price", ("tradedate", "symbol"))
+        self.assertEqual(client.requests, 3)
 
     def test_failed_page_keeps_safe_page_identity_and_elapsed(self):
         now = [100.0]
@@ -145,10 +337,10 @@ class SourceTests(unittest.TestCase):
                 return super().query(sql)
 
         row = {"tradedate": "2026-10-15", "symbol": "SH600000"}
-        client = ObservedClient(Fake([[{"row_count": "1"}], [row], [], [{"row_count": "1"}]]), REF, page_size=1)
+        client = ObservedClient(Fake([[{"row_count": "1"}], [row], [], [], [{"row_count": "1"}]]), REF, page_size=1)
         self.assertEqual(client.paginated_rows("final_a_stock_eod_price", ("tradedate", "symbol")), [row])
-        self.assertEqual(len(client.public_queries), 4)
-        self.assertEqual(sum("LIMIT" in sql for sql in client.public_queries), 2)
+        self.assertEqual(len(client.public_queries), 5)
+        self.assertEqual(sum("LIMIT" in sql for sql in client.public_queries), 3)
         self.assertIsNone(client._page_query_context)
 
         def fail(sql):
@@ -180,12 +372,12 @@ class SourceTests(unittest.TestCase):
 
     def test_exact_multiple_requires_terminal_empty_page(self):
         row = {"tradedate": "2026-09-08", "symbol": "SH600000"}
-        fake = Fake([[{"row_count": "1"}], [row], [], [{"row_count": "1"}]])
+        fake = Fake([[{"row_count": "1"}], [row], [], [], [{"row_count": "1"}]])
         client = DoltClient(fake, REF, page_size=1)
         self.assertEqual(client.paginated_rows("final_a_stock_eod_price", ("tradedate", "symbol")), [row])
-        self.assertEqual(client.requests, 4)
+        self.assertEqual(client.requests, 5)
         self.assertEqual([(event["pageIndex"], event["rows"]) for event in client.events if event["queryKind"] == "page"],
-                         [(0, 1), (1, 0)])
+                         [(0, 1), (1, 0), (2, 0)])
 
     def test_empty_dataset_is_verified(self):
         fake = Fake([[{"row_count": "0"}], [], [{"row_count": "0"}]])

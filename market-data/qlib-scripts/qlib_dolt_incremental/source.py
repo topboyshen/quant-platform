@@ -23,12 +23,14 @@ IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 TABLE_KEYS = {
     "final_a_stock_eod_price": (("tradedate", "symbol"),),
     "ts_index_weight": (("index_code", "stock_code", "trade_date"),),
+    "ts_index_constituent": (("index_code", "trade_date", "stock_code"),),
     "ts_trade_day_calendar": (("id",), ("exchange", "date")),
     "ts_a_stock_list": (("ts_code",),),
 }
 TABLE_COLUMNS = {
     "final_a_stock_eod_price": {"tradedate", "symbol", "high", "low", "open", "close", "adjclose", "volume", "amount"},
     "ts_index_weight": {"index_code", "stock_code", "trade_date", "weight"},
+    "ts_index_constituent": {"index_code", "trade_date", "stock_code", "source_sha256"},
     "ts_trade_day_calendar": {"id", "exchange", "date", "is_open"},
     "ts_a_stock_list": {"ts_code", "symbol", "exchange", "list_date", "delist_date"},
 }
@@ -36,6 +38,21 @@ TABLE_COLUMNS = {
 
 class SourceError(RuntimeError):
     """Only safe machine codes; never raw server text, URLs or subprocess output."""
+
+
+class RetryableQueryError(SourceError):
+    """A verified DoltHub Error response. Never accept its rows."""
+
+
+QUERY_RETRY_DELAYS = (2, 8)
+_TEMPORARY_ERROR = re.compile(
+    r"\b(?:deadline ?exceeded|timeout|timed out|temporarily unavailable|"
+    r"execution time limit exceeded|exceeded (?:the )?(?:maximum )?execution time|"
+    r"rpc error: code = unavailable|"
+    r"service unavailable|connection reset by peer|bad gateway|internal server error)\b", re.I)
+_PERMANENT_ERROR = re.compile(
+    r"\b(?:quota|rate[ _-]?limit(?:ed)?|too many requests|resource ?exhausted|permission|access denied|"
+    r"unauthorized|forbidden|syntax|not found|row[ _-]?limit|401|403|429)\b", re.I)
 
 
 def _positive(value, name):
@@ -261,7 +278,7 @@ class CurlTransport:
                 if proc.stdout is not None:
                     proc.stdout.close()
 
-    def __call__(self, url, *, deadline=None):
+    def __call__(self, url, *, deadline=None, attempts_left=4):
         self.last_events = []
         now = self._clock()
         request_deadline = now + self.total_timeout
@@ -269,7 +286,11 @@ class CurlTransport:
             if type(deadline) not in (int, float) or not (-float("inf") < deadline < float("inf")):
                 raise SourceError("invalid_transport_deadline")
             request_deadline = min(request_deadline, deadline)
-        for attempt, route in enumerate(("direct", "proxy", "direct", "proxy"), start=1):
+        routes = ("direct", "proxy", "direct", "proxy")
+        if type(attempts_left) is not int or not 1 <= attempts_left <= len(routes):
+            raise SourceError("invalid_transport_attempt_budget")
+        used = len(routes) - attempts_left
+        for attempt, route in enumerate(routes[used:], start=used + 1):
             remaining = request_deadline - self._clock()
             # Reserve the existing two-second kill/reap bound inside the shared
             # deadline. Never start a fresh full timeout after budget exhaustion.
@@ -330,18 +351,43 @@ class DoltClient:
         self.last_transport_events = []
         self.last_source_event = None
         self._started_at = time.monotonic()
+        self.on_retry = None
 
     @property
     def ref(self):
         return self._ref
 
     def _query(self, sql, row_bound):
+        # Retry only the identical request. A new page cursor is derived only
+        # after the successful response has passed all normal checks.
+        deadline = self._started_at + self.max_seconds
+        attempts_left = 4
+        if isinstance(self.transport, CurlTransport):
+            deadline = min(deadline, time.monotonic() + self.transport.total_timeout)
+        for attempt in range(len(QUERY_RETRY_DELAYS) + 1):
+            try:
+                return self._query_once(sql, row_bound, deadline, attempts_left)
+            except RetryableQueryError as exc:
+                if (str(exc) != "query_transient" or attempt == len(QUERY_RETRY_DELAYS)
+                        or self.requests >= self.max_requests):
+                    raise
+                attempts_left -= len(self.last_transport_events) or 1
+                delay = QUERY_RETRY_DELAYS[attempt]
+                if attempts_left <= 0 or time.monotonic() + delay + 2 >= deadline:
+                    raise
+                if self.on_retry is not None:
+                    self.on_retry(attempt + 1, delay, self.last_source_event)
+                time.sleep(delay)
+                if time.monotonic() + 2 >= deadline:
+                    raise
+
+    def _query_once(self, sql, row_bound, deadline, attempts_left):
         self.last_transport_events = []
         self.last_source_event = None
         if self.requests >= self.max_requests:
             raise SourceError("request_budget_exhausted")
         request_started_at = time.monotonic()
-        if request_started_at - self._started_at > self.max_seconds:
+        if request_started_at >= deadline:
             raise SourceError("time_budget_exhausted")
         self.requests += 1
         page_context = getattr(self, "_page_query_context", None)
@@ -356,7 +402,7 @@ class DoltClient:
             url = ENDPOINT + "?" + urlencode({"q": sql})
             if isinstance(self.transport, CurlTransport):
                 transport_started = True
-                status, raw = self.transport(url, deadline=self._started_at + self.max_seconds)
+                status, raw = self.transport(url, deadline=deadline, attempts_left=attempts_left)
             else:
                 status, raw = self.transport(url)
             event["http"] = status if type(status) is int else None
@@ -368,14 +414,22 @@ class DoltClient:
                                  parse_constant=lambda _: (_ for _ in ()).throw(SourceError("nonfinite_json")))
             if not isinstance(payload, dict):
                 raise SourceError("invalid_response_root")
-            if payload.get("query_execution_status") != "Success":
-                raise SourceError("query_not_success")
-            if payload.get("query_execution_message") != "":
-                raise SourceError("query_message_not_empty")
             if (payload.get("repository_owner"), payload.get("repository_name"), payload.get("commit_ref")) != ("chenditc", "investment_data", "master"):
                 raise SourceError("response_identity_mismatch")
             if payload.get("sql_query") != sql:
                 raise SourceError("query_echo_mismatch")
+            status_code = payload.get("query_execution_status")
+            message = payload.get("query_execution_message")
+            if status_code != "Success":
+                if status_code == "Error" and isinstance(message, str) and len(message) <= 4096:
+                    if _TEMPORARY_ERROR.search(message) and not _PERMANENT_ERROR.search(message):
+                        raise RetryableQueryError("query_transient")
+                    if not message.strip():
+                        # Opaque execution failures get only the delayed nightly retry.
+                        raise RetryableQueryError("query_not_success")
+                raise SourceError("query_not_success")
+            if message != "":
+                raise SourceError("query_message_not_empty")
             schema, rows = payload.get("schema"), payload.get("rows")
             if not isinstance(schema, list) or not schema or not isinstance(rows, list) or len(rows) > row_bound:
                 raise SourceError("invalid_schema_or_row_bound")
@@ -482,9 +536,19 @@ class DoltClient:
         table_sql = self.table(table)
         expected = self._count(table_sql, where)
         result, previous, cursor, page_index = [], None, None, 0
+        price_order = table == "final_a_stock_eod_price" and fields == ("tradedate", "symbol")
+        after_day = None
         while True:
             predicate = f"({where})"
-            if cursor is not None:
+            # Seek one contiguous price range at a time to avoid evaluating
+            # a cross-date OR on every page of the market download.
+            same_day = price_order and cursor is not None
+            if same_day:
+                predicate += (f" AND `tradedate` = {self._literal(cursor['tradedate'])}"
+                              f" AND `symbol` > {self._literal(cursor['symbol'])}")
+            elif after_day is not None:
+                predicate += f" AND `tradedate` > {self._literal(after_day)}"
+            elif cursor is not None:
                 terms = []
                 for i, field in enumerate(fields):
                     prefix = [f"`{prior}` = {self._literal(cursor[prior])}" for prior in fields[:i]]
@@ -497,15 +561,23 @@ class DoltClient:
                 if set(row) != set(columns):
                     raise SourceError("page_columns_mismatch")
                 key = self._sort_key(table, fields, row)
+                if ((same_day and row["tradedate"] != cursor["tradedate"])
+                        or (after_day is not None and row["tradedate"] <= after_day)):
+                    raise SourceError("page_date_mismatch")
                 if previous is not None and key <= previous:
                     raise SourceError("non_increasing_or_duplicate_key")
                 previous = key
                 result.append(row)
                 if len(result) > expected or len(result) > self.max_rows:
                     raise SourceError("count_mismatch")
-            if len(page) < self.page_size:
+            if len(page) == self.page_size:
+                cursor, after_day = page[-1], None
+            elif same_day:
+                # A short (even empty) same-day page ends only that date.
+                # Seek the next actual source row, including off-calendar dates.
+                cursor, after_day = None, cursor["tradedate"]
+            else:
                 break
-            cursor = page[-1]
             page_index += 1
         if len(result) != expected or self._count(table_sql, where) != expected:
             raise SourceError("count_mismatch")

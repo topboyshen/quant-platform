@@ -408,6 +408,115 @@ class RunTests(unittest.TestCase):
         self.assertEqual(run.completed_cutoff(datetime(2026, 9, 9, 18, tzinfo=run.SHANGHAI)), "2026-09-09")
 
 
+class NightlyRetryTests(unittest.TestCase):
+    """Exercise CLI, real transaction cleanup and status ownership in a temporary root."""
+
+    def setUp(self):
+        RunTests.setUp(self)
+        self.status = self.data.parent / "status.json"
+        self.clock = 0
+        self.failures = []
+        patch.object(run, "PRODUCTION_DATA_ROOT", self.data).start()
+        patch.object(run, "PRODUCTION_STATUS", self.status).start()
+        patch.dict(run.os.environ, {"QLIB_UPDATE_STATUS": ""}).start()
+
+    def failing(self, exc, elapsed=0):
+        owner = self
+
+        class FailedDownload(Client):
+            def paginated_rows(self, table, *args):
+                if table == "final_a_stock_eod_price":
+                    owner.clock += elapsed
+                    raise exc
+                return super().paginated_rows(table, *args)
+
+        return FailedDownload()
+
+    def invoke(self, clients, during_wait=None, *, nightly=True):
+        output = StringIO()
+        original = run.run_update
+        argv = ["run.py", "--data-dir", str(self.data)]
+        if nightly:
+            argv.extend(["--nightly-retry", "007c12eb-5e72-47f1-8bcd-f32cf0040a26"])
+
+        def update(*a, **kw):
+            return original(*a, **kw, now=datetime(2026, 9, 8, 22, tzinfo=run.SHANGHAI), min_eligible=1)
+
+        def wait(seconds):
+            self.assertEqual(seconds, 120)
+            self.assertFalse(list(self.data.glob(".qlib-incremental.*")))
+            self.assertEqual(self.inode, self.active.stat().st_ino)
+            self.failures.append(json.loads(self.status.read_text()))
+            self.clock += seconds
+            if during_wait:
+                during_wait()
+
+        with (patch("sys.argv", argv), patch.object(run.signal, "signal"),
+              patch.object(run.time, "monotonic", side_effect=lambda: self.clock),
+              patch.object(run.time, "sleep", side_effect=wait),
+              patch.object(run, "source_client", side_effect=clients) as factory,
+              patch.object(run, "run_update", side_effect=update),
+              patch.object(candidate, "consumer_check", return_value=lambda *_: {}),
+              redirect_stdout(output)):
+            rc = run.main()
+        self.assertEqual(factory.call_count, len(clients))
+        return rc, [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def test_nightly_retries_the_date_once_and_only_publishes_the_successful_generation(self):
+        first = self.failing(run.RetryableQueryError("query_not_success"), elapsed=261)
+        rc, events = self.invoke([first, Client()])
+        self.assertEqual(rc, 0)
+        prior, = self.failures
+        self.assertEqual(prior["runId"], "007c12eb-5e72-47f1-8bcd-f32cf0040a26")
+        self.assertEqual((prior["status"], prior["failureStage"]), ("failed", "market_fetch"))
+        current = json.loads(self.status.read_text())
+        self.assertEqual(current["retryOf"], prior["runId"])
+        self.assertNotEqual(current["runId"], prior["runId"])
+        self.assertEqual(current["runId"], current["generation"])
+        self.assertEqual((current["status"], current["targetDate"], current["cutoff"]), ("current", DAYS[-1], DAYS[-1]))
+        self.assertEqual(run.read_calendar(self.active), DAYS)
+        self.assertEqual([x["event"] for x in events].count("candidate_published"), 1)
+        self.assertEqual([x["event"] for x in events].count("dolt_nightly_retry_scheduled"), 1)
+
+    def test_two_failures_leave_only_the_final_run_eligible_for_fallback(self):
+        first = self.failing(SourceError("transport_budget_exhausted"))
+        second = self.failing(run.RetryableQueryError("query_transient"))
+        rc, events = self.invoke([first, second])
+        self.assertEqual(rc, 1)
+        prior, = self.failures
+        final = json.loads(self.status.read_text())
+        self.assertEqual(final["retryOf"], prior["runId"])
+        self.assertEqual(final["runId"], events[-1]["runId"])
+        self.assertEqual(final["error"], "query_transient")
+        self.assertEqual(final["status"], "failed")
+        self.assertEqual(self.inode, self.active.stat().st_ino)
+
+    def test_retry_skips_when_another_updater_has_recovered(self):
+        other = {"runId": "other", "status": "current"}
+        rc, events = self.invoke([self.failing(SourceError("transport_exhausted")), Client()],
+                                 lambda: self.status.write_text(json.dumps(other)))
+        self.assertEqual(rc, 75)
+        self.assertEqual(events[-1]["reason"], "failure_superseded")
+        self.assertEqual(json.loads(self.status.read_text()), other)
+        self.assertEqual(self.inode, self.active.stat().st_ino)
+
+    def test_no_rerun_on_validation_failure_late_failure_or_manual_invocation(self):
+        for exc, elapsed, nightly in (
+                (SourceError("query_not_success"), 1, True),
+                (SourceError("http_rejected"), 1, True),
+                (SourceError("count_mismatch"), 1, True),
+                (ValueError("overlap_mismatch"), 1, True),
+                (SourceError("transport_exhausted"), 601, True),
+                (run.RetryableQueryError("query_transient"), 1, False)):
+            with self.subTest(exc=exc, nightly=nightly):
+                self.clock = 0
+                rc, events = self.invoke([self.failing(exc, elapsed)], nightly=nightly)
+                self.assertEqual(rc, 1)
+                self.assertEqual(events[-1]["error"], str(exc))
+                self.assertEqual(self.failures, [])
+                self.assertEqual(self.inode, self.active.stat().st_ino)
+
+
 class MainLoggingTests(unittest.TestCase):
     def invoke(self, source_factory, run_impl=None):
         output = StringIO()

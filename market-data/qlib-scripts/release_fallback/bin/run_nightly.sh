@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # QLib nightly SQL update followed by one bounded release fallback attempt.
-# The SQL command is byte-for-byte the previously scheduled command. A
-# fallback is considered only when that command exits non-zero.
+# Both SQL attempts and the delay share one 35-minute timeout. Only the final
+# failure may schedule the release fallback and its morning retry.
 set -u
 umask 022
 
@@ -10,10 +10,11 @@ readonly TRIGGER="${QLIB_ROOT}/scripts/release_fallback/fallback_trigger.py"
 readonly LOCK="${QLIB_ROOT}/logs/release-fallback.lock"
 readonly PROXY_ENV="/etc/qlib-release-proxy.env"
 
+read -r nightly_id < /proc/sys/kernel/random/uuid || exit 1
 started="$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ)"
-/usr/bin/timeout --signal=TERM --kill-after=30s 25m \
+/usr/bin/timeout --signal=TERM --kill-after=30s 35m \
   /usr/bin/nice -n 10 /usr/bin/ionice -c2 -n7 \
-  /usr/bin/python3 -B "${QLIB_ROOT}/scripts/qlib_dolt_incremental/run.py"
+  /usr/bin/python3 -B "${QLIB_ROOT}/scripts/qlib_dolt_incremental/run.py" --nightly-retry "$nightly_id"
 rc=$?
 printf 'qlib_nightly_run_exit=%s started=%s finished=%s\n' \
   "$rc" "$started" "$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -36,7 +37,7 @@ if [ -r "$PROXY_ENV" ]; then
 fi
 
 /usr/bin/flock -n "$LOCK" /usr/bin/python3 -B "$TRIGGER" \
-  --phase nightly --run-rc "$rc" --run-started-at "$started"
+  --phase nightly --run-rc "$rc" --run-started-at "$started" --nightly-run-id "$nightly_id"
 trigger_rc=$?
 printf 'release_fallback_nightly_exit=%s\n' "$trigger_rc"
 exit 0

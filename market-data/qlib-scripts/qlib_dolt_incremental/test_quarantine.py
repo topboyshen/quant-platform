@@ -334,6 +334,12 @@ class TransactionClient(ClosedProofClient):
         if "MAX(tradedate)" in sql:
             self.requests += 1
             return [{"latest": OPEN_DAYS[-1]}]
+        # The target-day reference probe precedes the bulk price download.
+        # Keep it separate from the closed-day proof tracked by self.queries.
+        if (sql.startswith("SELECT symbol, tradedate FROM " + self.table("final_a_stock_eod_price"))
+                and f"WHERE tradedate = '{OPEN_DAYS[-1]}' AND symbol IN (" in sql):
+            self.requests += 1
+            return [{"symbol": symbol, "tradedate": OPEN_DAYS[-1]} for symbol in run.REQUIRED_MARKET_SYMBOLS]
         if "MIN(tradedate)" in sql:
             self.requests += 1
             return [{"first_date": OPEN_DAYS[0]}]

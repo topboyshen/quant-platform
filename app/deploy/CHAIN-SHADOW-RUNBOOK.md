@@ -38,7 +38,10 @@ sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
 每周一 08:30 `qp-signals-attribution.timer` 会运行
 `signals.attribution_weekly`：只读计算六维归因，按 ISO 周写入一条
 `attribution-weekly:<year>-W<week>` outbox（live 模式发 Telegram，shadow 模式只落库）。
-同一周重复运行不会重复入队；归因样本不足时仍发送，但正文会明确写“样本不足/仅描述性参考”。
+同一周重复运行只入队一次。Telegram 简报显示过去七个完整自然日的信号检查、拦截、放行和采集情况。
+实盘评估进度沿用上线门禁。风控复盘使用同一周到期且已有可用结果的 20 日模拟记录，另列待核对或缺失的结果。
+截至周末已可见的各持有期入场信息冲突时，该条结果待核对，不计入模拟收益。只有短期结果的仍算缺少 20 日结果。
+详细绩效可在「信号 → 策略对比」查看，逐条模拟结果可在「信号 → 影子样本」查看。
 
 PASS 条件：当天 EOD run 已到终态（`success`/`partial` 且 `finished_at` 非空）、快照 `status=complete`、
 五项漏斗计数与 `target_decision` 一致、`loss` 三项为 0；未到 16:12 的当天显示“待运行/进行中”，

@@ -684,6 +684,62 @@ def _attribution_text(data: dict, previous: dict | None = None) -> str:
     return "\n".join(lines)
 
 
+def _weekly_outcome_collection(session: Session, *, start: dt.date, end: dt.date) -> dict:
+    from qp.market.trading_calendar import list_open_days, weekday_gaps
+    from qp.models.ops import JobRun
+    from qp.signals.chain_base import CST
+
+    start_at = dt.datetime.combine(start, dt.time.min, tzinfo=CST)
+    end_at = dt.datetime.combine(end, dt.time.min, tzinfo=CST)
+    last_day = end - dt.timedelta(days=1)
+    expected = {day for day in list_open_days(session, start=start, end=last_day) if day.weekday() < 5}
+    unknown = weekday_gaps(session, start=start - dt.timedelta(days=1), as_of=last_day)
+    runs = session.execute(
+        select(JobRun.started_at, JobRun.status).where(
+            JobRun.job_name == "signals.outcomes",
+            JobRun.trigger == "timer",
+            JobRun.started_at >= start_at,
+            JobRun.started_at < end_at,
+            JobRun.finished_at < end_at,
+            JobRun.status.in_(("succeeded", "failed", "blocked")),
+        )
+    ).all()
+    succeeded = {started.astimezone(CST).date() for started, status in runs if status == "succeeded"} & expected
+    failed = ({started.astimezone(CST).date() for started, _ in runs} & expected) - succeeded
+    latest_success = max(succeeded, default=None)
+    return {
+        "expected_days": len(expected),
+        "succeeded_days": len(succeeded),
+        "failed_days": len(failed),
+        "missing_days": len(expected - succeeded - failed),
+        "unknown_calendar_days": len(unknown),
+        "latest_success_date": latest_success.isoformat() if latest_success else None,
+    }
+
+
+def _weekly_briefing(session: Session, *, start: dt.date, end: dt.date) -> dict:
+    from qp.signals import go_live_gate, weekly_risk_review
+
+    gate = go_live_gate.evaluate(session, as_of=end - dt.timedelta(days=1))
+    sample = gate["sample"]
+    return {
+        "activity": weekly_risk_review.build(session, start=start, end=end),
+        "collection": _weekly_outcome_collection(session, start=start, end=end),
+        "validation": {
+            "verdict": gate["verdict"],
+            "matured": sample["matured_t20_events"],
+            "threshold": gate["thresholds"]["min_matured_t20_events"],
+            "due": sample["due_events"],
+            "overdue": sample["overdue_events"],
+            "pending": sample["pending_events"],
+            "unverified": sample["unverified_events"],
+            "unresolved": sample["unresolved_maturity_events"],
+            "latest_exit_date": sample["latest_exit_date"],
+            "blocking": gate["blocking"],
+        },
+    }
+
+
 @job(
     "signals.attribution_weekly",
     "Weekly 20-session signal attribution summary (read-only; Telegram outbox)",
@@ -694,6 +750,7 @@ def attribution_weekly_job(ctx: JobContext) -> dict:
     from qp.signals import attribution
 
     today = now_cst().date()
+    period_start = today - dt.timedelta(days=7)
     with Session(ctx.engine) as session:
         data = attribution.report(
             session,
@@ -706,8 +763,8 @@ def attribution_weekly_job(ctx: JobContext) -> dict:
             session,
             horizon=20,
             group_by=attribution.DIMENSIONS,
-            end=today - dt.timedelta(days=7),
-            as_of=today - dt.timedelta(days=7),
+            end=period_start,
+            as_of=period_start,
         )
         changes = _attribution_changes(data, previous)
         text = _attribution_text(data, previous=previous)
@@ -744,6 +801,7 @@ def attribution_weekly_job(ctx: JobContext) -> dict:
             "changes": changes,
             "warnings": data["warnings"],
             "text": text,
+            "briefing": _weekly_briefing(session, start=period_start, end=today),
         }
         mode = "live" if get_settings().signals_notify_mode.strip().lower() == "live" else "shadow"
         inserted = enqueue(
