@@ -1,12 +1,12 @@
-# quant-platform architecture (release baseline checked 2026-12-23)
+# quant-platform architecture
 
 This repository is a monorepo that imports the nnG8 trading-radar / QuantDinger /
 research stacks as historical snapshots **and** carries the new unified kernel in
 `app/`. Runtime paths on nnG8 are unchanged: services still run from their
 original locations, and nothing in this repository writes to them.
 
-- On 2026-12-23 the installed kernel was `0.3.166-rule-shadow-coverage-061ee63bed6e` (source `3c2d950e`, migration head `0022`). [Release verification and acceptance checks](app/deploy/REVIEW-2026-12-23.md) distinguish this baseline from the subsequent fixes. ETF research scores remain a read-only shadow.
-- Freeze/observation baseline: [`app/deploy/FREEZE-BASELINE-2026-11-24.md`](app/deploy/FREEZE-BASELINE-2026-11-24.md) (single source for the current release, freeze start and review date).
+- Release history includes the [2026-12-23 review](app/deploy/REVIEW-2026-12-23.md) and the [2026-12-25 test deployment](app/deploy/RELEASE-NOTES-2026-12-25-0.3.168-zh-CN.md). Use the installed manifest and API health response to identify the running release.
+- Freeze/observation baseline: [`app/deploy/FREEZE-BASELINE-2026-11-24.md`](app/deploy/FREEZE-BASELINE-2026-11-24.md) (historical freeze start and review date).
 - Legacy module status: see [`app/deploy/DECOMMISSION-ROADMAP.md`](app/deploy/DECOMMISSION-ROADMAP.md).
 - The feature freeze started on 2026-11-25 at 11:03 CST. The research observation window has its own start date and engine fingerprint.
 - No strategy in `app/` is promoted to a trade signal; execution stays outside.
@@ -21,11 +21,11 @@ original locations, and nothing in this repository writes to them.
 | `app/deploy/DECOMMISSION-ROADMAP.md` | legacy retirement plan | **new** |
 | `market-data/research-data` | research/qlib data collectors | active legacy source |
 | `market-data/qlib-scripts` | nightly qlib update | active legacy |
-| `research/astock` | AStock morning chain | active legacy until M9 |
+| `research/astock` | AStock morning chain | morning producer inactive in inventory |
 | `research/research-ledger` | research ledger source | frozen import-only source |
 | `research/research-system-phase2` | phase2 run state | frozen import-only source |
 | `signals/trading-radar` | QuantDinger/radar legacy stack | retired runtime, data retained |
-| `signals/signal-bus` | legacy signal bus | active legacy until M9 |
+| `signals/signal-bus` | legacy signal bus | no active unit in 2026-11-25 scan |
 | `execution/quantdinger` | vendor QuantDinger snapshot | retired runtime |
 | `reports/daily-report-tracking` | legacy daily reports | frozen read-only source |
 | `ops/*`, `web/*` | legacy ops/dashboard/web assets | mixed; see roadmap |
@@ -179,8 +179,8 @@ ETF 20d/5d shadow + C13 rotation
 | 16:30 / 16:40 | `qp-market-index_close.timer` | index close mirror |
 | 09:40 / 16:40 | `qp-research-ledger.timer` | research ledger import |
 | 16:45 | `qp-research-phase2.timer` | phase 2 import |
-| 16:45 | `qp-etf-score-daily.timer` | 20d/5d offline score |
-| 16:55 / 17:25 | `qp-research-etf-score.timer` | score import |
+| 16:45 | `qp-etf-score-daily.timer` | [External 20d/5d score producer](app/deploy/ETF-510050-RECOVERY-2026-12-03.md) under `/opt/qp-score/` |
+| 16:55 / 17:25 | [`qp-research-etf-score.timer`](app/deploy/systemd/qp-research-etf-score.timer) | score import |
 | 17:30–17:50 | research backtests/AI/projects | read-only imports |
 | 17:40 | `qp-research-etf-shadow.timer` | ETF research observation |
 | 17:50 | `qp-signals-acceptance.timer` | signal chain acceptance |
@@ -205,6 +205,8 @@ Retries use the slots configured for each timer. Failures remain in
 - **Secrets**: tokens/DSNs live in root:qp 0640 files, never in the repo.
 
 ## 6. Testing and CI
+
+See the [local setup and test commands](app/README.md#tests-and-ci).
 
 - Backend tests use `pytest` with embedded PostgreSQL (`pgserver`). The [CI workflow](.github/workflows/ci.yml) enforces an 85% coverage floor.
 - Test isolation: `tests/conftest.py` pins runtime switches to test defaults

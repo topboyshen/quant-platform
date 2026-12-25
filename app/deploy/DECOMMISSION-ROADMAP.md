@@ -1,13 +1,11 @@
 # Legacy decommission roadmap (2026-11-24; version status refreshed 2026-12-06)
 
-Status: **feature freeze active; Phase 2 not started**. No legacy service,
-timer, container or data has been stopped or deleted by this repository. M9
-provides stop-only tooling and requires separate authorization.
+As of the 2026-12-06 review, the feature freeze was active and Phase 2 had
+not started. M9 provides stop-only tooling and requires separate authorization.
 
-Current baseline: [`FREEZE-BASELINE-2026-11-24.md`](FREEZE-BASELINE-2026-11-24.md)
-— the single source for the current production release, freeze start and earliest
-Phase 2 review (currently `0.3.131-retired-unit-alerts-da89860b`, freeze
-2026-11-25 11:03 CST → earliest review 2026-12-09).
+The [freeze baseline](FREEZE-BASELINE-2026-11-24.md) records the 2026-11-25
+11:03 CST start and 2026-12-09 earliest review date. For deployment checks,
+see the [release and recovery guide](../README.md#releases-and-recovery).
 
 Related: [`M9-DECOMMISSION-RUNBOOK.md`](M9-DECOMMISSION-RUNBOOK.md),
 [`ARCHITECTURE.md`](../../ARCHITECTURE.md), [`archive/README.md`](../../archive/README.md).
@@ -57,16 +55,14 @@ in the freeze baseline above.
 - Read-only imports for ledger/phase2/QuantDinger history.
 - No legacy mutation.
 
-### Phase 1 — freeze and inventory (current)
+### Phase 1 — freeze and inventory (2026-12-06 review)
 
 - All new code in `app/`; legacy snapshots security-only.
 - **2026-11-24:** feature freeze re-baselined on production `0.3.106`; `.105`/`.106`
   were activated after the open (mixed-version day).
 - **2026-11-25:** freeze window re-baselined at `0.3.115` 11:03 CST; `.112`–`.118`
-  are in-freeze correctness fixes. Current production is
-  `0.3.131-retired-unit-alerts-da89860b`; `.119`–`.131` are also in-freeze
-  correctness fixes. Earliest Phase 2 review is 2026-12-09
-  (see the freeze baseline for the single current figure).
+  were in-freeze correctness fixes. The earliest Phase 2 review date was
+  2026-12-09.
 - **2026-11-28:** `.121` backtest latest-trades selection activated 14:22 CST
   (PR #93), `.122` backtest search recovery at 16:30 CST (PR #94) and `.123`
   index-close origin union at 18:31 CST (PR #100); observation window unchanged.
@@ -82,7 +78,7 @@ in the freeze baseline above.
   dev security updates, legacy terser, Dependabot ignore, `RETIRED_UNITS`);
   remains an in-freeze correctness release.
 - Run `qp decommission inventory` weekly/monthly and store the manifest with
-  its sha256. Latest: `/var/lib/qp/decommission-2026-11-28.json`,
+  its sha256. The 2026-11-28 snapshot is `/var/lib/qp/decommission-2026-11-28.json`,
   sha256 `b745f73e…` (5 qp-scope system timers, 0 containers, 13.5 MB captured
   paths); root/ubuntu scope is supplemented by the 2026-11-28 prep dossier.
 - 2026-11-25 read-only scan (units, timers, containers, cron, processes, nginx,

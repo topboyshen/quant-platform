@@ -55,15 +55,46 @@ SameSite=Lax, Path=/next/.
 
 ## Tests and CI
 
+From the repository root, use Python 3.12 in a dedicated environment.
+The backend tests start a local PostgreSQL instance. Give each checkout
+its own writable test directory and keep runtime credentials out of the shell.
+
 ```bash
+python3.12 -m venv .venv
+. .venv/bin/activate
 cd app/backend
-pytest                         # unit suite; repo-asset tests are skipped
-pytest --run-assets -m assets  # docs, lockfiles, deploy units, frontend source
+python -m pip install -r requirements.lock
+python -m pip install --no-deps -e .
+export QP_TEST_PGDATA="$(mktemp -d)/pgdata"
+python -m pytest -q
+python -m pytest -q --run-assets -m assets
+```
+
+The second suite checks repository files including docs, locks, deployment
+units and frontend source. The database fixture keeps the test server between
+runs. When finished, stop the instance started above in the same shell.
+
+```bash
+if [ -f "$QP_TEST_PGDATA/postmaster.pid" ]; then
+  python -c 'import os, pgserver
+pgserver.pg_ctl(["-w", "stop"], pgdata=os.environ["QP_TEST_PGDATA"])'
+fi
+```
+
+Run the frontend checks from the repository root with Node.js 22.
+
+```bash
+cd app/frontend
+npm ci
+npm run lint
+npm test
+npm run test:e2e
+npm run build
 ```
 
 CI runs both suites, ruff check/format, frontend lint/Vitest/build, Playwright
-smoke, Gitleaks and a blocking dependency audit. The coverage floor is 85%
-(current coverage is above 88%). Runtime pins
+smoke, Gitleaks and a blocking dependency audit. The [CI workflow](../.github/workflows/ci.yml)
+enforces an 85% backend coverage floor. Runtime pins
 live in `backend/requirements-runtime.lock`; the test lock additionally carries
 `pytest`/`httpx`/`pgserver`.
 
