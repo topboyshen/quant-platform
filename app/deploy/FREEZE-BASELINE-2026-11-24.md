@@ -1,9 +1,9 @@
 # Freeze baseline — 2026-11-24 (release checked 2026-12-23)
 
-Status: **feature freeze active**. This document is the reference point for the
-two-week stability window before any M9 Phase 2 stop is considered, and the
-single source for the current production release, freeze start and earliest
-Phase 2 review.
+This historical baseline records the feature freeze and the two-week stability
+window before any M9 Phase 2 stop is considered. The installed release below
+was checked on 2026-12-23. See the [subsequent test release](RELEASE-NOTES-2026-12-25-0.3.168-zh-CN.md)
+for the 2026-12-25 activation and verification steps.
 
 ## 1. Freeze window
 

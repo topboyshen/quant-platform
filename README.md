@@ -1,17 +1,19 @@
 # quant-platform
 
-Monorepo merging the nnG8 trading-radar / QuantDinger / research stacks (phase 2,
-2026-11-11) **and** the new unified kernel in `app/` (M1–M15).
+[中文项目指南](README.zh-CN.md) · [Development and tests](app/README.md#tests-and-ci) · [Release and recovery](app/README.md#releases-and-recovery)
 
-- New kernel architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md)
-- Legacy retirement plan: [`app/deploy/DECOMMISSION-ROADMAP.md`](app/deploy/DECOMMISSION-ROADMAP.md)
-- Known limitations: [`app/deploy/KNOWN-LIMITATIONS.md`](app/deploy/KNOWN-LIMITATIONS.md)
-- Archive policy: [`archive/README.md`](archive/README.md)
-- [Daily candidate research snapshot](research/quant-ai-daily/README.md) for the 2026-08-17 session (read-only)
+The nnG8 platform collects market data, runs research and signal checks, and delivers daily reports. Start in [app/](app/README.md) for active development. The [repository map](ARCHITECTURE.md#1-repository-map) explains the imported systems and their runtime boundaries.
 
-Runtime paths on nnG8 are **unchanged** by this repo; services still run from
-their original locations. The `app/` kernel is the only new runtime; legacy
-directories below are imported snapshots or read-only sources.
+| Task | Start here |
+|---|---|
+| Trace a job | [Daily timeline](ARCHITECTURE.md#4-production-daily-timeline-scheduled-cst) · [Job gates](app/deploy/JOB-GATES.md) |
+| Review research | [Validation](app/deploy/RESEARCH-VALIDATION-2026-12-15.md) · [Natural observations](app/deploy/NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md) |
+| Check a release | [nnG8 test release on 2026-12-25](app/deploy/RELEASE-NOTES-2026-12-25-0.3.168-zh-CN.md) · [Activation](app/deploy/RELEASE-ACTIVATION.md) · [Restore](app/deploy/BACKUP-RESTORE-RUNBOOK.md) |
+| Check an imported system | [Retirement plan](app/deploy/DECOMMISSION-ROADMAP.md) · [Known limitations](app/deploy/KNOWN-LIMITATIONS.md) · [Archive policy](archive/README.md) |
+| Revisit an example | [Daily candidate research snapshot for 2026-08-17](research/quant-ai-daily/README.md) |
+
+The checkout and the installed services have separate paths on nnG8.
+The legacy directories below contain imported snapshots or read-only sources.
 
 ## New kernel
 
@@ -33,15 +35,17 @@ flows: [`ARCHITECTURE.md` §4](ARCHITECTURE.md#4-production-daily-timeline-sched
 
 ## Imported legacy modules
 
-| Module | Path | Source on nnG8 | Import mode | Status (2026-11-16) |
+The table records imports and dated observations. See the [inventory](app/deploy/DECOMMISSION-ROADMAP.md#2-inventory-and-status) for the evidence behind retirement decisions.
+
+| Module | Path | Source on nnG8 | Import mode | Import and inventory notes |
 |---|---|---|---|---|
 | market data | `market-data/research-data` | `~/research-data` (git fabed60) | history + deployed-tree overlay | active legacy source |
 | market data | `market-data/qlib-scripts` | `~/qlib/scripts` (non-git) | snapshot | active legacy |
-| research | `research/astock` | `~/AStock_AI_System` (topboyshen/AStock_AI_System 14e8216) | snapshot (history had gitleaks findings) | active until M9 |
+| research | `research/astock` | `~/AStock_AI_System` (topboyshen/AStock_AI_System 14e8216) | snapshot (history had gitleaks findings) | morning producer inactive in inventory |
 | research | `research/research-ledger` | `/opt/research-ledger` (git 7255251) | history + overlay | frozen import-only source |
 | research | `research/research-system-phase2` | `/opt/research-system-phase2` (git 8837c0a) | history | frozen import-only source |
 | signals | `signals/trading-radar` | `~/trading-radar` (topboyshen/trading-radar 679fd53) | snapshot (history had gitleaks findings) | retired runtime, data retained |
-| signals | `signals/signal-bus` | `~/signal-bus` (topboyshen/signal-bus 2479057) | history | active until M9 |
+| signals | `signals/signal-bus` | `~/signal-bus` (topboyshen/signal-bus 2479057) | history | no active unit in 2026-11-25 scan |
 | execution | `execution/quantdinger` | `~/QuantDinger` (vendor: brokermr810/QuantDinger 3551b8e + local changes) | snapshot (vendor; history had findings) | retired runtime |
 | reports | `reports/daily-report-tracking` | `~/releases/daily-report-tracking-release-20261109.2/candidate` | snapshot | frozen read-only source |
 | ops | `ops/dashboard` | `~/ops/dashboard` (git 03a2c17) | history + overlay | active ops |

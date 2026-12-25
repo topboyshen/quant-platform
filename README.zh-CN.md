@@ -1,23 +1,15 @@
-# quant-platform 中文 README
+# quant-platform 中文指南
 
-> 2026-12-23 核对了本机的 `/opt/qp/current` 发布目录。版本、源码和迁移文件以[发布基线](app/deploy/FREEZE-BASELINE-2026-11-24.md)为准。
->
-> [第三轮复评记录](app/deploy/REVIEW-2026-12-23.md)列出了源码与构建产物的核验方法、修复范围和待验收事项。
->
-> **关键文档**：`README.md`、`ARCHITECTURE.md`、`app/README.md`、`app/deploy/FREEZE-BASELINE-2026-11-24.md`、`app/deploy/KNOWN-LIMITATIONS.md`、`app/deploy/DECOMMISSION-ROADMAP.md`、`app/deploy/RELEASE-ACTIVATION.md`。
->
-> **说明**：本文档是仓库中文说明，版本与部署依据见 §8；没有直接证据的内容标「待核实」，另见文末「不能确认」。英文入口见 [`README.md`](README.md)。
+[English](README.md) · [架构与任务时间表](ARCHITECTURE.md#4-production-daily-timeline-scheduled-cst) · [开发与测试](app/README.md#tests-and-ci) · [文档索引](#7-文档索引)
 
----
+| 要做的事 | 从这里开始 |
+|---|---|
+| 开发应用 | [后端](app/backend/qp/) · [前端](app/frontend/src/) · [测试](app/backend/tests/) |
+| 追查日常任务 | [任务入口](app/backend/qp/jobs/) · [定时器](app/deploy/systemd/) · [上游检查](app/deploy/JOB-GATES.md) |
+| 核验研究与信号 | [研究校验](app/deploy/RESEARCH-VALIDATION-2026-12-15.md) · [自然观察](app/deploy/NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md) · [记录链与归因](app/deploy/CHAIN-SHADOW-RUNBOOK.md) |
+| 发布与恢复 | [切换与回退](app/deploy/RELEASE-ACTIVATION.md) · [备份与恢复](app/deploy/BACKUP-RESTORE-RUNBOOK.md) · [已知限制](app/deploy/KNOWN-LIMITATIONS.md) |
 
-> **版本状态（2026-12-23 核对）**
->
-> - 本机发布版本为 `0.3.166-rule-shadow-coverage-061ee63bed6e`，源码提交为 `3c2d950e`，迁移文件到 `0022`。本轮修复尚未部署。
-> - 冻结起点 **2026-11-25 11:03 CST** 不变，最早 Phase 2 复核 **2026-12-09**；2026-11-24 是 `.105`–`.111` 的混合版本日，2026-11-25 又发布 `.112`–`.118`，2026-12-06 连续发布 `.129`–`.140`，2026-12-07 发布 `.141` 与 `.142`，2026-12-08 发布 `.143`，均不能算单版本干净日。
-> - 版本映射：`#59`→`.112`；`#61` 同版；`#62`→`.113`；`#63`→`.114`；`#64`→`.115`；`#65`/`#66`→`.116`；`#72`→`.117`；`#74`→`.118`（`#73` 文档随版）；`#67`/`#69`/`#75` 为文档或测试改动，未单独发版；`#116`→`.129`；`#117`→`.130`；`#118`–`#122`→`.131`；`#127`→`.132`；`#130`→`.133`；`#131`→`.134`；`#134`→`.135`；`#136`→`.136`；`#138`→`.137`；`#140`→`.138`；`#142`→`.139`；`#144`→`.140`；`#145`→`.141`；`#148`→`.142`；`#150`→`.143`。
-> - 冻结期只允许事故修复、安全修复、证据纠正和文档；12-09 前不再为文案、列宽、概览措辞发版。
-
----
+**nnG8 测试发布**　[2026-12-25 的 0.3.168 记录](app/deploy/RELEASE-NOTES-2026-12-25-0.3.168-zh-CN.md)包含源码版本、清单核对、回退版本和只读检查命令。运行版本以主机发布清单和健康接口为准。历史收据见[第 8 节](#8-版本与依据)。
 
 ## 1. 这是什么
 
@@ -41,18 +33,18 @@ quant-platform 是 nnG8 量化研究与信号平台的统一仓库。它把原�
 | `app/deploy` | systemd、runbook、环境变量示例、发布脚本 | 活跃文档 |
 | `market-data/research-data` | 研究/qlib 数据采集 | 活跃旧数据源 |
 | `market-data/qlib-scripts` | 夜间 qlib 更新 | 活跃旧组件 |
-| `research/astock` | AStock 早盘链 | M9 前的活跃旧组件 |
+| `research/astock` | AStock 早盘链 | 退役清单记录早盘生产任务已停用 |
 | [`research/quant-ai-daily`](research/quant-ai-daily/README.md) | 2026-08-17 候选池、行情摘要及弃选回执 | 只读研究快照 |
 | `research/research-ledger` | 研究台账 | 冻结的只读导入源 |
 | `research/research-system-phase2` | phase2 运行状态 | 冻结的只读导入源 |
 | `signals/trading-radar` | QuantDinger/radar 旧栈 | 运行时已退役，数据保留 |
-| `signals/signal-bus` | 旧信号总线 | M9 前的活跃旧组件 |
+| `signals/signal-bus` | 旧信号总线 | 2026-11-25 清查时无活跃单元 |
 | `execution/quantdinger` | QuantDinger 供应商快照 | 运行时已退役 |
 | `reports/daily-report-tracking` | 旧日报 | 冻结的只读源 |
 | `ops/*`、`web/*` | 旧运维/面板/前端资产 | 混合状态，见退役路线图 |
 | `archive/` | 只读归档区 | 暂空 |
 
-来源与导入模式见根 `README.md` 的模块表；退役顺序与「停、观察、归档、删除」四阶段见 `app/deploy/DECOMMISSION-ROADMAP.md`。
+来源与导入模式见[模块表](README.md#imported-legacy-modules)。旧系统的清查时间和退役阶段见[退役路线图](app/deploy/DECOMMISSION-ROADMAP.md)。
 
 ## 3. 主要模块
 
@@ -141,7 +133,7 @@ ETF 记录链是 `target_decision` 的受控后继：
 
 ```
 15:30 EOD → 15:55 链快照 → 16:12 5 日窗口
-16:45/16:55 ETF 评分 → 17:40 研究观察报告
+16:45 仓外生成 ETF 评分 → 16:55 / 17:25 导入 → 17:40 研究观察报告
 18:10 研究比对 → 18:15 自动冻结 → 18:30 双引擎自然对账
 ```
 
@@ -164,24 +156,20 @@ ETF 记录链是 `target_decision` 的受控后继：
 
 ## 5. 运行方式
 
-> 以下命令摘自仓库文档（`app/README.md`、`app/deploy/*`），本文档未执行验证。生产细节以 nnG8 主机与部署收据为准。
+> 本地开发使用独立环境。发布前请核对目标数据库和[发布手册](app/deploy/RELEASE-ACTIVATION.md)。
 
 ### 5.1 前置条件
 
 - Python 3.12；
 - PostgreSQL 16（后端测试通过 `pgserver` 内嵌启动）；
-- Node.js 与 npm（前端构建/测试）；
+- Node.js 22 与 npm（前端构建/测试）；
 - 生产环境为 systemd + nginx，`qp-api` 监听 `127.0.0.1:18800`。
 
 ### 5.2 后端测试
 
-```bash
-cd app/backend
-pytest                         # 单元套件；仓库资产测试默认跳过
-pytest --run-assets -m assets  # 文档、锁文件、部署单元、前端源码相关测试
-```
+按[安装和测试步骤](app/README.md#tests-and-ci)创建虚拟环境，安装 `requirements.lock` 和当前包。为嵌入式 PostgreSQL 单独指定可写的 `QP_TEST_PGDATA`，测试结束后关闭测试实例。
 
-CI 还运行 ruff check/format、前端 Vitest/build、Playwright smoke、Gitleaks 全历史扫描与依赖审计；覆盖率门槛见 `.github/workflows/ci.yml`（当前为 85%）。
+常规测试与仓库资源测试分开执行。后者通过 `--run-assets -m assets` 检查文档、锁文件、部署单元和前端源码。覆盖率门槛和完整检查项见 [CI 配置](.github/workflows/ci.yml)。
 
 ### 5.3 数据库与命令行
 
@@ -224,38 +212,31 @@ npm run smoke    # Playwright 冒烟（需要可登录的真实数据库）
 - ETF 评分、C13 轮动、规则影子、绩效归因都是**只读研究/观察**；不产生订单，不生成正式交易决策。
 - **测试通过不等于策略有效**；CI 绿色只证明代码与测试，不证明自然样本、策略有效性或未来表现。
 - **验收 PASS（含 `natural_pass=true`）不等于可实盘**：它只说明验收作业按自然时序完成、检查项与通知链路通过，不评价策略盈亏，也不产生 `live allowed` 决策或实盘授权。
-- **legacy / live / shadow 口径不同**：门禁只统计 live EOD（`legacy_run_id IS NULL`）中 `decision_state='allowed'`、`raw_trigger_count>0` 且已有成熟 T+20 结果的样本；legacy 导入样本、shadow/counterfactual 与 no-trigger 基线均不计入，shadow 结果也不可执行。当前 live allowed 决策为 0，门禁 FAIL 是正确结果，详见 [`SIGNAL-GO-LIVE-GATE.md`](app/deploy/SIGNAL-GO-LIVE-GATE.md)。
-- 发布内容需核对[发布清单和部署回执](app/deploy/REVIEW-2026-12-23.md)。合并提交、测试结果和策略实盘授权分别记录。
+- **legacy / live / shadow 口径不同**：门禁只统计 live EOD（`legacy_run_id IS NULL`）中 `decision_state='allowed'`、`raw_trigger_count>0` 且已有成熟 T+20 结果的样本；legacy 导入样本、shadow/counterfactual 与 no-trigger 基线均不计入，shadow 结果也不可执行。判定规则详见 [`SIGNAL-GO-LIVE-GATE.md`](app/deploy/SIGNAL-GO-LIVE-GATE.md)。
+- 发布内容需核对[发布清单和部署回执](app/deploy/RELEASE-NOTES-2026-12-25-0.3.168-zh-CN.md)。合并提交、测试结果和策略实盘授权分别记录。
 - 旧模块是历史快照，按 `DECOMMISSION-ROADMAP.md` 冻结；第三方组件（QuantDinger、qlib 等）遵循其各自许可证与商标声明。仓库根目录未发现 LICENSE 文件，本仓库自身的授权方式需由维护者确认。
 - 数据源可用性、交易日历与第三方接口都可能变化；已知限制见 `app/deploy/KNOWN-LIMITATIONS.md`。
 
 ## 7. 文档索引
 
-- [Quant Platform 工程评分与优化方案](app/deploy/PLATFORM-SCORECARD-2026-11-25.md) (2026-11-25)
-- `ARCHITECTURE.md` — 架构、数据流、生产日时间表、失败语义、恢复 RTO。
-- `app/README.md` — 内核快速说明、模式与边界。
-- `app/deploy/FREEZE-BASELINE-2026-11-24.md` — 冻结基线、生产发布记录、清单快照。
-- `app/deploy/RESTORE-DRILL-2026-11-25.md` — 隔离宿主恢复演练（数据库/API/登录页）。
-- `app/deploy/M9-EXIT-EVIDENCE-2026-11-25.md` — M9 逐服务消费者、替代路径与回滚证据。
-- `app/deploy/TYPE-CHECK-BASELINE.md` — mypy 阻断模块与报告基线。
-- `app/deploy/DECOMMISSION-ROADMAP.md` — 旧栈退役阶段与门禁。
-- `app/deploy/KNOWN-LIMITATIONS.md` — 已接受的限制。
-- `app/deploy/RELEASE-ACTIVATION.md` — 发布激活与回滚语义。
-- `app/deploy/CHAIN-SHADOW-RUNBOOK.md` — 链快照、对比、归因命令。
-- `app/deploy/M4-LIVE-RUNBOOK.md` — 通知 live/shadow 切换与停止。
-- `app/deploy/M5-SHADOW-RUNBOOK.md` — 研究导入与对账。
-- `app/deploy/JOB-GATES.md` — 同日上游门禁与回退。
-- `app/deploy/EVIDENCE-MANIFEST.md` — 外部模型/输入/导出的证据清单。
-- `archive/README.md` — 归档政策。
+| 主题 | 文档 |
+|---|---|
+| 应用与质量 | [架构](ARCHITECTURE.md) · [开发说明](app/README.md) · [类型检查](app/deploy/TYPE-CHECK-BASELINE.md) · [工程评分历史](app/deploy/PLATFORM-SCORECARD-2026-11-25.md) |
+| 行情与研究 | [Qlib 数据镜像](app/deploy/MARKET-COMPARE-QLIB-REVISION-2026-12-15.md) · [研究导入与对账](app/deploy/M5-SHADOW-RUNBOOK.md) · [数据冻结](app/deploy/RESEARCH-FREEZE-LAYER-2026-12-15.md) · [外部证据](app/deploy/EVIDENCE-MANIFEST.md) |
+| 历史研究 | [长周期](research/phase2-longhistory-20261209/README.md) · [质量](research/phase3-quality-20261210/PROTOCOL.md) · [盈利候选](research/phase4-profit-candidates-20261210/COMPARISON.md) · [轮动](research/phase5-rotation-20261210/COMPARISON.md) |
+| 信号与报告 | [链快照与归因](app/deploy/CHAIN-SHADOW-RUNBOOK.md) · [通知切换](app/deploy/M4-LIVE-RUNBOOK.md) · [上游门禁](app/deploy/JOB-GATES.md) · [信号准入](app/deploy/SIGNAL-GO-LIVE-GATE.md) |
+| 发布与运维 | [发布激活](app/deploy/RELEASE-ACTIVATION.md) · [已知限制](app/deploy/KNOWN-LIMITATIONS.md) · [恢复演练记录](app/deploy/RESTORE-DRILL-2026-11-25.md) · [第三轮复评](app/deploy/REVIEW-2026-12-23.md) |
+| 历史系统 | [冻结基线](app/deploy/FREEZE-BASELINE-2026-11-24.md) · [退役路线图](app/deploy/DECOMMISSION-ROADMAP.md) · [M9 证据](app/deploy/M9-EXIT-EVIDENCE-2026-11-25.md) · [归档政策](archive/README.md) |
 
 ## 8. 版本与依据
 
 ### 8.1 版本口径
 
-- 仓库内没有 git tag；版本号来自本地部署收据与 `app/deploy/FREEZE-BASELINE-2026-11-24.md`。
+- [2026-12-25 测试发布](app/deploy/RELEASE-NOTES-2026-12-25-0.3.168-zh-CN.md)对应 `41d33ec9`，数据库版本为 `0022`。Git 标签只覆盖部分历史版本，部署状态以激活回执为准。
+- 版本映射：`#59`→`.112`；`#61` 同版；`#62`→`.113`；`#63`→`.114`；`#64`→`.115`；`#65`/`#66`→`.116`；`#72`→`.117`；`#74`→`.118`（`#73` 文档随版）；`#67`/`#69`/`#75` 为文档或测试改动，未单独发版；`#116`→`.129`；`#117`→`.130`；`#118`–`#122`→`.131`；`#127`→`.132`；`#130`→`.133`；`#131`→`.134`；`#134`→`.135`；`#136`→`.136`；`#138`→`.137`；`#140`→`.138`；`#142`→`.139`；`#144`→`.140`；`#145`→`.141`；`#148`→`.142`；`#150`→`.143`。
 - 2026-12-23 核对的发布基线见[发布清单](app/deploy/REVIEW-2026-12-23.md)。冻结起点和历史混合版本日见[冻结记录](app/deploy/FREEZE-BASELINE-2026-11-24.md)。[^freeze]
 - `0.3.143`、`0.3.142`、`0.3.141`、`0.3.140`、`0.3.139` 均有完整发布记录（版本、完整源码 SHA、内容 SHA256、数据库 head、部署前备份、激活回执、上一版/回滚目标）；`.139` 与 `.140` 无迁移（DB `0017`），`.141` 应用 `0017 → 0018`，`.142` 与 `.143` 无迁移（DB `0018`）。
-- `0.3.108` 是历史冻结基线；`.109` 仅有间接记录，`.110`–`.116` 均有直接部署收据；`.117` 有 release 目录与部署前备份、未找到自身激活收据；`.118` 为本次直接部署。`.112` 包含 #59 C13 账户口径修正与 #61 README；`.113`–`.115` 为同日“曾失败”标记修正；`.116` 包含 #65 health/基准口径与 #66 容器告警修复；`.117` 包含 #72 correctness batch 1；`.118` 包含 #74 日历收益窗口/OHLC 校验与 #73 评分文档。
+- `0.3.108` 是历史冻结基线；`.109` 仅有间接记录，`.110`–`.116` 均有直接部署收据；`.117` 有 release 目录与部署前备份、未找到自身激活收据；`.118` 有直接部署记录。`.112` 包含 #59 C13 账户口径修正与 #61 README；`.113`–`.115` 为同日“曾失败”标记修正；`.116` 包含 #65 health/基准口径与 #66 容器告警修复；`.117` 包含 #72 correctness batch 1；`.118` 包含 #74 日历收益窗口/OHLC 校验与 #73 评分文档。
 - 更早的同日版本链见 [`app/deploy/RELEASE-NOTES-2026-11-24-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-11-24-zh-CN.md)；历史版本 `.143` 见 [`app/deploy/RELEASE-NOTES-2026-12-08-0.3.143-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-08-0.3.143-zh-CN.md)；相邻版本见 [`RELEASE-NOTES-2026-12-07-0.3.142-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-07-0.3.142-zh-CN.md) 与 [`RELEASE-NOTES-2026-12-07-0.3.141-zh-CN.md`](app/deploy/RELEASE-NOTES-2026-12-07-0.3.141-zh-CN.md)。
 
 [^freeze]: 冻结起点保持 2026-11-25 11:03 CST；2026-11-24 记录为 `.105`–`.111` 混合版本日，2026-11-25 为 `.112`–`.118` 混合版本日；`.121`–`.123` 于 2026-11-28、`.124`–`.126` 于 2026-11-29、`.127`–`.128` 于 2026-11-30 激活；`.129`–`.140` 于 2026-12-06 激活；`.141` 与 `.142` 于 2026-12-07 激活；`.143` 于 2026-12-08 激活。
@@ -333,11 +314,9 @@ npm run smoke    # Playwright 冒烟（需要可登录的真实数据库）
   `QP_SIGNALS_NOTIFY_MODE`（代码与 `CHAIN-SHADOW-RUNBOOK.md` 一致）。runbook 已改为
   列出这三类；运维/健康通知仍由 `QP_NOTIFY_MODE=shadow` 保持 shadow。
 
-## 9. 不能确认
+## 9. 记录范围
 
-1. **#56 的部署验收**：`0.3.109` 仍只有间接记录；其代码已进入 `.110`，但没有自身收据。
-2. **#59 的部署状态**：已随 `0.3.112` 部署，收据见 `qp-c13-readme-deploy-20261125/`。
-3. **更早 PR 的版本归属**：PR #20–#52 中，已核对到直接收据的有 #44（`0.3.103`）、#46（`0.3.104`）、#47（`0.3.105`）、#48（`0.3.106`）；其余未逐条核对到发布版本。
-4. **测试数量与覆盖率的最新实测值**：本文档未运行测试；收据中的数字属于各次发布时点；`ARCHITECTURE.md` §6 的测试数字是 2026-11-21 的记录，`app/README.md` 的覆盖率门槛 80% 与 CI 配置的 85% 不一致。
-5. **仓库自身的开源/授权状态**：根目录没有 LICENSE 文件。
-6. **远端仓库是否对外公开**：`origin` 为 `https://github.com/topboyshen/quant-platform.git`，可见性未核实。
+- #56 的 `0.3.109` 版本仅见于后续收据，尚未找到该版本自己的激活记录。
+- PR #20–#52 中，已有直接收据的包括 #44、#46、#47 和 #48。其余版本归属尚未逐条核实。
+- 测试数与覆盖率对应各发布时点。复查具体提交时请查看对应的 CI 运行记录。
+- 仓库根目录没有 LICENSE 文件，使用第三方快照前请查看各自的许可证。
