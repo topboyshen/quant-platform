@@ -351,7 +351,10 @@ def cmd_signals_rule_shadow(a) -> int:
     cutoff = shadow.closed_through(now, until)
     with session_scope() as s:
         if a.outcomes:
-            out = rule_shadow.collect(s, as_of=cutoff)
+            if getattr(a, "replay", False):
+                out = rule_shadow.collect(s, as_of=cutoff, rule_version=rule_shadow.V2_REPLAY_RULE)
+            else:
+                out = rule_shadow.collect(s, as_of=cutoff)
             if until and cutoff != until:
                 out["requested_as_of"] = until.isoformat()
             out["ok"] = rule_shadow.collection_ok(out)
@@ -367,7 +370,7 @@ def cmd_signals_rule_shadow(a) -> int:
             if day > shadow.closed_through(now):
                 out = {"day": day.isoformat(), "ok": False, "blocked": "session_not_closed"}
             else:
-                out = rule_shadow.generate(s, day=day)
+                out = rule_shadow.generate(s, day=day, manual_replay=True)
                 out["ok"] = rule_shadow.generation_ok(out)
                 if not out["ok"]:
                     s.rollback()
@@ -634,11 +637,12 @@ def main(argv: list[str] | None = None) -> int:
     oe.add_argument("--markdown", action="store_true")
     oe.add_argument("--out", default=None)
     oe.set_defaults(fn=cmd_signals_outcomes_explain)
-    rs = sg.add_parser("rule-shadow")
+    rs = sg.add_parser("rule-shadow", description="Manual scans and backfills write to qp-swing.v2.replay.")
     rs.add_argument("--date", default=None)
     rs.add_argument("--since", default=None)
     rs.add_argument("--until", default=None)
     rs.add_argument("--outcomes", action="store_true")
+    rs.add_argument("--replay", action="store_true", help="with --outcomes, settle manual replay samples only")
     rs.set_defaults(fn=cmd_signals_rule_shadow)
     rr = sg.add_parser("rotation-shadow")
     rr.add_argument("--seed-bars", default=None)

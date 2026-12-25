@@ -384,7 +384,11 @@ def rule_shadow_job(ctx: JobContext) -> dict:
                 }
         publication = session.begin_nested() if eod_id is not None else None
         out = rule_shadow.generate(
-            session, day=today, eod_run_id=eod_id, generation_job_id=ctx.run_id if ctx.trigger == "timer" else None
+            session,
+            day=today,
+            eod_run_id=eod_id,
+            generation_job_id=ctx.run_id if ctx.trigger == "timer" else None,
+            manual_replay=ctx.trigger != "timer",
         )
         if not out.get("blocked") and not rule_shadow.generation_ok(out):
             out["blocked"] = "rule_shadow_incomplete_coverage"

@@ -42,6 +42,9 @@ from qp.signals.shadow_quotes import Series, SettlementWindow, fetch_series, sel
 from qp.signals.universe import TARGETS, Target
 
 V2_RULE = "qp-swing.v2"
+# Rule version is part of both the unique signal key and the cooldown lookup.
+# Replays must never claim a future timer's key, even on the same decision day.
+V2_REPLAY_RULE = f"{V2_RULE}.replay"
 V2_SIGNAL_TYPE = "volume_breakout_ma60_2x"
 V2_VOLUME_RATIO = 2.0
 COOLDOWN_SESSIONS = 5
@@ -154,8 +157,11 @@ def generate(
     frames: dict[str, list[Any]] | None = None,
     targets: Sequence[Target] = TARGETS,
     rule_version: str = V2_RULE,
+    manual_replay: bool = False,
 ) -> dict[str, Any]:
     """Insert one day's v2 signals (idempotent, 5-session cooldown per code)."""
+    if manual_replay and rule_version == V2_RULE:
+        rule_version = V2_REPLAY_RULE
     fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
     gated = eod_run_id is not None
     if eod_run_id is None:  # Offline backfills and jobs with gates disabled.
@@ -172,6 +178,7 @@ def generate(
     )
     summary: dict[str, Any] = {
         "day": day.isoformat(),
+        "rule_version": rule_version,
         "expected": len(targets),
         "checked": 0,
         "triggered": 0,
@@ -187,7 +194,7 @@ def generate(
     # Both MA60 values must use consecutive sessions, even if a source dropped
     # a malformed interior quote and still returned hundreds of older rows.
     window = []
-    if gated:
+    if gated or manual_replay:
         window = list_open_days(
             session, start=day - dt.timedelta(days=120), end=day, limit=MA_LONG + 1, descending=True
         )[::-1]
@@ -239,7 +246,7 @@ def generate(
         )
         if session.execute(stmt).first() is not None:
             summary["inserted"] += 1
-    if gated and not generation_ok(summary):
+    if (gated or manual_replay) and not generation_ok(summary):
         summary["blocked"] = "rule_shadow_incomplete_coverage"
         return summary
     if gated:
@@ -294,30 +301,15 @@ def backfill(
     until: dt.date | None = None,
     fetcher: Any | None = None,
     targets: Sequence[Target] = TARGETS,
-    rule_version: str = V2_RULE,
+    rule_version: str = V2_REPLAY_RULE,
 ) -> dict[str, Any]:
-    """Fetch bars once and replay every open day in the range."""
+    """Replay complete sessions in an isolated namespace, atomically across days."""
     until = until or now_cst().date()
-    fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
-    frames: dict[str, list[Any]] = {}
-    for target in targets:
-        try:
-            frames[target.code] = normalise_bars(fetcher.get(target.code).bars, as_of=until)
-        except Exception:
-            continue
-    days = list(
-        session.scalars(
-            select(TradingDay.date)
-            .where(
-                TradingDay.origin == "qp",
-                TradingDay.is_open.is_(True),
-                TradingDay.date >= since,
-                TradingDay.date <= until,
-            )
-            .order_by(TradingDay.date)
-        )
-    )
+    if rule_version == V2_RULE:
+        rule_version = V2_REPLAY_RULE
+    days = list_open_days(session, start=since, end=until)
     totals: dict[str, Any] = {
+        "rule_version": rule_version,
         "days": len(days),
         "checked": 0,
         "expected": len(days) * len(targets),
@@ -329,20 +321,46 @@ def backfill(
         "failed": 0,
         "details": [],
     }
-    for day in days:
-        out = generate(session, day=day, frames=frames, targets=targets, rule_version=rule_version)
-        for key in (
-            "checked",
-            "inserted",
-            "skipped_cooldown",
-            "no_bar",
-            "insufficient_history",
-            "invalid_volume",
-            "failed",
-        ):
-            totals[key] += out[key]
-        if out["inserted"]:
-            totals["details"].append({"day": out["day"], "inserted": out["inserted"]})
+    # A missing final weekday would be invisible to per-session checks.
+    if not days:
+        return {**totals, "blocked": "no_open_sessions"}
+    holes = weekday_gaps(session, start=since - dt.timedelta(days=1), as_of=until)
+    if holes:
+        return {
+            **totals,
+            "blocked": "rule_shadow_incomplete_calendar",
+            "calendar_holes": [day.isoformat() for day in holes[:DETAIL_LIMIT]],
+        }
+    fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
+    frames: dict[str, list[Any]] = {}
+    for target in targets:
+        try:
+            frames[target.code] = normalise_bars(fetcher.get(target.code).bars, as_of=until)
+        except Exception:
+            continue
+    with session.begin_nested() as replay:
+        for day in days:
+            out = generate(
+                session, day=day, frames=frames, targets=targets, rule_version=rule_version, manual_replay=True
+            )
+            for key in (
+                "checked",
+                "inserted",
+                "skipped_cooldown",
+                "no_bar",
+                "insufficient_history",
+                "invalid_volume",
+                "failed",
+            ):
+                totals[key] += out[key]
+            if not generation_ok(out):
+                replay.rollback()
+                totals.update(
+                    inserted=0, details=[], blocked=out["blocked"], failed_day=out["day"], issues=out["issues"]
+                )
+                break
+            if out["inserted"]:
+                totals["details"].append({"day": out["day"], "inserted": out["inserted"]})
     return totals
 
 
@@ -376,6 +394,35 @@ def collection_ok(result: dict[str, Any]) -> bool:
         and result.get("benchmark_ok") is True
         and not any(result.get(key) for key in ("failed", "waiting_data", "data_gap_count", "remaining"))
     )
+
+
+def entry_conflict(rows: Sequence[RuleShadowOutcome | dict[str, Any]]) -> bool:
+    """Compare the shared entry across horizons, including rows without an entry price."""
+    dates, prices, states = set(), set(), set()
+    for row in rows:
+        if isinstance(row, dict):
+            date, price, status, reason = row["entry_date"], row["entry_price"], row["fill_status"], row["fill_reason"]
+        else:
+            date, price, status, reason = row.entry_date, row.entry_price, row.fill_status, row.fill_reason
+        if date is not None:
+            dates.add(date)
+        if price is not None:
+            if not math.isfinite(price) or price <= 0:
+                return True
+            prices.add(_stored_price(price))
+        # A sealed exit proves ownership. A missing exit quote says nothing
+        # about the purchase, and legacy rows may lack a stored price.
+        if status == "filled" or reason == "limit_down_no_executable_liquidity":
+            states.add("entered")
+        elif status == "unfilled" and (
+            reason
+            in ("limit_up_no_executable_liquidity", "suspended_or_no_next_session_bar", "notional_below_one_board_lot")
+            or (reason or "").startswith("entry_bar_invalid:")
+        ):
+            states.add("not_entered")
+        elif status == "uncertain" and reason in ("queue_uncertain", "price_basis_conflict"):
+            states.add("uncertain")
+    return len(dates) > 1 or len(prices) > 1 or len(states) > 1
 
 
 def _persist(session: Session, rows: list[dict[str, Any]]) -> dict[int, str]:
@@ -423,6 +470,7 @@ def collect(
     fetcher = fetcher or KlineFetcher(days=DEFAULT_HISTORY_DAYS)
     candidates = _incomplete_samples(session, as_of=as_of, rule_version=rule_version)
     summary: dict[str, Any] = {
+        "rule_version": rule_version,
         "checked": 0,
         "inserted": 0,
         "due": 0,
@@ -571,6 +619,26 @@ def collect(
                 benchmark_rejections=benchmark.rejections,
                 data_gaps=gaps,
             )
+            if outcomes:
+                # A concurrent retry can have settled another horizon while quotes
+                # were in flight. Serialize writers before checking the final facts.
+                session.execute(select(RuleShadowSignal.id).where(RuleShadowSignal.id == signal.id).with_for_update())
+                recorded = session.scalars(
+                    select(RuleShadowOutcome).where(
+                        RuleShadowOutcome.signal_id == signal.id, RuleShadowOutcome.horizon_sessions.in_(HORIZONS)
+                    )
+                )
+                if entry_conflict([*recorded, *outcomes]):
+                    gaps.extend(
+                        {
+                            "horizon": row["horizon_sessions"],
+                            "date": entry.isoformat(),
+                            "sides": ["entry"],
+                            "reason": "target_entry_conflict",
+                        }
+                        for row in outcomes
+                    )
+                    outcomes = []
             for gap in gaps:
                 gap.update({"decision_id": signal.id, "code": signal.code})
             all_gaps.extend(gaps)

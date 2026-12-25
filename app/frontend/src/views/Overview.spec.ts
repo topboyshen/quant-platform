@@ -27,3 +27,22 @@ it.each([
     wrapper.unmount()
   }
 })
+
+it('describes a missing scheduled comparison and incomplete score details', async () => {
+  vi.mocked(api).mockResolvedValueOnce({
+    generated_at: new Date().toISOString(),
+    modules: { research: {
+      available: true, status: 'warning', gaps: ['research_compare_missing', 'score_5d_incomplete', 'score_20d_incomplete'],
+    } },
+    same_day_failures: [], pending: [], recent_quality: [],
+  })
+  const wrapper = mount(Overview)
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('缺少当日定时研究比对记录')
+    expect(wrapper.text()).toContain('5 日评分明细未通过完整性检查')
+    expect(wrapper.text()).toContain('20 日评分明细未通过完整性检查')
+  } finally {
+    wrapper.unmount()
+  }
+})

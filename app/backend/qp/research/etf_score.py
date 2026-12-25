@@ -95,37 +95,8 @@ def _number(value: Any) -> float | None:
     return number
 
 
-def validate(payload: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        raise ScorePayloadError("payload_not_object")
-    version = str(payload.get("model_version") or "").strip()
-    if not version or len(version) > 64:
-        raise ScorePayloadError("bad_model_version")
-    model_sha = str(payload.get("model_sha256") or "").strip().lower()
-    if not HEX64.match(model_sha):
-        raise ScorePayloadError("bad_model_sha256")
-    text_sha = str(payload.get("model_text_sha256") or "").strip().lower()
-    if text_sha and not HEX64.match(text_sha):
-        raise ScorePayloadError("bad_model_text_sha256")
-    universe = str(payload.get("universe") or "").strip()
-    if universe != UNIVERSE:
-        raise ScorePayloadError("bad_universe")
-    cutoff = _date(payload.get("data_cutoff"), "data_cutoff")
-    if cutoff > now_cst().date():
-        raise ScorePayloadError("data_cutoff_in_future")
-    train_start = _date(payload.get("train_start"), "train_start")
-    train_end = _date(payload.get("train_end"), "train_end")
-    if train_start > train_end:
-        raise ScorePayloadError("bad_train_window")
-    if train_end > cutoff:
-        raise ScorePayloadError("train_end_after_cutoff")
-    horizon = payload.get("label_horizon")
-    if isinstance(horizon, bool) or not isinstance(horizon, int) or not 1 <= horizon <= 250:
-        raise ScorePayloadError("bad_label_horizon")
-    snapshot = str(payload.get("data_master_snapshot") or "").strip()
-    if not snapshot or len(snapshot) > 64:
-        raise ScorePayloadError("bad_data_master_snapshot")
-    scores = payload.get("scores")
+def validate_scores(scores: Any) -> list[dict[str, Any]]:
+    """Enforce the same universe, eligibility and ranking for imports and stored snapshots."""
     if not isinstance(scores, list) or not scores:
         raise ScorePayloadError("scores_missing")
     clean: list[dict[str, Any]] = []
@@ -178,6 +149,40 @@ def validate(payload: dict[str, Any]) -> dict[str, Any]:
         raise ScorePayloadError("fewer_than_8_eligible")
     if sorted(ranks) != list(range(1, eligible + 1)):
         raise ScorePayloadError("ranks_not_contiguous")
+    return clean
+
+
+def validate(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ScorePayloadError("payload_not_object")
+    version = str(payload.get("model_version") or "").strip()
+    if not version or len(version) > 64:
+        raise ScorePayloadError("bad_model_version")
+    model_sha = str(payload.get("model_sha256") or "").strip().lower()
+    if not HEX64.match(model_sha):
+        raise ScorePayloadError("bad_model_sha256")
+    text_sha = str(payload.get("model_text_sha256") or "").strip().lower()
+    if text_sha and not HEX64.match(text_sha):
+        raise ScorePayloadError("bad_model_text_sha256")
+    universe = str(payload.get("universe") or "").strip()
+    if universe != UNIVERSE:
+        raise ScorePayloadError("bad_universe")
+    cutoff = _date(payload.get("data_cutoff"), "data_cutoff")
+    if cutoff > now_cst().date():
+        raise ScorePayloadError("data_cutoff_in_future")
+    train_start = _date(payload.get("train_start"), "train_start")
+    train_end = _date(payload.get("train_end"), "train_end")
+    if train_start > train_end:
+        raise ScorePayloadError("bad_train_window")
+    if train_end > cutoff:
+        raise ScorePayloadError("train_end_after_cutoff")
+    horizon = payload.get("label_horizon")
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or not 1 <= horizon <= 250:
+        raise ScorePayloadError("bad_label_horizon")
+    snapshot = str(payload.get("data_master_snapshot") or "").strip()
+    if not snapshot or len(snapshot) > 64:
+        raise ScorePayloadError("bad_data_master_snapshot")
+    clean = validate_scores(payload.get("scores"))
     return {
         "model_version": version,
         "model_sha256": model_sha,

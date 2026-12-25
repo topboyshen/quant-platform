@@ -161,7 +161,8 @@ v2 先以影子方式并行，**不改变实盘决策与通知**。
 - 规则：`qp-swing.v2` = 收盘上穿 MA60，成交量 ≥ 2× 20 日均量；同标的 5 个交易日内只记一次。
 - 表：`signals.rule_shadow_signal` / `rule_shadow_outcome`（migration `0015`），与 `target_decision`、记录链、通知完全隔离。
 - 交易日 15:37 运行 `signals.rule_shadow`。16:00 核对当日收盘批次，已完整扫描则记录 `already_covered` 与首轮任务编号，否则重新扫描一次。16:17 运行 `signals.rule_shadow_outcomes`。
-- 手工：`qp signals rule-shadow --date YYYY-MM-DD`；回填 `--since 2026-10-19`；结果 `--outcomes`。
+- 手工运行 `qp signals rule-shadow --date YYYY-MM-DD` 或使用 `--since YYYY-MM-DD --until YYYY-MM-DD` 回填。两种方式都要求最近 61 个开市日的行情完整，写入独立的 `qp-swing.v2.replay`，与自动样本分开计算冷却期。旧样本保持原版本。
+- `qp signals rule-shadow --outcomes` 结算定时样本，追加 `--replay` 只结算手工回放。若不同期限的入场事实矛盾，暂停写入冲突结果并记录 `target_entry_conflict`。
 - 页面：信号 → 规则影子；API `/api/signals/rule-shadow`。
 - 晋级：成熟样本 ≥30、5/10 日超额中位数为正、胜率 >50%，且 2024-09-24 类事件单独标注后仍为正；不达标淘汰，不直接上 live。
 

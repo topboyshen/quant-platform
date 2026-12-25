@@ -209,7 +209,16 @@ const BUSINESS_MODULES = [
   { key: 'research', label: 'ETF 研究' },
 ]
 const RESEARCH_GAPS: Record<string, string> = {
-  research_compare_missing: '缺少研究比对记录',
+  research_compare_missing: '缺少当日定时研究比对记录',
+  research_compare_unscheduled: '定时研究比对早于计划时间',
+  score_5d_missing: '缺少 5 日评分快照',
+  score_20d_missing: '缺少 20 日评分快照',
+  score_5d_stale: '5 日评分快照已过期',
+  score_20d_stale: '20 日评分快照已过期',
+  score_5d_cutoff: '5 日评分日期与交易日不符',
+  score_20d_cutoff: '20 日评分日期与交易日不符',
+  score_5d_incomplete: '5 日评分明细未通过完整性检查',
+  score_20d_incomplete: '20 日评分明细未通过完整性检查',
   research_compare_stale: '研究比对记录已过期',
   research_compare_failed: '研究比对任务执行失败',
   research_compare_incomplete: '研究比对任务尚未完成',

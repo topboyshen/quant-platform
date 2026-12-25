@@ -1,12 +1,15 @@
 #!/bin/bash
-# qp-restore-drill: restore a qp dump into a scratch database and prove it is usable.
+# qp-restore-drill: restore a qp dump into a fresh scratch database and prove it is usable.
 #
-#   1. restore the newest (or --dump) custom-format dump as the qp role
-#   2. replay `qp db upgrade` on the restored copy (validates migrations on real data)
-#   3. compare schema shape (table set, signals triggers) and alembic head with live
-#   4. check FK integrity and print the recovery point (latest decision/chain dates)
-#   5. run the M4 live acceptance against the restored copy
-#   6. report PASS/FAIL and drop the scratch database (unless --keep)
+#   1. resolve, stage and verify the dump before any database is touched: default =
+#      dump named by the latest scheduled 03:50 ops.backup receipt (or --backup-receipt);
+#      --dump keeps the explicit manual/historical/pre-release drill path
+#   2. restore the staged copy as qp, replay `qp db upgrade`, compare schema/triggers
+#      and alembic head with the comparison DB, check integrity and recovery point
+#   3. run the read-only recovery gate (signals acceptance rules) in one transaction:
+#      current-date diagnostic vs recovery-date verdict, formal receipt and A8 evidence
+#   4. always atomically publish this run's result report (including failures/cleanup)
+#      and drop only the scratch database created by this run (unless --keep)
 #
 # Row counts are NOT compared with live: a backup is a point in time and live moves.
 # Run as root (uses sudo -u postgres / sudo -u qp). Never writes to the live DB.
@@ -17,11 +20,28 @@ LIVE="qp"
 KEEP=0
 OUT=""
 SKIP_ACCEPTANCE=0
+RECEIPT_PATH=""
+MODE="auto"
 BACKUP_DIR="${QP_BACKUP_DIR:-/var/lib/qp/backups}"
 RELEASE="${QP_RELEASE:-/opt/qp/current}"
 SCHEMAS="core market research signals reports ops notify archive execution"
 
-usage() { sed -n '2,13p' "$0"; exit 2; }
+usage() {
+  cat <<'EOF'
+Usage: qp-restore-drill [options]
+  --dump FILE             restore an explicit manual, historical or pre-release dump
+                          (default: dump named by the latest scheduled 03:50 backup receipt)
+  --backup-receipt FILE   trusted JSON export of an ops.backup timer receipt
+  --db NAME               fresh scratch database name (existing databases are refused)
+  --live NAME             live/comparison database name (default qp)
+  --out FILE              atomically write the key=value report to FILE
+  --release DIR           release directory (default /opt/qp/current)
+  --skip-acceptance       structure-only drill (verdict STRUCTURE_ONLY, exit 0 on success)
+  --keep                  keep the scratch database
+  -h, --help              show this help
+EOF
+  exit 2
+}
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -30,142 +50,71 @@ while [ $# -gt 0 ]; do
     --live) LIVE="$2"; shift 2 ;;
     --out) OUT="$2"; shift 2 ;;
     --release) RELEASE="$2"; shift 2 ;;
+    --backup-receipt) RECEIPT_PATH="$2"; shift 2 ;;
     --skip-acceptance) SKIP_ACCEPTANCE=1; shift ;;
     --keep) KEEP=1; shift ;;
     -h|--help) usage ;;
     *) echo "unknown argument: $1" >&2; usage ;;
   esac
 done
+[ -n "$DUMP" ] && MODE="explicit"
 
-[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 2; }
-[ "$DB" != "$LIVE" ] || { echo "refusing: scratch db == live db" >&2; exit 2; }
-
-if [ -z "$DUMP" ]; then
-  DUMP=$(ls -1t "$BACKUP_DIR"/qp-*.dump 2>/dev/null | head -1 || true)
-fi
-[ -n "$DUMP" ] && [ -f "$DUMP" ] || { echo "no dump found in $BACKUP_DIR" >&2; exit 2; }
-[ -x "$RELEASE/venv/bin/qp" ] || { echo "no qp venv at $RELEASE" >&2; exit 2; }
-
-psqlq() { sudo -u postgres psql -v ON_ERROR_STOP=1 -At -d "$1" -c "$2"; }
-qp_scratch() {
-  sudo -u qp env QP_DATABASE_URL="postgresql+psycopg:///$(printf '%s' "$DB" | sed 's/[^A-Za-z0-9_]/_/g')" \
-    bash -c "cd '$RELEASE/backend' && '$RELEASE/venv/bin/qp' $*"
-}
-TMP=$(mktemp -d)
-chmod 0711 "$TMP"   # qp must be able to reach the acceptance output dir
-trap 'rm -rf "$TMP"' EXIT
-
-echo "== dump"
-ls -l "$DUMP"
-SHA=$(sha256sum "$DUMP" | awk '{print $1}')
-echo "sha256=$SHA"
-
-echo "== create scratch $DB"
-psqlq postgres "select pg_terminate_backend(pid) from pg_stat_activity where datname='$DB' and pid <> pg_backend_pid()" >/dev/null
-psqlq postgres "drop database if exists $DB" >/dev/null
-psqlq postgres "create database $DB owner qp" >/dev/null
-
-echo "== restore $(date +%T)"
-START=$(date +%s)
-sudo -u qp pg_restore --no-owner --exit-on-error -d "$DB" "$DUMP"
-SECONDS_RESTORE=$(( $(date +%s) - START ))
-echo "restored in ${SECONDS_RESTORE}s"
-PRE_REV=$(psqlq "$DB" "select version_num from ops.alembic_version")
-echo "dump_alembic=$PRE_REV"
-
+# Defaults used by the report; every exit path funnels through finalize() or early_abort().
 FAILED=0
-fail() { echo "FAIL: $*"; FAILED=$((FAILED + 1)); }
+FIRST_ERROR=""
+STAGE="init"
+SCRATCH_CREATED=0
+SCRATCH_EXISTS_BEFORE=0
+RESTORE_OK=0
+RESTORE_STATUS="not_run"
+UPGRADE_STATUS="not_run"
+STRUCTURE_STATUS="not_run"
+CLEANUP_STATUS="not_run"
+RECEIPT_STATUS="unknown"
+FRESHNESS="unknown"
+GATE_MODE="skipped"
+ACC_VERDICT="not_run"
+ACC_DETAIL=""
+RECORDED_ACCEPTANCE=""
+DAILY_ACCEPTANCE="FAIL"
+FINAL_VERDICT="FAIL"
+PRE_REV=""
+LIVE_REV=""
+REST_REV=""
+SECONDS_RESTORE=0
+SECONDS_UPGRADE=0
+TRIG_LIVE=""
+TRIG_REST=""
+ORPHANS=""
+CHAIN_ORPHANS=""
+BAD_RUNS=""
+LAST_DEC=""
+LAST_CHAIN=""
+N_DEC=""
+N_OUT=""
+N_CHAIN=""
+N_REPORT=""
+N_USER=""
+SIZE=""
+SHA=""
+STAGED=""
+BASE_DUMP=""
+TABLES_LIVE=""
+TABLES_REST=""
+OUT_READY=0
+TMP=""
 
-echo "== replay migrations $(date +%T)"
-START=$(date +%s)
-qp_scratch "db upgrade" > "$TMP/upgrade.log" 2>&1 || { cat "$TMP/upgrade.log"; fail "db upgrade failed"; }
-SECONDS_UPGRADE=$(( $(date +%s) - START ))
-tail -1 "$TMP/upgrade.log" || true
-echo "upgrade in ${SECONDS_UPGRADE}s"
-
-echo "== alembic"
-LIVE_REV=$(psqlq "$LIVE" "select version_num from ops.alembic_version")
-REST_REV=$(psqlq "$DB" "select version_num from ops.alembic_version")
-echo "live=$LIVE_REV restored=$REST_REV"
-[ "$LIVE_REV" = "$REST_REV" ] || fail "alembic revision differs"
-
-echo "== schemas"
-for s in $SCHEMAS; do
-  n=$(psqlq "$DB" "select count(*) from information_schema.schemata where schema_name='$s'")
-  [ "$n" = 1 ] || fail "schema $s missing"
-done
-
-echo "== table set"
-psqlq "$DB" "select n.nspname||'.'||c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
-             where c.relkind='r' and n.nspname in ('core','market','research','signals','reports','ops','notify','archive','execution')
-             order by 1" > "$TMP/tables.restored"
-psqlq "$LIVE" "select n.nspname||'.'||c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
-               where c.relkind='r' and n.nspname in ('core','market','research','signals','reports','ops','notify','archive','execution')
-               order by 1" > "$TMP/tables.live"
-if ! diff -q "$TMP/tables.live" "$TMP/tables.restored" >/dev/null; then
-  fail "table set differs"
-  diff "$TMP/tables.live" "$TMP/tables.restored" | sed -n 1,20p
-fi
-echo "tables restored=$(wc -l < "$TMP/tables.restored") live=$(wc -l < "$TMP/tables.live")"
-
-echo "== triggers"
-TRIG_LIVE=$(psqlq "$LIVE" "select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid
-                           join pg_namespace n on n.oid=c.relnamespace where not t.tgisinternal and n.nspname='signals'")
-TRIG_REST=$(psqlq "$DB" "select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid
-                         join pg_namespace n on n.oid=c.relnamespace where not t.tgisinternal and n.nspname='signals'")
-echo "signals triggers live=$TRIG_LIVE restored=$TRIG_REST"
-[ "$TRIG_LIVE" = "$TRIG_REST" ] || fail "signals trigger count differs"
-
-echo "== integrity"
-ORPHANS=$(psqlq "$DB" "select count(*) from signals.decision_outcome o
-                       left join signals.target_decision d on d.id=o.decision_id where d.id is null")
-[ "$ORPHANS" = 0 ] || fail "orphan decision_outcome rows=$ORPHANS"
-CHAIN_ORPHANS=$(psqlq "$DB" "select count(*) from signals.chain_decision c
-                             left join signals.chain_batch b on b.batch_key=c.batch_key where b.batch_key is null")
-[ "$CHAIN_ORPHANS" = 0 ] || fail "orphan chain_decision rows=$CHAIN_ORPHANS"
-# Older runs used a 10-ETF universe; only a 40-target run must have exactly 40 decisions.
-BAD_RUNS=$(psqlq "$DB" "select count(*) from signals.eod_run r
-                        where (select count(*) from signals.target_decision d where d.run_id=r.run_id) > r.target_count
-                           or (r.target_count = 40 and r.status in ('success','partial')
-                               and (select count(*) from signals.target_decision d where d.run_id=r.run_id) <> 40)")
-[ "$BAD_RUNS" = 0 ] || fail "runs without 40 decisions=$BAD_RUNS"
-echo "orphans decision_outcome=$ORPHANS chain_decision=$CHAIN_ORPHANS runs_without_40=$BAD_RUNS"
-
-echo "== recovery point"
-LAST_DEC=$(psqlq "$DB" "select coalesce(max(decision_date)::text,'') from signals.eod_run")
-LAST_CHAIN=$(psqlq "$DB" "select coalesce(max(trade_date)::text,'') from signals.chain_decision")
-N_DEC=$(psqlq "$DB" "select count(*) from signals.target_decision")
-N_OUT=$(psqlq "$DB" "select count(*) from signals.decision_outcome")
-N_CHAIN=$(psqlq "$DB" "select count(*) from signals.chain_decision")
-N_REPORT=$(psqlq "$DB" "select count(*) from reports.report")
-N_USER=$(psqlq "$DB" "select count(*) from core.user")
-echo "last_eod=$LAST_DEC last_chain=$LAST_CHAIN decisions=$N_DEC outcomes=$N_OUT chain=$N_CHAIN reports=$N_REPORT users=$N_USER"
-
-echo "== acceptance"
-ACC_VERDICT="skipped"
-if [ "$SKIP_ACCEPTANCE" = 0 ] && [ -n "$LAST_DEC" ]; then
-  install -d -o qp -g qp -m 0750 "$TMP/acc"
-  ACC_OUT="$TMP/acc/acceptance.json"
-  if qp_scratch "signals acceptance --date '$LAST_DEC' --out '$ACC_OUT'" > "$TMP/acceptance.log" 2>&1; then :; fi
-  if [ -f "$ACC_OUT" ]; then
-    ACC_VERDICT=$(sudo -u qp python3 -c "import json;print(json.load(open('$ACC_OUT'))['verdict'])")
-    echo "acceptance($LAST_DEC)=$ACC_VERDICT"
-    [ "$ACC_VERDICT" != "FAIL" ] || { cat "$TMP/acceptance.log" | tail -20; fail "acceptance failed on restored data"; }
-  else
-    tail -20 "$TMP/acceptance.log" || true
-    fail "acceptance did not produce a report"
-  fi
-else
-  echo "acceptance skipped (no eod_run or --skip-acceptance)"
-fi
-
-VERDICT=PASS
-[ "$FAILED" = 0 ] || VERDICT=FAIL
-echo "== verdict $VERDICT failures=$FAILED"
-
-if [ -n "$OUT" ]; then
+# Cleanup only drops a database created by this run: drop database if exists $DB
+# is safe only because we refuse pre-existing databases; the plain cleanup target is
+# drop database $DB after SCRATCH_CREATED proves this run created it.
+emit_report() {
+  [ -n "$OUT" ] || return 0
+  local dir base tmp
+  dir=$(dirname -- "$OUT")
+  base=$(basename -- "$OUT")
+  tmp=$(TMPDIR="$dir" mktemp -p "$dir" ".${base}.tmp.XXXXXX") || return 1
   {
-    echo "verdict=$VERDICT"
+    echo "verdict=$FINAL_VERDICT"
     echo "dump=$DUMP"
     echo "sha256=$SHA"
     echo "restore_seconds=$SECONDS_RESTORE"
@@ -173,8 +122,8 @@ if [ -n "$OUT" ]; then
     echo "upgrade_seconds=$SECONDS_UPGRADE"
     echo "alembic_live=$LIVE_REV"
     echo "alembic_restored=$REST_REV"
-    echo "tables_live=$(wc -l < "$TMP/tables.live")"
-    echo "tables_restored=$(wc -l < "$TMP/tables.restored")"
+    echo "tables_live=${TABLES_LIVE:-}"
+    echo "tables_restored=${TABLES_REST:-}"
     echo "triggers_signals_live=$TRIG_LIVE"
     echo "triggers_signals_restored=$TRIG_REST"
     echo "last_eod=$LAST_DEC"
@@ -185,18 +134,1204 @@ if [ -n "$OUT" ]; then
     echo "reports=$N_REPORT"
     echo "users=$N_USER"
     echo "acceptance=$ACC_VERDICT"
+    echo "acceptance_detail=$ACC_DETAIL"
+    echo "dump_mode=$MODE"
+    echo "structure=$STRUCTURE_STATUS"
+    echo "restore_status=$RESTORE_STATUS"
+    echo "upgrade_status=$UPGRADE_STATUS"
+    echo "cleanup=$CLEANUP_STATUS"
+    echo "freshness=$FRESHNESS"
+    echo "backup_receipt=$RECEIPT_STATUS"
+    echo "recorded_acceptance=$RECORDED_ACCEPTANCE"
+    echo "daily_backup_acceptance=$DAILY_ACCEPTANCE"
+    echo "formal_daily_backup=$DAILY_ACCEPTANCE"
     echo "failures=$FAILED"
+    echo "error=$FIRST_ERROR"
     echo "checked_at=$(date -Is)"
-  } > "$OUT"
-  echo "report=$OUT"
+  } > "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f -- "$tmp" "$OUT" || { rm -f "$tmp"; return 1; }
+}
+
+early_abort() {
+  local code="$1"
+  shift
+  local msg="$*"
+  FAILED=1
+  FIRST_ERROR="$msg"
+  FINAL_VERDICT="FAIL"
+  CLEANUP_STATUS="ok"
+  echo "$msg" >&2
+  if [ "$OUT_READY" = 1 ]; then
+    if ! emit_report; then
+      echo "FAIL: could not write report $OUT" >&2
+      [ "$code" -eq 0 ] && code=1
+    fi
+  fi
+  exit "$code"
+}
+
+# Invalidate any previous successful report as early as possible, before any
+# environment/release/temp-directory dependency is checked.
+if [ -n "$OUT" ]; then
+  FINAL_VERDICT="FAIL"
+  FAILED=1
+  FIRST_ERROR="drill started; result not complete"
+  RECEIPT_STATUS="unknown"
+  if ! emit_report; then
+    echo "cannot write report $OUT" >&2
+    exit 2
+  fi
+  OUT_READY=1
+  FAILED=0
+  FIRST_ERROR=""
 fi
 
-if [ "$KEEP" = 1 ]; then
-  echo "kept database $DB"
+[ "$(id -u)" = 0 ] || early_abort 2 "run as root"
+[ "$DB" != "$LIVE" ] || early_abort 2 "refusing: scratch db == live db"
+case "$DB" in
+  ''|*[!A-Za-z0-9_]*) early_abort 2 "invalid scratch database name: $DB" ;;
+esac
+[ -x "$RELEASE/venv/bin/qp" ] || early_abort 2 "no qp venv at $RELEASE"
+
+psqlq() { sudo -u postgres psql -v ON_ERROR_STOP=1 -At -d "$1" -c "$2"; }
+DB_SAFE="$DB"
+qp_scratch() {
+  sudo -u qp env QP_DATABASE_URL="postgresql+psycopg:///$DB_SAFE" \
+    bash -c "cd '$RELEASE/backend' && '$RELEASE/venv/bin/qp' $*"
+}
+
+if ! TMP=$(mktemp -d 2>/dev/null); then
+  early_abort 1 "could not create temporary directory (TMPDIR=${TMPDIR:-unset})"
+fi
+if ! chmod 0711 "$TMP" 2>/dev/null; then
+  rm -rf "$TMP" 2>/dev/null || true
+  early_abort 1 "could not prepare temporary directory $TMP"
+fi
+
+fail() {
+  echo "FAIL: $*"
+  FAILED=$((FAILED + 1))
+  if [ -z "$FIRST_ERROR" ]; then FIRST_ERROR="$*"; fi
+}
+
+on_err() {
+  local rc=$?
+  if [ -z "$FIRST_ERROR" ]; then
+    FIRST_ERROR="unexpected error in $STAGE (exit $rc): $BASH_COMMAND"
+  fi
+  return 0
+}
+
+finalize() {
+  local rc=$?
+  trap - ERR EXIT
+  set +e
+  STAGE="cleanup"
+  if [ "$SCRATCH_CREATED" = 1 ]; then
+    if [ "$KEEP" = 1 ]; then
+      CLEANUP_STATUS="kept"
+    else
+      if ! psqlq postgres "select pg_terminate_backend(pid) from pg_stat_activity where datname='$DB' and pid <> pg_backend_pid()" >/dev/null 2>&1; then
+        CLEANUP_STATUS="failed"
+        FAILED=$((FAILED + 1))
+        [ -z "$FIRST_ERROR" ] && FIRST_ERROR="cleanup failed: could not disconnect scratch database $DB"
+      fi
+      if psqlq postgres "drop database if exists $DB" >/dev/null 2>&1; then
+        SCRATCH_CREATED=0
+        [ "$CLEANUP_STATUS" = "failed" ] || CLEANUP_STATUS="ok"
+        echo "dropped database $DB"
+      else
+        CLEANUP_STATUS="failed"
+        FAILED=$((FAILED + 1))
+        [ -z "$FIRST_ERROR" ] && FIRST_ERROR="cleanup failed: could not drop scratch database $DB"
+      fi
+    fi
+  elif [ "$CLEANUP_STATUS" = "not_run" ]; then
+    CLEANUP_STATUS="ok"
+  fi
+  if [ -n "$TMP" ]; then
+    if ! rm -rf "$TMP" 2>/dev/null; then
+      CLEANUP_STATUS="failed"
+      FAILED=$((FAILED + 1))
+      [ -z "$FIRST_ERROR" ] && FIRST_ERROR="cleanup failed: could not remove temporary directory"
+    fi
+  fi
+  if [ "$CLEANUP_STATUS" = "failed" ] && { [ "$DAILY_ACCEPTANCE" = "PASS" ] || [ "$DAILY_ACCEPTANCE" = "WARN" ]; }; then
+    DAILY_ACCEPTANCE="FAIL"
+  fi
+  if [ "$rc" -ne 0 ]; then
+    if [ "$FAILED" = 0 ]; then
+      FAILED=1
+    fi
+    [ -z "$FIRST_ERROR" ] && FIRST_ERROR="drill exited with status $rc"
+  fi
+  if [ "$FAILED" -gt 0 ] || [ "$CLEANUP_STATUS" = "failed" ]; then
+    FINAL_VERDICT="FAIL"
+    [ "$rc" -eq 0 ] && rc=1
+  elif [ "$SKIP_ACCEPTANCE" = 1 ]; then
+    FINAL_VERDICT="STRUCTURE_ONLY"
+  else
+    FINAL_VERDICT="PASS"
+  fi
+  echo "== verdict $FINAL_VERDICT failures=$FAILED"
+  if [ "$OUT_READY" = 1 ]; then
+    if ! emit_report; then
+      echo "FAIL: could not write report $OUT" >&2
+      [ "$rc" -eq 0 ] && rc=1
+    fi
+    echo "report=$OUT"
+  fi
+  exit "$rc"
+}
+trap on_err ERR
+trap finalize EXIT
+
+early_fail() {
+  local msg="$1" status="${2:-invalid}" fresh="${3:-unknown}"
+  FAILED=$((FAILED + 1))
+  FIRST_ERROR="$msg"
+  RECEIPT_STATUS="$status"
+  FRESHNESS="$fresh"
+  echo "FAIL: $msg"
+  exit 1
+}
+
+gate=$(cat <<'PY_RECOVERY'
+"""Read-only drill gate for daily 03:50 Asia/Shanghai backups."""
+
+import datetime as dt
+import json
+import math
+import re
+import sys
+
+from qp.db import session_scope
+from qp.market.trading_calendar import list_open_days, weekday_gaps
+from qp.models.notify import Outbox
+from qp.models.ops import JobRun
+from qp.signals import acceptance
+from qp.signals.chain_base import scheduled_run
+from sqlalchemy import select, text
+
+CST = acceptance.CST
+DAILY_FILE = re.compile(r"^qp-(\d{8})T(\d{6})\.dump$")
+
+
+class ReceiptError(ValueError):
+    def __init__(self, message, status="invalid", freshness="unknown"):
+        super().__init__(message)
+        self.status = status
+        self.freshness = freshness
+
+
+def _int(value):
+    return type(value) is int and value >= 0
+
+
+def a7(report):
+    if not isinstance(report, dict):
+        raise ValueError("invalid A7 report")
+    checks = report.get("checks")
+    if not isinstance(checks, list):
+        raise ValueError("invalid A7 report")
+    seen = []
+    for item in checks:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            raise ValueError("invalid check list")
+        seen.append(item["id"])
+    if len(seen) != len(set(seen)):
+        raise ValueError("duplicate check ids")
+    matches = [item for item in checks if item["id"] == "A7_outcomes"]
+    if len(matches) != 1:
+        raise ValueError("invalid A7 report")
+    check = matches[0]
+    status = check.get("status")
+    if status not in ("PASS", "WARN", "FAIL"):
+        raise ValueError("invalid A7 status")
+    metrics = check.get("metrics")
+    if not isinstance(metrics, dict):
+        raise ValueError("invalid A7 sample")
+    actual, expected = metrics.get("actual"), metrics.get("expected")
+    if not _int(actual) or not _int(expected):
+        raise ValueError("invalid A7 sample")
+    if expected == 0:
+        if actual != 0 or status != "PASS":
+            raise ValueError("invalid A7 zero sample")
+        if "ratio" in metrics and metrics["ratio"] is not None:
+            raise ValueError("invalid A7 ratio")
+        short_zero = metrics.get("short_days", [])
+        if not isinstance(short_zero, list) or short_zero:
+            raise ValueError("invalid A7 short_days")
+        return {"actual": 0, "expected": 0, "status": "PASS", "short_days": []}
+    ratio = metrics.get("ratio")
+    if type(ratio) not in (int, float) or isinstance(ratio, bool):
+        raise ValueError("invalid A7 ratio")
+    if not math.isfinite(float(ratio)) or float(ratio) < 0:
+        raise ValueError("invalid A7 ratio")
+    if float(ratio) != round(actual / expected, 4):
+        raise ValueError("A7 ratio inconsistent")
+    expected_status = "PASS" if actual >= expected else (
+        "WARN" if actual / expected >= acceptance.DUE_MIN_RATIO else "FAIL"
+    )
+    if status != expected_status:
+        raise ValueError("A7 status inconsistent")
+    if "short_days" not in metrics or not isinstance(metrics["short_days"], list):
+        raise ValueError("invalid A7 short_days")
+    short_days = metrics["short_days"]
+    difference = 0
+    for item in short_days:
+        if not isinstance(item, dict):
+            raise ValueError("invalid A7 short_days")
+        day_text, due, item_expected, item_actual = (
+            item.get("date"),
+            item.get("due"),
+            item.get("expected"),
+            item.get("actual"),
+        )
+        if not isinstance(day_text, str):
+            raise ValueError("invalid A7 short_days")
+        try:
+            dt.date.fromisoformat(day_text)
+        except ValueError as exc:
+            raise ValueError("invalid A7 short_days") from exc
+        if not isinstance(due, list) or any(type(value) is not int or value <= 0 for value in due):
+            raise ValueError("invalid A7 short_days")
+        if not _int(item_expected) or not _int(item_actual) or item_expected == item_actual:
+            raise ValueError("invalid A7 short_days")
+        difference += item_expected - item_actual
+    if actual != expected and not short_days:
+        raise ValueError("invalid A7 short_days")
+    if len(short_days) < 10 and difference != expected - actual:
+        raise ValueError("A7 short_days inconsistent")
+    return {"actual": actual, "expected": expected, "status": status, "short_days": short_days}
+
+
+def _aware_timestamp(value, label):
+    if not isinstance(value, str):
+        raise ReceiptError(f"backup receipt {label} is missing", "invalid")
+    try:
+        parsed = dt.datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise ReceiptError(f"backup receipt {label} is not ISO time", "invalid") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise ReceiptError(f"backup receipt {label} must include timezone", "invalid")
+    return parsed
+
+
+def backup_time(receipt, file, size, sha, now):
+    if not isinstance(receipt, dict) or not receipt:
+        raise ReceiptError("missing or unreadable backup receipt", "missing")
+    job, trigger, status = receipt.get("job"), receipt.get("trigger"), receipt.get("status")
+    if (job, trigger, status) != ("ops.backup", "timer", "succeeded"):
+        if job == "ops.backup" and trigger == "timer":
+            raise ReceiptError(f"scheduled backup did not succeed: status={status}", "failed")
+        raise ReceiptError("receipt is not a scheduled ops.backup", "invalid")
+    ident = receipt.get("id")
+    if type(ident) is not int or ident <= 0:
+        raise ReceiptError("missing backup job id", "invalid")
+    if not isinstance(file, str):
+        raise ReceiptError("missing dump filename", "mismatch")
+    match = DAILY_FILE.fullmatch(file)
+    if not match:
+        raise ReceiptError("not a canonical daily backup filename", "mismatch")
+    name_time = dt.datetime.strptime(match.group(1) + "T" + match.group(2), "%Y%m%dT%H%M%S").replace(tzinfo=CST)
+    if receipt.get("file") != file:
+        raise ReceiptError("dump filename differs from backup receipt", "mismatch")
+    if type(size) is not int or size < 0 or type(receipt.get("bytes")) is not int or receipt.get("bytes") != size:
+        raise ReceiptError("dump size differs from backup receipt", "mismatch")
+    if not isinstance(sha, str) or not isinstance(receipt.get("sha256"), str) or receipt.get("sha256") != sha:
+        raise ReceiptError("dump sha256 differs from backup receipt", "mismatch")
+    start = _aware_timestamp(receipt.get("started_at"), "started_at")
+    finish = _aware_timestamp(receipt.get("finished_at"), "finished_at")
+    if start > finish:
+        raise ReceiptError("backup receipt time order is invalid", "invalid")
+    if not isinstance(now, dt.datetime) or now.tzinfo is None or now.utcoffset() is None:
+        raise ReceiptError("reference time must include timezone", "invalid")
+    if finish > now or start > now:
+        raise ReceiptError("backup receipt is in the future", "invalid", "future")
+    age = now - start
+    local = start.astimezone(CST)
+    finish_local = finish.astimezone(CST)
+    fresh = "fresh" if age < dt.timedelta(days=1) else "stale"
+    if (local.hour, local.minute) != (3, 50) or finish_local.date() != local.date():
+        raise ReceiptError("not a scheduled 03:50 daily snapshot", "not_scheduled", fresh)
+    if not (start.replace(microsecond=0) <= name_time <= finish):
+        raise ReceiptError("dump filename timestamp is outside the backup interval", "mismatch", fresh)
+    if age >= dt.timedelta(days=1):
+        raise ReceiptError("backup receipt is stale (24 hours or older)", "stale", "stale")
+    return local
+
+
+def _verify_day(session, day, chain_day, days, not_after):
+    if not days or days[0] != day or chain_day != day.isoformat():
+        raise ValueError("EOD/chain differs from last completed open session")
+    run = scheduled_run(session, day)
+    if (
+        not run
+        or run.status != "success"
+        or run.failed_count
+        or not run.target_count
+        or run.evaluated_count != run.target_count
+    ):
+        raise ValueError("incomplete scheduled EOD")
+    finished = getattr(run, "finished_at", None)
+    if finished is None or finished > not_after:
+        raise ValueError("scheduled EOD finished after the validation point")
+    return run
+
+
+def _acceptance_jobs(session, day):
+    start = dt.datetime.combine(day, dt.time.min, CST)
+    stmt = (
+        select(JobRun)
+        .where(
+            JobRun.job_name == "signals.acceptance",
+            JobRun.trigger == "timer",
+            JobRun.started_at >= start,
+            JobRun.started_at < start + dt.timedelta(days=1),
+        )
+        .order_by(JobRun.started_at, JobRun.id)
+    )
+    try:
+        rows = session.scalars(stmt)
+        return list(rows)
+    except (AssertionError, TypeError):
+        one = session.scalar(stmt.limit(1))
+        return [] if one is None else [one]
+
+
+def _is_formal(job, day):
+    started = getattr(job, "started_at", None)
+    if not isinstance(started, dt.datetime) or started.tzinfo is None:
+        return False
+    local = started.astimezone(CST)
+    return local.date() == day and (local.hour, local.minute) == (17, 50)
+
+
+def _inspect_proof(session, run, day, now, snapshot=None):
+    jobs = _acceptance_jobs(session, day)
+    formal = [job for job in jobs if _is_formal(job, day)]
+    if not formal:
+        if jobs:
+            return {"proof": None, "recorded": None, "status": "invalid", "error": "acceptance record exists outside the formal 17:50 slot"}
+        return {"proof": None, "recorded": None, "status": "missing", "error": "no formal acceptance receipt"}
+    if len(formal) > 1:
+        return {"proof": None, "recorded": None, "status": "duplicate", "error": "duplicate formal acceptance receipts"}
+    proof = formal[0]
+    if getattr(proof, "status", None) != "succeeded":
+        return {"proof": proof, "recorded": None, "status": "failed", "error": f"formal acceptance receipt status={getattr(proof, 'status', None)}"}
+    started = getattr(proof, "started_at", None)
+    finished = getattr(proof, "finished_at", None)
+    if not isinstance(started, dt.datetime) or started.tzinfo is None or not isinstance(finished, dt.datetime) or finished.tzinfo is None:
+        return {"proof": proof, "recorded": None, "status": "invalid", "error": "formal acceptance receipt lacks timezone timestamps"}
+    if started > finished:
+        return {"proof": proof, "recorded": None, "status": "invalid", "error": "formal acceptance receipt time order is invalid"}
+    if snapshot is not None and finished > snapshot:
+        return {"proof": proof, "recorded": None, "status": "late", "error": "formal acceptance receipt finished after the backup snapshot"}
+    if finished > now:
+        return {"proof": proof, "recorded": None, "status": "future", "error": "formal acceptance receipt finished in the future"}
+    try:
+        accepted = acceptance.accepted_timer_run(run, proof)
+    except (TypeError, ValueError, KeyError, AttributeError):
+        accepted = False
+    if not accepted:
+        return {"proof": proof, "recorded": None, "status": "invalid", "error": "formal acceptance receipt does not attest to the scheduled EOD"}
+    try:
+        _validate_formal_receipt(proof.result, day)
+        recorded = a7(proof.result)
+    except (TypeError, ValueError, KeyError, AttributeError) as exc:
+        return {"proof": proof, "recorded": None, "status": "invalid", "error": str(exc)}
+    return {"proof": proof, "recorded": recorded, "status": "verified", "error": None}
+
+
+def _daily_keys(day):
+    return (f"watchdog:{day.isoformat()}:daily", f"daily-combined:{day.isoformat()}")
+
+
+def _daily_outbox(session, day):
+    rows = list(
+        session.scalars(
+            select(Outbox).where(Outbox.dedup_key.in_(_daily_keys(day))).order_by(Outbox.id.desc())
+        )
+    )
+    chosen = next((row for row in rows if row.status == "sent" and row.mode == "live"), rows[0] if rows else None)
+    return chosen, rows
+
+
+DELIVERY_COMPARE_KEYS = (
+    "successful",
+    "attempts",
+    "failed",
+    "execution_source",
+    "send_execution_source",
+    "source_job_run_id",
+    "send_job_run_id",
+    "message_id",
+    "recovery",
+    "last_ok_at",
+    "first_attempt_at",
+    "first_failed_at",
+    "first_attempt_ok",
+    "last_ok_attempt",
+    "gap_hours",
+    "recovery_basis",
+)
+
+
+def _same_delivery_value(key, left, right):
+    if key in ("last_ok_at", "first_attempt_at", "first_failed_at"):
+        if left is None or right is None:
+            return left is right
+        if not isinstance(left, str) or not isinstance(right, str):
+            return False
+        try:
+            left_dt = dt.datetime.fromisoformat(left)
+            right_dt = dt.datetime.fromisoformat(right)
+        except ValueError:
+            return False
+        if any(value.tzinfo is None or value.utcoffset() is None for value in (left_dt, right_dt)):
+            return False
+        return left_dt == right_dt
+    # JSON booleans must not compare equal to attempt counts or numeric IDs.
+    return type(left) is type(right) and left == right
+
+
+def _compare_delivery(left, right, label):
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        raise ValueError(f"{label} lacks delivery evidence")
+    for key in DELIVERY_COMPARE_KEYS:
+        if not _same_delivery_value(key, left.get(key), right.get(key)):
+            raise ValueError(f"{label} differs: {key}")
+
+
+def _validate_notification_payload(outbox, run, day):
+    try:
+        body = json.loads(outbox.body)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("notification payload is not valid JSON") from exc
+    if not isinstance(body, dict) or not body:
+        raise ValueError("notification payload is empty or invalid")
+    if "trade_date" in body and body.get("trade_date") != day.isoformat():
+        raise ValueError("notification payload date differs from the scheduled EOD")
+    attempts = body.get("attempts")
+    if not isinstance(attempts, dict):
+        raise ValueError("notification payload lacks the EOD attempt association")
+    latest = attempts.get("latest")
+    if (
+        not isinstance(latest, dict)
+        or type(latest.get("run_id")) is not int
+        or latest.get("run_id") != run.run_id
+    ):
+        raise ValueError("notification payload does not match the scheduled EOD")
+    if body.get("trade_date") != day.isoformat():
+        raise ValueError("notification payload lacks the scheduled EOD date")
+    return body
+
+
+def _validate_formal_receipt(result, day):
+    if not isinstance(result, dict):
+        raise ValueError("formal acceptance receipt lacks a result object")
+    if result.get("verdict") != "PASS" or result.get("ok") is not True:
+        raise ValueError("formal acceptance receipt verdict/ok is not PASS")
+    if result.get("date") != day.isoformat():
+        raise ValueError("formal acceptance receipt date differs from the EOD day")
+    if type(result.get("evaluation_run_id")) is not int:
+        raise ValueError("invalid formal evaluation run id")
+    checks = result.get("checks")
+    if not isinstance(checks, list):
+        raise ValueError("formal receipt lacks checks")
+    ids = []
+    computed_failed = []
+    computed_warned = []
+    for item in checks:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            raise ValueError("formal receipt has invalid checks")
+        check_id = item["id"]
+        if check_id in ids:
+            raise ValueError("formal receipt has duplicate checks")
+        status = item.get("status")
+        if status not in ("PASS", "WARN", "FAIL"):
+            raise ValueError("formal receipt has invalid check status")
+        ids.append(check_id)
+        if status == "FAIL":
+            computed_failed.append(check_id)
+        elif status == "WARN":
+            computed_warned.append(check_id)
+    if set(ids) != {
+        "A1_run", "A2_universe", "A3_counts", "A4_data", "A5_risk",
+        "A6_signals", "A7_outcomes", "A8_notify", "A9_duplicates", "A10_inputs",
+    }:
+        raise ValueError("formal receipt does not contain the full acceptance check set")
+    failed = result.get("failed")
+    warned = result.get("warned")
+    if failed != computed_failed or warned != computed_warned:
+        raise ValueError("formal receipt failed/warned lists contradict checks")
+    if computed_failed or computed_warned:
+        raise ValueError("formal receipt PASS contradicts non-PASS checks")
+    notices = [item for item in checks if item.get("id") == "A8_notify"]
+    if len(notices) != 1 or notices[0].get("status") != "PASS":
+        raise ValueError("formal receipt A8_notify is missing or not PASS")
+    metrics = notices[0].get("metrics")
+    if not isinstance(metrics, dict):
+        raise ValueError("formal receipt A8_notify lacks metrics")
+    _compare_delivery(result.get("delivery"), metrics.get("delivery"), "formal receipt top-level vs A8 delivery")
+    embedded = metrics.get("delivery")
+    # Compare only the two historical copies, never the restore host's retry budget.
+    if not _same_delivery_value(
+        "max_auto_attempts", result["delivery"].get("max_auto_attempts"), embedded.get("max_auto_attempts")
+    ):
+        raise ValueError("formal receipt retry budgets contradict each other")
+    recovery = embedded.get("recovery") if isinstance(embedded, dict) else None
+    expected_quality = {"natural": "natural", "retry": "retry_recovered"}.get(recovery)
+    if expected_quality is not None:
+        if result.get("run_quality") != expected_quality:
+            raise ValueError("formal receipt run_quality label contradicts delivery recovery")
+        if result.get("natural_pass") is not (recovery == "natural"):
+            raise ValueError("formal receipt natural_pass label contradicts delivery recovery")
+
+
+def _validate_actual_a8(session, run, day, proof=None, snapshot=None):
+    outbox, _ = _daily_outbox(session, day)
+    if outbox is None:
+        raise ValueError("missing daily notification evidence")
+    if outbox.mode != "live" or outbox.status != "sent":
+        raise ValueError("daily notification is not a live sent record")
+    _validate_notification_payload(outbox, run, day)
+    delivery = acceptance.delivery_summary(session, outbox)
+    if not isinstance(delivery, dict):
+        raise ValueError("invalid delivery evidence")
+    if type(delivery.get("successful")) is not int or delivery["successful"] <= 0:
+        raise ValueError("missing successful delivery attempt")
+    if delivery.get("execution_source") not in ("scheduled", "scheduled_retry"):
+        raise ValueError("notification source is not scheduled")
+    expected_job = "signals.watchdog" if outbox.dedup_key.startswith("watchdog:") else "research.etf_shadow_report"
+    source = session.get(JobRun, outbox.source_job_run_id)
+    if not source or source.job_name != expected_job:
+        raise ValueError("notification source does not match the daily report producer")
+    if delivery.get("send_execution_source") != "scheduled":
+        raise ValueError("notification send source is not scheduled")
+    if type(delivery.get("message_id")) is not int or delivery["message_id"] <= 0:
+        raise ValueError("notification message id is missing")
+    if delivery.get("recovery") not in ("natural", "retry"):
+        raise ValueError("notification recovery evidence is invalid")
+    last_ok_text = delivery.get("last_ok_at")
+    if not isinstance(last_ok_text, str):
+        raise ValueError("missing delivery receipt time")
+    try:
+        last_ok = dt.datetime.fromisoformat(last_ok_text)
+    except ValueError as exc:
+        raise ValueError("invalid delivery receipt time") from exc
+    if last_ok.tzinfo is None or last_ok.utcoffset() is None:
+        raise ValueError("delivery receipt time must include timezone")
+    first_attempt = _aware_timestamp(delivery.get("first_attempt_at"), "first_attempt_at")
+    if not outbox.created_at or not run.finished_at <= outbox.created_at <= first_attempt <= last_ok:
+        raise ValueError("delivery timeline contradicts EOD or notification creation")
+    if last_ok.astimezone(CST).date() != day:
+        raise ValueError("delivery succeeded on a different business date")
+    if last_ok > dt.datetime.now(dt.UTC):
+        raise ValueError("delivery receipt time is in the future")
+    cutoff = (
+        proof.started_at
+        if proof is not None
+        else dt.datetime.combine(day, dt.time(17, 50), tzinfo=CST)
+    )
+    if last_ok > cutoff:
+        raise ValueError("delivery succeeded after the 17:50 acceptance cutoff")
+    if proof is not None and snapshot is not None and last_ok > snapshot:
+        raise ValueError("delivery succeeded after the backup snapshot")
+    return outbox, delivery
+
+
+def _validate_formal_a8(session, proof, outbox, delivery):
+    checks = (proof.result or {}).get("checks")
+    if not isinstance(checks, list):
+        raise ValueError("formal receipt lacks checks")
+    ids = [item.get("id") for item in checks if isinstance(item, dict)]
+    if len(ids) != len(checks) or len(ids) != len(set(ids)):
+        raise ValueError("formal receipt has duplicate or invalid checks")
+    notices = [item for item in checks if item.get("id") == "A8_notify"]
+    if len(notices) != 1:
+        raise ValueError("formal receipt lacks a unique A8_notify check")
+    notice = notices[0]
+    if notice.get("status") != "PASS":
+        raise ValueError("formal receipt A8_notify is not PASS")
+    metrics = notice.get("metrics")
+    if not isinstance(metrics, dict):
+        raise ValueError("formal receipt A8_notify lacks metrics")
+    if metrics.get("mode") != "live" or metrics.get("dedup_key") != outbox.dedup_key:
+        raise ValueError("formal receipt A8_notify source differs from restored record")
+    attempts = metrics.get("attempts")
+    recorded_delivery = metrics.get("delivery")
+    if type(attempts) is not int or attempts <= 0 or attempts != delivery.get("successful"):
+        raise ValueError("formal receipt A8_notify attempt count differs")
+    if not isinstance(recorded_delivery, dict):
+        raise ValueError("formal receipt A8_notify lacks delivery evidence")
+    _compare_delivery(recorded_delivery, delivery, "formal receipt A8_notify delivery")
+
+
+def _verify_a8(session, run, day, proof, snapshot, result):
+    try:
+        outbox, delivery = _validate_actual_a8(session, run, day, proof=proof, snapshot=snapshot)
+        if proof is not None:
+            _validate_formal_a8(session, proof, outbox, delivery)
+    except ValueError as exc:
+        if proof is not None:
+            result["recorded_acceptance"] = "invalid"
+        raise ValueError(f"invalid A8 notification evidence: {exc}") from exc
+    result["a8_evidence"] = "verified"
+
+
+def _verify_shadow_warning(point):
+    notices = [check for check in point["checks"] if check.get("id") == "A8_notify"]
+    if len(notices) != 1:
+        raise ValueError("missing notification evidence")
+    notice = notices[0]
+    metrics = notice.get("metrics") or {}
+    if (
+        notice.get("detail") != "signal notifications are shadow"
+        or metrics.get("outbox_status") != "sent"
+        or metrics.get("mode") != "live"
+    ):
+        raise ValueError("missing notification evidence")
+
+
+def _check_diagnostic(diagnostic):
+    if set(diagnostic.get("failed", [])) - {"A7_outcomes"}:
+        raise ValueError("unexplained current failure")
+    if diagnostic.get("verdict") == "FAIL" and diagnostic.get("failed") != ["A7_outcomes"]:
+        raise ValueError("unexplained current failure")
+
+
+def _check_point(session, day, proof, recorded, result):
+    point = acceptance.evaluate(
+        session, day, today=day, evaluation_run_id=(proof.id if proof is not None else None)
+    )
+    settled = a7(point)
+    result["recovery"] = dict(
+        today=day, verdict=point["verdict"], failed=point["failed"], warned=point["warned"], a7=settled
+    )
+    if not settled["expected"]:
+        result["coverage"] = "no_matured_A7_samples"
+    if settled["actual"] != settled["expected"] or settled["short_days"] or settled["status"] != "PASS":
+        raise ValueError("A7 backlog or receipt mismatch")
+    if recorded is not None and settled != recorded:
+        raise ValueError("A7 backlog or receipt mismatch")
+    if point["failed"] or point["verdict"] not in ("PASS", "WARN"):
+        raise ValueError("acceptance failure outside post-snapshot maturities")
+    if set(point["warned"]) - {"A8_notify"}:
+        raise ValueError("unexpected recovery warning")
+    if "A8_notify" in point["warned"]:
+        _verify_shadow_warning(point)
+    result["verdict"] = point["verdict"] if settled["expected"] else "WARN"
+
+
+def evaluate(session, day, chain_day, receipt, file, size, sha, now, result):
+    today = now.astimezone(CST).date()
+    current = acceptance.evaluate(session, day, today=today)
+    result["diagnostic"] = dict(
+        today=today, verdict=current["verdict"], failed=current["failed"], warned=current["warned"], a7=a7(current)
+    )
+    result["backup_kind"] = "scheduled_daily"
+    try:
+        snapshot = backup_time(receipt, file, size, sha, now)
+    except ReceiptError as exc:
+        result.update(receipt_status=exc.status, freshness=exc.freshness, error=str(exc))
+        raise
+    result.update(receipt_status="verified", freshness="fresh", snapshot=snapshot, backup_job=receipt["id"])
+    end = snapshot.date() - dt.timedelta(days=1)
+    days = list_open_days(session, end=end, limit=acceptance.OUTCOME_LOOKBACK_SESSIONS, descending=True)
+    if len(days) != acceptance.OUTCOME_LOOKBACK_SESSIONS or weekday_gaps(session, start=days[-1], as_of=snapshot.date()):
+        raise ValueError("incomplete maturity calendar")
+    run = _verify_day(session, day, chain_day, days, snapshot)
+    info = _inspect_proof(session, run, day, now, snapshot)
+    if info["status"] != "verified":
+        result["recorded_acceptance"] = info["status"]
+        raise ValueError(f"formal acceptance receipt {info['status']}: {info['error']}")
+    proof = info["proof"]
+    result.update(acceptance_job=proof.id, recorded_a7=info["recorded"], recorded_acceptance="verified")
+    _verify_a8(session, run, day, proof, snapshot, result)
+    _check_diagnostic(current)
+    _check_point(session, day, proof, info["recorded"], result)
+    result["verdict"] = result["verdict"] if result.get("verdict") in ("PASS", "WARN") else "FAIL"
+    return result
+
+
+def evaluate_recovery(session, day, chain_day, now, result):
+    today = now.astimezone(CST).date()
+    result.update(backup_kind="explicit_dump", receipt_status="not_supplied", freshness="unknown")
+    if day > today:
+        result["recorded_acceptance"] = "invalid"
+        raise ValueError("restored EOD is in the future")
+    current = acceptance.evaluate(session, day, today=today)
+    result["diagnostic"] = dict(
+        today=today, verdict=current["verdict"], failed=current["failed"], warned=current["warned"], a7=a7(current)
+    )
+    days = list_open_days(session, end=day, limit=acceptance.OUTCOME_LOOKBACK_SESSIONS, descending=True)
+    if len(days) != acceptance.OUTCOME_LOOKBACK_SESSIONS or weekday_gaps(session, start=days[-1], as_of=day):
+        raise ValueError("incomplete maturity calendar")
+    run = _verify_day(session, day, chain_day, days, now)
+    info = _inspect_proof(session, run, day, now, None)
+    status = info["status"]
+    proof = info["proof"]
+    recorded = info["recorded"]
+    if status == "missing":
+        if day == today and now.astimezone(CST).time() < dt.time(17, 50):
+            result["recorded_acceptance"] = "not_due"
+        elif day == today:
+            result["recorded_acceptance"] = "missing"
+            raise ValueError("no formal acceptance receipt after the 17:50 due time")
+        else:
+            result["recorded_acceptance"] = "missing"
+        proof = None
+        recorded = None
+        _verify_a8(session, run, day, None, None, result)
+    elif status != "verified":
+        result["recorded_acceptance"] = status
+        raise ValueError(f"formal acceptance receipt {status}: {info['error']}")
+    else:
+        result.update(acceptance_job=proof.id, recorded_a7=recorded, recorded_acceptance="verified")
+        _verify_a8(session, run, day, proof, None, result)
+    _check_diagnostic(current)
+    _check_point(session, day, proof, recorded, result)
+    if result.get("recorded_acceptance") in ("missing", "not_due"):
+        result["verdict"] = "WARN"
+    else:
+        result["verdict"] = result["verdict"] if result.get("verdict") in ("PASS", "WARN") else "FAIL"
+    return result
+
+
+def preflight(file, size, sha):
+    result = {"ok": False, "receipt_status": "invalid", "freshness": "unknown"}
+    try:
+        try:
+            receipt = json.loads(sys.stdin.read() or "null")
+        except json.JSONDecodeError:
+            receipt = None
+        now = dt.datetime.now(dt.UTC)
+        local = backup_time(receipt, file, int(size), sha, now)
+        result.update(
+            ok=True,
+            receipt_status="verified",
+            freshness="fresh",
+            backup_job=receipt["id"],
+            snapshot=str(local),
+        )
+    except ReceiptError as exc:
+        result.update(receipt_status=exc.status, freshness=exc.freshness, error=str(exc))
+    except (TypeError, ValueError, KeyError, AttributeError) as exc:
+        result.update(error=str(exc))
+    print(json.dumps(result, default=str, sort_keys=True))
+    return int(not result["ok"])
+
+
+def main():
+    _, raw_day, chain_day, file, size, sha, *rest = sys.argv
+    mode = rest[0] if rest else "daily"
+    if mode == "preflight":
+        return preflight(file, size, sha)
+    result = {"date": raw_day, "verdict": "FAIL", "mode": mode}
+    try:
+        if not raw_day:
+            raise ValueError("no restored EOD")
+        try:
+            receipt = json.loads(sys.stdin.read() or "null")
+        except json.JSONDecodeError:
+            receipt = None
+        now = dt.datetime.now(dt.UTC)
+        with session_scope() as session:
+            session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+            day = dt.date.fromisoformat(raw_day)
+            if mode == "manual":
+                evaluate_recovery(session, day, chain_day, now, result)
+            else:
+                result["backup_kind"] = "scheduled_daily"
+                evaluate(session, day, chain_day, receipt, file, int(size), sha, now, result)
+    except ReceiptError as exc:
+        result.update(verdict="FAIL", error=str(exc), receipt_status=exc.status, freshness=exc.freshness)
+    except (TypeError, KeyError, ValueError, AttributeError) as exc:
+        result.update(verdict="FAIL", error=str(exc))
+    except Exception as exc:
+        result.update(verdict="FAIL", error=f"{type(exc).__name__}: {exc}")
+    print(json.dumps(result, default=str, sort_keys=True))
+    return int(result["verdict"] == "FAIL")
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+PY_RECOVERY
+)
+
+# ---------------------------------------------------------------- receipts
+if [ -n "$RECEIPT_PATH" ] && [ "$SKIP_ACCEPTANCE" = 0 ]; then
+  [ -f "$RECEIPT_PATH" ] && [ -r "$RECEIPT_PATH" ] || early_fail "backup receipt unreadable: $RECEIPT_PATH" invalid
+  [ "$(stat -Lc %s -- "$RECEIPT_PATH")" -le 65536 ] || early_fail "backup receipt too large" invalid
+  head -c 65536 -- "$RECEIPT_PATH" > "$TMP/receipt.json" || early_fail "backup receipt unreadable: $RECEIPT_PATH" invalid
+fi
+
+RECEIPT_SQL="select coalesce((select json_build_object(
+  'id', id, 'job', job_name, 'trigger', trigger, 'status', status,
+  'started_at', started_at, 'finished_at', finished_at,
+  'file', result->>'file', 'bytes', result->'bytes', 'sha256', result->>'sha256')
+  from ops.job_run where job_name='ops.backup' and trigger='timer'
+  order by started_at desc, id desc limit 1), 'null'::json)"
+
+if [ "$MODE" = "auto" ] && [ "$SKIP_ACCEPTANCE" = 0 ] && [ -z "$RECEIPT_PATH" ]; then
+  if ! psqlq "$LIVE" "$RECEIPT_SQL" > "$TMP/receipt.json"; then
+    early_fail "backup receipt query failed: no readable scheduled backup receipt" invalid
+  fi
+fi
+
+if [ "$MODE" = "auto" ] && [ "$SKIP_ACCEPTANCE" = 0 ]; then
+  parse=$(python3 - "$TMP/receipt.json" <<'PY_RECEIPT'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception:
+    print("invalid|invalid")
+    raise SystemExit
+if data is None:
+    print("missing|missing")
+    raise SystemExit
+if not isinstance(data, dict):
+    print("invalid|invalid")
+    raise SystemExit
+ident = data.get("id")
+if type(ident) is not int or ident <= 0 or data.get("job") != "ops.backup" or data.get("trigger") != "timer":
+    print("invalid|invalid")
+    raise SystemExit
+if data.get("status") != "succeeded":
+    print(f"failed|{data.get('status')}")
+    raise SystemExit
+name = data.get("file")
+if (
+    not isinstance(name, str)
+    or not name
+    or "/" in name
+    or "\\" in name
+    or name.startswith(".")
+    or not name.endswith(".dump")
+):
+    print("invalid|invalid")
+    raise SystemExit
+print(f"ok|{name}")
+PY_RECEIPT
+  ) || early_fail "backup receipt unreadable or malformed" invalid
+  IFS='|' read -r pre_class pre_value <<< "$parse"
+  case "$pre_class" in
+    ok)
+      BASE_DUMP="$BACKUP_DIR/$pre_value"
+      [ -f "$BASE_DUMP" ] && [ -r "$BASE_DUMP" ] || early_fail "daily backup dump missing: $BASE_DUMP" missing_file
+      DUMP="$BASE_DUMP"
+      ;;
+    missing) early_fail "daily backup receipt missing (no scheduled ops.backup timer run)" missing ;;
+    failed) early_fail "daily backup failed: latest scheduled ops.backup timer run status is $pre_value" failed ;;
+    *) early_fail "invalid backup receipt" invalid ;;
+  esac
+elif [ "$MODE" = "auto" ] && [ "$SKIP_ACCEPTANCE" = 1 ]; then
+  # Structure-only drills keep the historical newest-dump convenience.
+  DUMP=$(ls -1t "$BACKUP_DIR"/qp-*.dump 2>/dev/null | head -1 || true)
+  [ -n "$DUMP" ] && [ -f "$DUMP" ] || early_fail "no dump found in $BACKUP_DIR" not_checked
+fi
+
+if [ "$MODE" = "explicit" ] && [ "$SKIP_ACCEPTANCE" = 0 ] && [ -z "$RECEIPT_PATH" ]; then
+  printf 'null\n' > "$TMP/receipt.json"
+fi
+if [ "$SKIP_ACCEPTANCE" = 1 ]; then
+  printf 'null\n' > "$TMP/receipt.json"
+fi
+
+[ -n "$DUMP" ] && [ -f "$DUMP" ] || early_fail "dump file missing: ${DUMP:-<empty>}" "$([ "$SKIP_ACCEPTANCE" = 1 ] && echo not_checked || echo invalid)"
+BASE_DUMP="$DUMP"
+
+# ---------------------------------------------------------------- stage dump
+STAGE="stage"
+NAME=$(basename -- "$DUMP")
+STAGED="$TMP/$NAME"
+MIME_MTIME=$(stat -Lc %Y -- "$DUMP" 2>/dev/null || echo "")
+cp -- "$DUMP" "$STAGED" || early_fail "could not stage dump: $DUMP" invalid
+chown qp:qp "$STAGED" 2>/dev/null || true
+chmod 0600 "$STAGED" 2>/dev/null || true
+SIZE=$(stat -Lc %s -- "$STAGED")
+SHA=$(sha256sum "$STAGED" | awk '{print $1}')
+echo "== dump"
+ls -l "$DUMP"
+echo "sha256=$SHA"
+
+if [ "$SKIP_ACCEPTANCE" = 1 ] || { [ "$MODE" = "explicit" ] && [ -z "$RECEIPT_PATH" ]; }; then
+  if [ -n "$MIME_MTIME" ]; then
+    age_seconds=$(( $(date +%s) - MIME_MTIME ))
+    if [ "$age_seconds" -lt 0 ]; then
+      FRESHNESS="future"
+    elif [ "$age_seconds" -lt 86400 ]; then
+      FRESHNESS="fresh"
+    else
+      FRESHNESS="stale"
+    fi
+  fi
+fi
+if [ "$SKIP_ACCEPTANCE" = 1 ]; then
+  RECEIPT_STATUS="not_checked"
+elif [ "$MODE" = "explicit" ] && [ -z "$RECEIPT_PATH" ]; then
+  RECEIPT_STATUS="not_supplied"
+fi
+
+# Validate the trusted receipt against the staged copy BEFORE creating any database.
+if [ "$SKIP_ACCEPTANCE" = 0 ] && { [ "$MODE" = "auto" ] || [ -n "$RECEIPT_PATH" ]; }; then
+  STAGE="preflight"
+  pre_rc=0
+  if PREFLIGHT=$(cd "$RELEASE/backend" && "$RELEASE/venv/bin/python" -B -c "$gate" "" "" "$NAME" "$SIZE" "$SHA" preflight < "$TMP/receipt.json" 2>"$TMP/preflight.err"); then
+    pre_rc=0
+  else
+    pre_rc=$?
+  fi
+  pre_ok=""
+  pre_status=""
+  pre_fresh=""
+  pre_error=""
+  if [ -n "$PREFLIGHT" ]; then
+    pre_parse=$(printf '%s' "$PREFLIGHT" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    print("|".join(str(d.get(k, "")).replace("|", "/").replace("\n", " ") for k in ("ok", "receipt_status", "freshness", "error")))
+except Exception:
+    print("|-invalid-|-invalid-|-invalid-")
+' 2>/dev/null || echo "|-invalid-|-invalid-|-invalid-")
+  else
+    pre_parse="|-invalid-|-invalid-|-invalid-"
+  fi
+  IFS='|' read -r pre_ok pre_status pre_fresh pre_error <<< "$pre_parse"
+  if [ "$pre_rc" -ne 0 ] || [ "$pre_ok" != "True" ]; then
+    [ -n "$pre_status" ] && RECEIPT_STATUS="$pre_status"
+    [ -n "$pre_fresh" ] && FRESHNESS="$pre_fresh"
+    [ -n "$pre_error" ] || pre_error="backup receipt/file preflight failed"
+    early_fail "$pre_error" "$RECEIPT_STATUS" "$FRESHNESS"
+  fi
+  RECEIPT_STATUS="${pre_status:-verified}"
+  FRESHNESS="${pre_fresh:-fresh}"
+  echo "preflight=verified freshness=$FRESHNESS"
+fi
+
+# ---------------------------------------------------------------- scratch DB
+STAGE="scratch"
+exists_before=$(psqlq postgres "select 1 from pg_database where datname='$DB'" 2>/dev/null || echo "query_failed")
+if [ "$exists_before" = "query_failed" ]; then
+  FAILED=$((FAILED + 1)); FIRST_ERROR="could not inspect comparison cluster for scratch database"; echo "FAIL: $FIRST_ERROR"; exit 1
+fi
+if [ "$exists_before" = "1" ]; then
+  FAILED=$((FAILED + 1)); FIRST_ERROR="refusing: database $DB already exists; choose a new scratch name"; echo "FAIL: $FIRST_ERROR"; exit 1
+fi
+echo "== create scratch $DB"
+create_out=""
+if ! create_out=$(psqlq postgres "create database $DB owner qp" 2>&1); then
+  FAILED=$((FAILED + 1)); FIRST_ERROR="could not create scratch database $DB: $create_out"; echo "FAIL: $FIRST_ERROR"; exit 1
+fi
+SCRATCH_CREATED=1
+
+# ---------------------------------------------------------------- restore
+STAGE="restore"
+RESTORE_STATUS="running"
+echo "== restore $(date +%T)"
+START=$(date +%s)
+if sudo -u qp pg_restore --no-owner --exit-on-error -d "$DB" "$STAGED"; then
+  SECONDS_RESTORE=$(( $(date +%s) - START ))
+  echo "restored in ${SECONDS_RESTORE}s"
+  PRE_REV=$(psqlq "$DB" "select version_num from ops.alembic_version" 2>/dev/null || echo "")
+  if [ -z "$PRE_REV" ]; then
+    RESTORE_STATUS="failed"
+    fail "could not read restored alembic revision"
+  else
+    RESTORE_STATUS="ok"
+    RESTORE_OK=1
+    echo "dump_alembic=$PRE_REV"
+  fi
 else
-  psqlq postgres "select pg_terminate_backend(pid) from pg_stat_activity where datname='$DB' and pid <> pg_backend_pid()" >/dev/null
-  psqlq postgres "drop database $DB" >/dev/null
-  echo "dropped database $DB"
+  SECONDS_RESTORE=$(( $(date +%s) - START ))
+  RESTORE_STATUS="failed"
+  fail "pg_restore failed"
 fi
 
-[ "$VERDICT" = PASS ]
+# ---------------------------------------------------------------- upgrade
+STAGE="upgrade"
+if [ "$RESTORE_OK" = 1 ]; then
+  echo "== replay migrations $(date +%T)"
+  START=$(date +%s)
+  if qp_scratch "db upgrade" > "$TMP/upgrade.log" 2>&1; then
+    UPGRADE_STATUS="ok"
+  else
+    UPGRADE_STATUS="failed"
+    cat "$TMP/upgrade.log" || true
+    fail "db upgrade failed"
+  fi
+  SECONDS_UPGRADE=$(( $(date +%s) - START ))
+  tail -1 "$TMP/upgrade.log" || true
+  echo "upgrade in ${SECONDS_UPGRADE}s"
+else
+  UPGRADE_STATUS="not_run"
+fi
+
+# ---------------------------------------------------------------- structure
+STAGE="structure"
+if [ "$RESTORE_OK" = 1 ]; then
+  echo "== alembic"
+  LIVE_REV=$(psqlq "$LIVE" "select version_num from ops.alembic_version" 2>/dev/null || echo "")
+  REST_REV=$(psqlq "$DB" "select version_num from ops.alembic_version" 2>/dev/null || echo "")
+  echo "live=$LIVE_REV restored=$REST_REV"
+  if [ -z "$LIVE_REV" ] || [ -z "$REST_REV" ] || [ "$LIVE_REV" != "$REST_REV" ]; then
+    fail "alembic revision differs"
+  fi
+  if [ "$UPGRADE_STATUS" != "ok" ]; then
+    fail "migration replay did not succeed"
+  fi
+
+  echo "== schemas"
+  for s in $SCHEMAS; do
+    n=$(psqlq "$DB" "select count(*) from information_schema.schemata where schema_name='$s'" 2>/dev/null || echo "")
+    if [ "$n" != "1" ]; then
+      fail "schema $s missing"
+    fi
+  done
+
+  echo "== table set"
+  TABLES_LIVE=""
+  TABLES_REST=""
+  if psqlq "$DB" "select n.nspname||'.'||c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                  where c.relkind='r' and n.nspname in ('core','market','research','signals','reports','ops','notify','archive','execution')
+                  order by 1" > "$TMP/tables.restored" 2>"$TMP/tables.err" && psqlq "$LIVE" "select n.nspname||'.'||c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
+                  where c.relkind='r' and n.nspname in ('core','market','research','signals','reports','ops','notify','archive','execution')
+                  order by 1" > "$TMP/tables.live" 2>>"$TMP/tables.err"; then
+    TABLES_REST=$(wc -l < "$TMP/tables.restored")
+    TABLES_LIVE=$(wc -l < "$TMP/tables.live")
+    if ! diff -q "$TMP/tables.live" "$TMP/tables.restored" >/dev/null 2>&1; then
+      fail "table set differs"
+      diff "$TMP/tables.live" "$TMP/tables.restored" 2>/dev/null | sed -n 1,20p || true
+    fi
+    echo "tables restored=$TABLES_REST live=$TABLES_LIVE"
+  else
+    fail "could not read table sets"
+    cat "$TMP/tables.err" 2>/dev/null || true
+  fi
+
+  echo "== triggers"
+  TRIG_LIVE=$(psqlq "$LIVE" "select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid
+                             join pg_namespace n on n.oid=c.relnamespace where not t.tgisinternal and n.nspname='signals'" 2>/dev/null || echo "")
+  TRIG_REST=$(psqlq "$DB" "select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid
+                           join pg_namespace n on n.oid=c.relnamespace where not t.tgisinternal and n.nspname='signals'" 2>/dev/null || echo "")
+  echo "signals triggers live=$TRIG_LIVE restored=$TRIG_REST"
+  if [ -z "$TRIG_LIVE" ] || [ -z "$TRIG_REST" ] || [ "$TRIG_LIVE" != "$TRIG_REST" ]; then
+    fail "signals trigger count differs"
+  fi
+
+  echo "== integrity"
+  ORPHANS=$(psqlq "$DB" "select count(*) from signals.decision_outcome o
+                         left join signals.target_decision d on d.id=o.decision_id where d.id is null" 2>/dev/null || echo "")
+  if [ "$ORPHANS" != "0" ]; then fail "orphan decision_outcome rows=$ORPHANS"; fi
+  CHAIN_ORPHANS=$(psqlq "$DB" "select count(*) from signals.chain_decision c
+                               left join signals.chain_batch b on b.batch_key=c.batch_key where b.batch_key is null" 2>/dev/null || echo "")
+  if [ "$CHAIN_ORPHANS" != "0" ]; then fail "orphan chain_decision rows=$CHAIN_ORPHANS"; fi
+  BAD_RUNS=$(psqlq "$DB" "select count(*) from signals.eod_run r
+                          where (select count(*) from signals.target_decision d where d.run_id=r.run_id) > r.target_count
+                             or (r.target_count = 40 and r.status in ('success','partial')
+                                 and (select count(*) from signals.target_decision d where d.run_id=r.run_id) <> 40)" 2>/dev/null || echo "")
+  if [ "$BAD_RUNS" != "0" ]; then fail "runs without 40 decisions=$BAD_RUNS"; fi
+  echo "orphans decision_outcome=$ORPHANS chain_decision=$CHAIN_ORPHANS runs_without_40=$BAD_RUNS"
+
+  echo "== recovery point"
+  LAST_DEC=$(psqlq "$DB" "select coalesce(max(decision_date)::text,'') from signals.eod_run" 2>/dev/null || echo "")
+  LAST_CHAIN=$(psqlq "$DB" "select coalesce(max(trade_date)::text,'') from signals.chain_decision" 2>/dev/null || echo "")
+  N_DEC=$(psqlq "$DB" "select count(*) from signals.target_decision" 2>/dev/null || echo "")
+  N_OUT=$(psqlq "$DB" "select count(*) from signals.decision_outcome" 2>/dev/null || echo "")
+  N_CHAIN=$(psqlq "$DB" "select count(*) from signals.chain_decision" 2>/dev/null || echo "")
+  N_REPORT=$(psqlq "$DB" "select count(*) from reports.report" 2>/dev/null || echo "")
+  N_USER=$(psqlq "$DB" "select count(*) from core.user" 2>/dev/null || echo "")
+  echo "last_eod=$LAST_DEC last_chain=$LAST_CHAIN decisions=$N_DEC outcomes=$N_OUT chain=$N_CHAIN reports=$N_REPORT users=$N_USER"
+fi
+if [ "$FAILED" = 0 ]; then
+  STRUCTURE_STATUS="recoverable"
+else
+  STRUCTURE_STATUS="failed"
+fi
+
+# ---------------------------------------------------------------- acceptance
+STAGE="acceptance"
+if [ "$SKIP_ACCEPTANCE" = 1 ]; then
+  echo "acceptance skipped (--skip-acceptance)"
+  ACC_VERDICT="skipped"
+  RECEIPT_STATUS="not_checked"
+  DAILY_ACCEPTANCE="SKIPPED"
+elif [ "$RESTORE_OK" = 1 ]; then
+  echo "== acceptance"
+  if [ "$MODE" = "explicit" ] && [ -z "$RECEIPT_PATH" ]; then
+    GATE_MODE="manual"
+  else
+    GATE_MODE="daily"
+  fi
+  ACC_DETAIL=""
+  gate_rc=1
+  if ACC_DETAIL=$(cd "$RELEASE/backend" && sudo -u qp env QP_DATABASE_URL="postgresql+psycopg:///$DB_SAFE" \
+      "$RELEASE/venv/bin/python" -B -c "$gate" "$LAST_DEC" "$LAST_CHAIN" "$NAME" "$SIZE" "$SHA" "$GATE_MODE" < "$TMP/receipt.json" 2>"$TMP/gate.err"); then
+    gate_rc=0
+  else
+    gate_rc=$?
+  fi
+  ACC_VERDICT="FAIL"
+  GATE_RECEIPT=""
+  GATE_FRESH=""
+  GATE_RECORDED=""
+  GATE_ERROR=""
+  if [ -n "$ACC_DETAIL" ]; then
+    gate_parse=$(printf '%s' "$ACC_DETAIL" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    vals = [d.get("verdict", "FAIL"), d.get("receipt_status", ""), d.get("freshness", ""), d.get("recorded_acceptance", ""), d.get("error", "")]
+    print("|".join(str(v if v is not None else "").replace("|", "/").replace("\n", " ")[:500] for v in vals))
+except Exception:
+    print("FAIL||||")
+' 2>/dev/null || echo "FAIL||||")
+    IFS='|' read -r ACC_VERDICT GATE_RECEIPT GATE_FRESH GATE_RECORDED GATE_ERROR <<< "$gate_parse"
+  else
+    GATE_ERROR="gate produced no JSON output (exit $gate_rc)"
+  fi
+  [ -n "$GATE_ERROR" ] || GATE_ERROR=$(head -c 300 "$TMP/gate.err" 2>/dev/null | tr '\n' ' ')
+  case "$ACC_VERDICT" in PASS|WARN|FAIL) ;; *) GATE_ERROR="invalid gate verdict: $ACC_VERDICT"; ACC_VERDICT="FAIL" ;; esac
+  if { [ "$gate_rc" -eq 0 ] && [ "$ACC_VERDICT" = "FAIL" ]; } || { [ "$gate_rc" -ne 0 ] && [ "$ACC_VERDICT" != "FAIL" ]; }; then
+    GATE_ERROR="gate exit code $gate_rc inconsistent with verdict $ACC_VERDICT${GATE_ERROR:+: $GATE_ERROR}"
+    ACC_VERDICT="FAIL"
+  fi
+  if [ -n "$GATE_RECORDED" ]; then RECORDED_ACCEPTANCE="$GATE_RECORDED"; fi
+  if [ "$GATE_MODE" = "daily" ]; then
+    [ -n "$GATE_RECEIPT" ] && RECEIPT_STATUS="$GATE_RECEIPT"
+    [ -n "$GATE_FRESH" ] && FRESHNESS="$GATE_FRESH"
+  else
+    RECEIPT_STATUS="not_supplied"
+  fi
+  if [ "$ACC_VERDICT" = "FAIL" ]; then
+    [ -n "$FIRST_ERROR" ] || FIRST_ERROR="recovery acceptance failed${GATE_ERROR:+: $GATE_ERROR}"
+    fail "recovery acceptance failed or unverified${GATE_ERROR:+: $GATE_ERROR}"
+  fi
+  echo "acceptance_detail=$ACC_DETAIL"
+  echo "acceptance($LAST_DEC)=$ACC_VERDICT"
+else
+  ACC_VERDICT="not_run"
+  echo "acceptance not run (restore failed)"
+fi
+
+if [ "$SKIP_ACCEPTANCE" = 1 ]; then
+  DAILY_ACCEPTANCE="SKIPPED"
+elif [ "$GATE_MODE" = "manual" ]; then
+  DAILY_ACCEPTANCE="NOT_APPLICABLE"
+elif [ "$MODE" = "auto" ] || [ -n "$RECEIPT_PATH" ]; then
+  if [ "$FAILED" = 0 ] && [ "$STRUCTURE_STATUS" = "recoverable" ] && [ "$RECEIPT_STATUS" = "verified" ] && { [ "$ACC_VERDICT" = "PASS" ] || [ "$ACC_VERDICT" = "WARN" ]; }; then
+    DAILY_ACCEPTANCE="$ACC_VERDICT"
+  else
+    DAILY_ACCEPTANCE="FAIL"
+  fi
+else
+  DAILY_ACCEPTANCE="NOT_APPLICABLE"
+fi
+
+exit 0

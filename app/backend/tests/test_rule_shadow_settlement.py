@@ -232,3 +232,35 @@ def test_persist_failure_rolls_back_only_the_affected_sample(db, monkeypatch):
     assert result["failures"] == [{"signal_id": sid, "code": CODE, "stage": "persist", "error": "ValueError"}]
     assert result["remaining"] == result["inserted"] == 2
     assert [row.signal_id for row in outcomes(db)] == [other, other]
+
+
+def test_unfilled_entry_cannot_turn_into_a_purchase_after_republication(db):
+    sample(db)
+    quotes = Quotes()
+    bars = quotes.results[CODE][0].bars
+    bars[1] = replace(bars[1], open=11, high=11, low=11, close=11)
+    assert rule_shadow.collect(db, as_of=ENTRY, fetcher=quotes)["ok"]
+    (first,) = outcomes(db)
+    assert first.fill_reason == "limit_up_no_executable_liquidity" and first.entry_price is None
+
+    retry = rule_shadow.collect(db, as_of=THIRD, fetcher=Quotes())
+    assert not retry["ok"] and retry["remaining"] == retry["waiting_data"] == 1
+    assert retry["data_gaps"][0]["reason"] == "target_entry_conflict"
+    assert outcomes(db) == [first]
+
+    assert rule_shadow.collect(db, as_of=THIRD, fetcher=quotes)["ok"]
+    assert [r.fill_reason for r in outcomes(db)] == ["limit_up_no_executable_liquidity"] * 2
+    assert all(r.net_return is None for r in outcomes(db))
+
+
+def test_revised_same_open_cannot_reverse_a_confirmed_entry(db):
+    sample(db)
+    quotes = Quotes()
+    bars = quotes.results[CODE][0].bars
+    bars[1] = replace(bars[1], open=11, high=11, low=10, close=10)
+    assert rule_shadow.collect(db, as_of=ENTRY, fetcher=quotes)["ok"]
+    assert outcomes(db)[0].fill_status == "filled"
+    bars[1] = replace(bars[1], low=11, close=11)
+    retry = rule_shadow.collect(db, as_of=THIRD, fetcher=quotes)
+    assert not retry["ok"] and retry["data_gaps"][0]["reason"] == "target_entry_conflict"
+    assert len(outcomes(db)) == 1
