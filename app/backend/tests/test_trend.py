@@ -279,3 +279,23 @@ def test_expenses_and_price_errors_fail_closed(tmp_path, monkeypatch):
         ["trend", "--dataset", str(tmp_path), "--manifest-sha256", "f" * 64, "--out", str(tmp_path / "report")],
     )
     assert cli.main() == 2 and not (tmp_path / "report").exists()
+
+
+@pytest.mark.parametrize("stale_price", [False, True])
+def test_delayed_first_buy_on_conversion_day_is_unpriced_even_with_an_old_mark(stale_price):
+    from qp.research.personal.market import Action
+
+    market = fixture()
+    days = market.sessions
+    code = CODES[-1]
+    market.actions[days[1]] = [Action(code, "split_or_conversion", 2.0, "estimated")]
+    tape = Tape(market, CLASSES)
+    book = Ledger(tape, tape.plans(days), "T", "late", track=True)
+    if stale_price:
+        book.last[code] = 20.0
+    month = book.run_month(days[:20], {})
+    assert any(i.get("reason") == "conversion" and i["code"] == code for i in month["issues"])
+    assert book.daily[1]["unpriced"] == 1 and code not in book.daily[1]["positions"]
+    order = next(o for o in book.daily[1]["orders"] if o["code"] == code)
+    assert order["requested"] is None and order["filled"] == 0
+    assert not any(e["code"] == code for e in month["events"])

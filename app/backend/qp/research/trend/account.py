@@ -68,7 +68,9 @@ class Ledger(Book):
             n = self.held.get(c, 0)
             q = 0
             if c in self.remaining and budget:
-                if c not in self.market.bars[self.day] and not n:
+                # The ex-day conversion ratio is known only at the close. A new
+                # position has no prior holding to mark, even if an old price is cached.
+                if not n and (c in self.conversions or c not in self.market.bars[self.day]):
                     self.issue(c, "rebalance_unfilled")
                     self.shortfalls += 1
                     self.orders.append(
