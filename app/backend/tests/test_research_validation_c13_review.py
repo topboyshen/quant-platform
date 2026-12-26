@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import duckdb
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -16,13 +17,23 @@ from _research_validation_support import (  # noqa: E402
 )
 
 from qp.research.validation import (  # noqa: E402
+    ValidationEngineError,
     ValidationInputError,
     reconcile_results,
     run_c13_reconciliation,
 )
 from qp.research.validation.python_c13 import run_c13_python  # noqa: E402
+from qp.research.validation.sql_c13 import _required_row  # noqa: E402
 
 pytestmark = pytest.mark.assets
+
+
+def test_required_query_distinguishes_no_row_from_sql_null():
+    with duckdb.connect() as connection:
+        assert _required_row(connection, "SELECT NULL") == (None,)
+        assert _required_row(connection, "SELECT 0") == (0,)
+        with pytest.raises(ValidationEngineError, match="returned no row"):
+            _required_row(connection, "SELECT 1 WHERE FALSE")
 
 
 def test_c13_cash_constrained_buy_uses_slippage_in_affordability(tmp_path):

@@ -120,7 +120,7 @@ def run_job(engine: Engine, name: str, trigger: str = "manual", dedup_key: str |
             except Exception as e:  # record, don't crash the timer silently
                 status, error = "failed", f"{type(e).__name__}: {e}\n{traceback.format_exc(limit=5)}"
             with Session(engine, expire_on_commit=False) as s:
-                run = s.get(JobRun, run_id)
+                run = s.get_one(JobRun, run_id)
                 run.status, run.result, run.error = status, result, error
                 run.finished_at, run.duration_s = utcnow(), round(time.monotonic() - t0, 3)
                 s.commit()

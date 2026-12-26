@@ -280,7 +280,7 @@ def run_c3_python(
     models = COST_MODELS if cost_models is None else cost_models
     cost_by_name = {name: _python_cost_model(modules, name, spec) for name, spec in models.items()}
     output_rows: list[dict[str, Any]] = []
-    selected_count = Counter()
+    selected_count: Counter[str] = Counter()
     for source in source_rows:
         event_id = str(source["event_id"])
         key = (str(source["code"]), source["data_date"].isoformat())

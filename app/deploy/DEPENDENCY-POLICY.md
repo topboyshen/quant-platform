@@ -59,11 +59,17 @@ permanent allowlist; renew it with a new reason and review evidence.
 
 ```bash
 cd app/backend
-python -m pip_audit -r requirements.lock --format json
+python -m pip_audit --strict -r requirements.lock --format json
 cd ../frontend
-npm audit --omit=dev --json
+npm audit --include=dev --json
 python ../deploy/bin/dependency-audit.py
 ```
+
+The Python report must cover every locked package at its declared version.
+The frontend scan includes development dependencies and checks the advisory
+counts against the individual findings. An error response, skipped package
+or incomplete report fails the job. The offline regression cases are in
+[`test_dependency_audit.py`](../backend/tests/test_dependency_audit.py).
 
 The script intentionally treats Python advisories as blocking because
 `pip-audit`'s JSON does not carry a stable severity field. If a Python advisory

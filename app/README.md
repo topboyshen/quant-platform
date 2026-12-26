@@ -85,7 +85,7 @@ python tools/test_backend.py backend tests/test_entry_consistency.py
 python tools/test_backend.py assets tests/test_docs.py
 ```
 
-CI additionally enforces 85% backend coverage, Ruff, selected mypy checks, Gitleaks, dependency audits and [browser smoke and event acceptance](deploy/E2E-ACCEPTANCE-2026-12-16.md). The browser workflow provisions an isolated database and a short-lived test identity. The [Vite development and preview proxies](frontend/vite.config.ts) target local port 18800, which is also the nnG8 service port. Use an isolated development host for interactive tests.
+CI additionally enforces 85% backend coverage, Ruff, [both mypy checks](deploy/TYPE-CHECK-BASELINE.md), Gitleaks, dependency audits and [browser smoke and event acceptance](deploy/E2E-ACCEPTANCE-2026-12-16.md). The browser workflow provisions an isolated database and a short-lived test identity. The [Vite development and preview proxies](frontend/vite.config.ts) target local port 18800, which is also the nnG8 service port. Use an isolated development host for interactive tests.
 
 ## Releases and recovery
 

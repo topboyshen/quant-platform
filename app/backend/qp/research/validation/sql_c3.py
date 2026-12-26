@@ -17,7 +17,7 @@ import duckdb
 
 from qp.research.freeze import FrozenDataset, Issue
 
-from .common import ValidationInputError, as_dataset
+from .common import SQLExecutor, ValidationInputError, as_dataset
 from .parameters import (
     BENCHMARK_CODE,
     C3_HORIZON,
@@ -41,7 +41,7 @@ def _decimal(value: float) -> str:
     return "CAST('" + format(Decimal(str(float(value))), "f") + "' AS DECIMAL(38,14))"
 
 
-def assert_unique_c3_events(connection: duckdb.DuckDBPyConnection) -> None:
+def assert_unique_c3_events(connection: SQLExecutor) -> None:
     duplicates = connection.execute(
         """
         SELECT code, data_date, count(*) AS n
@@ -69,7 +69,7 @@ def assert_unique_c3_events(connection: duckdb.DuckDBPyConnection) -> None:
         )
 
 
-def _validate_event_consistency(connection: duckdb.DuckDBPyConnection) -> None:
+def _validate_event_consistency(connection: SQLExecutor) -> None:
     inconsistent = connection.execute(
         """
         SELECT event_id, code, data_date, first_decision_date, allowed_any, allowed_first, allowed_dates

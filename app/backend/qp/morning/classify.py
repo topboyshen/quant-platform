@@ -59,8 +59,10 @@ def expected_atoms(payload: dict[str, Any]) -> list[str]:
 
 
 def legacy_atoms(payload: dict[str, Any]) -> list[str]:
-    alerts = payload.get("alerts") or {}
-    atoms = alerts.get("business_atoms") if isinstance(alerts.get("business_atoms"), list) else []
+    alerts = payload.get("alerts")
+    atoms = alerts.get("business_atoms") if isinstance(alerts, dict) else None
+    if not isinstance(atoms, list):
+        return []
     out = []
     for atom in atoms:
         parsed = _parse(atom)

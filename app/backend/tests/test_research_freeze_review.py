@@ -305,6 +305,25 @@ def test_experiment_atomic_failure_cleanup_and_identifier_validation(tmp_path):
         )
 
 
+def test_experiment_rejects_blank_cutoff_without_recording_a_snapshot(tmp_path):
+    source = build_source(tmp_path, subdir="empty-cutoff")
+    dataset = build_frozen_dataset(**build_args(source, tmp_path / "frozen"))
+    store = ExperimentStore(tmp_path / "experiments")
+    with pytest.raises(FreezeError, match="as_of must not be blank"):
+        store.record(
+            experiment_id="empty-cutoff",
+            name="check-cutoff",
+            dataset=dataset,
+            status="succeeded",
+            command=["true"],
+            parameters={},
+            code_version={},
+            as_of="  ",
+        )
+    assert not store.audit_path.exists()
+    assert not list(store.experiments_dir.iterdir())
+
+
 def test_basic_date_string_normalization_uses_market_close_visibility():
     expected = freeze_schema.date_visible_at(dt.date(2020, 1, 2))
     assert freeze_schema.normalize_as_of("20200102") == expected

@@ -516,13 +516,12 @@ def reconcile_results(
         right = right_index.get(key)
         diffs: list[dict[str, Any]] = []
         if left is None or right is None:
-            diff_type = "extra_key" if left is None else "missing_key"
             diff = {
                 "key": key_dict,
                 "field": "__record__",
                 "python": normalize_value(left),
                 "sql": normalize_value(right),
-                "diff_type": diff_type,
+                "diff_type": "extra_key" if left is None else "missing_key",
                 "explained": False,
                 "explanation_id": None,
                 "explanation": None,

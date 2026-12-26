@@ -391,7 +391,9 @@ def run_phase3_sql(dataset: FrozenDataset | Any) -> dict[str, Any]:
                     record = dict(zip(columns, raw, strict=True))
                     for field in ("data_date", "decision_date", "entry_date", "exit_date"):
                         value = record.get(field)
-                        record[field] = value.isoformat() if hasattr(value, "isoformat") else value
+                        record[field] = (
+                            value.isoformat() if value is not None and hasattr(value, "isoformat") else value
+                        )
                     for field in (
                         "entry_price",
                         "exit_price",

@@ -9,12 +9,20 @@ import math
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
+
+import duckdb
 
 from qp.research.freeze import FrozenDataset, Issue, open_frozen_dataset
 from qp.research.freeze.source import sha256_file
 
 from .parameters import C13_PARAMETERS
+
+
+class SQLExecutor(Protocol):
+    """Query interface shared by DuckDB and the frozen dataset's guarded connection."""
+
+    def execute(self, query: str, /) -> duckdb.DuckDBPyConnection: ...
 
 
 class ValidationError(Exception):

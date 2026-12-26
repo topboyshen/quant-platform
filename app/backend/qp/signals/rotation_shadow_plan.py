@@ -137,13 +137,14 @@ def _history_check(session: Session, frames: dict[str, Frame], day: dt.date, cod
     if len(anchor_days) < LOOKBACK + 1:
         return ["calendar_warmup_incomplete"]
     start = anchor_days[-1]
-    calendar = dict(
-        session.execute(
+    calendar = {
+        date: is_open
+        for date, is_open in session.execute(
             select(TradingDay.date, TradingDay.is_open).where(
                 TradingDay.origin == "qp", TradingDay.date >= start, TradingDay.date <= day
             )
-        ).all()
-    )
+        )
+    }
     missing = []
     for code in codes:
         f = frames.get(code)
@@ -162,13 +163,14 @@ def _history_check(session: Session, frames: dict[str, Frame], day: dt.date, cod
 
 
 def _calendar_holes(session: Session, frames: dict[str, Frame], first: dt.date, last: dt.date) -> list[str]:
-    states = dict(
-        session.execute(
+    states = {
+        date: is_open
+        for date, is_open in session.execute(
             select(TradingDay.date, TradingDay.is_open).where(
                 TradingDay.origin == "qp", TradingDay.date >= first, TradingDay.date <= last
             )
-        ).all()
-    )
+        )
+    }
     observed = {b.date for frame in frames.values() for b in frame.bars if first <= b.date <= last}
     cursor = first
     unknown = []
@@ -361,8 +363,8 @@ def _read_risk_snapshot(session: Session) -> tuple[dt.datetime, str, list[Any]]:
     then samples _now_cst(). The following read cannot see a commit that lands
     after that snapshot, including one that commits while this read waits.
     """
-    bind = session.get_bind()
-    with bind.connect().execution_options(isolation_level="REPEATABLE READ") as conn:
+    engine = session.get_bind().engine
+    with engine.connect().execution_options(isolation_level="REPEATABLE READ") as conn:
         with conn.begin():
             conn.execute(text("SELECT 1"))
             decided_at = _now_cst()

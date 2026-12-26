@@ -707,8 +707,8 @@ def read_source(
 
     # Build the canonical joined adjusted-price table using the frozen price-basis rule.
     adjust_map: dict[tuple[str, dt.date], dict[str, Any]] = {}
-    for row in rows["adjust_factors"]:
-        adjust_map[(row["code"], row["date"])] = row
+    for factor in rows["adjust_factors"]:
+        adjust_map[(factor["code"], factor["date"])] = factor
     for bar in rows["bars_raw"]:
         key = (bar["code"], bar["date"])
         adjustment = adjust_map.get(key)
@@ -770,18 +770,18 @@ def read_source(
             raise FreezeSourceError(f"calendar file does not exist: {calendar_path}")
         file_dates = _read_calendar_file(calendar_path, issues)
         if file_dates != open_dates_in_window:
-            missing = sorted(open_dates_in_window - file_dates)
-            extra = sorted(file_dates - open_dates_in_window)
+            missing_dates = sorted(open_dates_in_window - file_dates)
+            extra_dates = sorted(file_dates - open_dates_in_window)
             _issue(
                 issues,
                 "calendar_file_mismatch",
                 "calendar",
                 "calendar file open dates disagree with the snapshot calendar",
                 {
-                    "missing_from_file": len(missing),
-                    "extra_in_file": len(extra),
-                    "missing_samples": [day.isoformat() for day in missing[:5]],
-                    "extra_samples": [day.isoformat() for day in extra[:5]],
+                    "missing_from_file": len(missing_dates),
+                    "extra_in_file": len(extra_dates),
+                    "missing_samples": [day.isoformat() for day in missing_dates[:5]],
+                    "extra_samples": [day.isoformat() for day in extra_dates[:5]],
                 },
             )
         source_manifest["calendar_file"] = {

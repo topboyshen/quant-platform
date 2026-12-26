@@ -36,7 +36,7 @@ from qp.models.signals import (
 )
 from qp.signals.audit import audit_result
 from qp.signals.chain_base import lock_scheduled_day
-from qp.signals.indicators import Bar, volume_breakout, weekly_golden_cross
+from qp.signals.indicators import Bar, indicator_value, volume_breakout, weekly_golden_cross
 from qp.signals.macro import (
     RISK_STATE_MAX_AGE_SEC,
     collect_macro_slice,
@@ -170,8 +170,8 @@ def evaluate_target(
                 f"{target.name} 放量突破 MA{ma_long}",
                 {
                     "data_date": last.date.isoformat(),
-                    "close": round(float(daily_diag["close"]), 4),
-                    f"ma{ma_long}": round(float(daily_diag["ma"]), 4),
+                    "close": indicator_value(daily_diag["close"], 4),
+                    f"ma{ma_long}": indicator_value(daily_diag["ma"], 4),
                     "volume_ratio": daily_diag["volume_ratio"],
                     "volume_threshold": volume_ratio,
                 },
@@ -189,9 +189,9 @@ def evaluate_target(
                 f"{target.name} 周线 MACD 金叉",
                 {
                     "data_date": weekly_diag["data_date"],
-                    "dif": round(float(weekly_diag["dif"]), 4),
-                    "dea": round(float(weekly_diag["dea"]), 4),
-                    "weekly_close": round(float(weekly_diag["weekly_close"]), 4),
+                    "dif": indicator_value(weekly_diag["dif"], 4),
+                    "dea": indicator_value(weekly_diag["dea"], 4),
+                    "weekly_close": indicator_value(weekly_diag["weekly_close"], 4),
                 },
                 0.6,
             )
@@ -259,7 +259,7 @@ def signal_record(signal: Signal, *, blocked: bool, level: str, message: str) ->
 
 
 def signal_key(record: dict[str, Any]) -> tuple[str, str, str, str] | None:
-    detail = record.get("detail") if isinstance(record.get("detail"), dict) else {}
+    detail = record["detail"] if isinstance(record.get("detail"), dict) else {}
     data_date = detail.get("data_date") or record.get("data_date")
     if not data_date:
         return None
@@ -345,7 +345,7 @@ def plan_storage(
 
 # --------------------------------------------------------------------------- risk state
 def _state_dict(level: str, message: str, **extra: Any) -> dict[str, Any]:
-    state = {
+    state: dict[str, Any] = {
         "level": level,
         "message": message,
         "vix": None,
@@ -364,7 +364,7 @@ def _state_dict(level: str, message: str, **extra: Any) -> dict[str, Any]:
 
 
 def load_risk_override(path: str | Path | None = None, *, now: float | None = None) -> dict[str, Any] | None:
-    target = Path(path or os.getenv("QP_RISK_OVERRIDE_FILE", DEFAULT_OVERRIDE_FILE))
+    target = Path(path or os.environ.get("QP_RISK_OVERRIDE_FILE", DEFAULT_OVERRIDE_FILE))
     now = time.time() if now is None else now
     try:
         if not target.exists():
@@ -375,7 +375,7 @@ def load_risk_override(path: str | Path | None = None, *, now: float | None = No
         expires_at = float(data.get("expires_at") or 0)
         if expires_at and now > expires_at:
             return None
-        state = data.get("state") if isinstance(data.get("state"), dict) else data
+        state = data["state"] if isinstance(data.get("state"), dict) else data
         level = str(state.get("level") or "unavailable").lower()
         message = str(state.get("message") or state.get("reason") or "risk override")
         return _state_dict(

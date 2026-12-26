@@ -43,7 +43,7 @@ from qp.market.kline import exchange_prefixed_code
 from qp.research.freeze import build_frozen_dataset
 from qp.research.freeze.reader import verify_frozen_dataset
 from qp.research.freeze.source import sha256_file
-from qp.signals.indicators import Bar, weekly_golden_cross
+from qp.signals.indicators import Bar, indicator_value, weekly_golden_cross
 from qp.signals.macro import CRUDE_OIL_BLOCK, evaluate_risk, parse_fred_csv
 from qp.signals.risk import gate_action
 from qp.signals.universe import TARGETS, Target
@@ -581,9 +581,9 @@ def generate_weekly_events(
                     "signal_type": "weekly_macd_golden_cross",
                     "period": "W",
                     "data_date": diag["data_date"],
-                    "dif": round(float(diag["dif"]), 6),
-                    "dea": round(float(diag["dea"]), 6),
-                    "weekly_close": round(float(diag["weekly_close"]), 6),
+                    "dif": indicator_value(diag["dif"], 6),
+                    "dea": indicator_value(diag["dea"], 6),
+                    "weekly_close": indicator_value(diag["weekly_close"], 6),
                     "risk_level": risk["level"],
                     "oil_ambiguous": bool(risk["oil_ambiguous"]),
                     "gate": gate,
@@ -827,8 +827,8 @@ def _binding_mismatches(
             mismatches.append(f"{key}: found {payload.get(key)!r}, expected {expected!r}")
     if payload.get("targets") != _targets_payload(targets):
         found = [item.get("code") for item in payload.get("targets") or [] if isinstance(item, Mapping)]
-        expected = [item["code"] for item in _targets_payload(targets)]
-        mismatches.append(f"targets: found {found!r}, expected {expected!r}")
+        expected_codes = [item["code"] for item in _targets_payload(targets)]
+        mismatches.append(f"targets: found {found!r}, expected {expected_codes!r}")
     if payload.get("trigger") != _trigger_identity(code_version):
         mismatches.append(f"trigger: found {payload.get('trigger')!r}, expected {_trigger_identity(code_version)!r}")
     if _code_version_without_provenance(payload.get("code_version")) != _code_version_without_provenance(code_version):
@@ -842,7 +842,7 @@ def _binding_mismatches(
         digest = _open_dates_digest(open_dates, calendar_start, as_of)
         if payload.get("calendar_open_dates_sha256") != digest:
             mismatches.append("calendar: open dates differ from source metadata")
-    inputs = payload.get("inputs") if isinstance(payload.get("inputs"), Mapping) else {}
+    inputs = payload["inputs"] if isinstance(payload.get("inputs"), Mapping) else {}
     if bars_by_code:
         bars_digest = _bars_fingerprint(bars_by_code)
         if inputs.get("bars_sha256") != bars_digest:
@@ -859,8 +859,8 @@ def _binding_document_digest(payload: Mapping[str, Any], files: Mapping[str, Any
 
 
 def _required_source_files(payload: Mapping[str, Any]) -> set[str]:
-    build = payload.get("build") if isinstance(payload.get("build"), Mapping) else {}
-    macro_series = build.get("macro_series") if isinstance(build.get("macro_series"), Mapping) else {}
+    build = payload["build"] if isinstance(payload.get("build"), Mapping) else {}
+    macro_series = build["macro_series"] if isinstance(build.get("macro_series"), Mapping) else {}
     return {
         "etf_master.sqlite",
         "weekly_macd_events.csv",

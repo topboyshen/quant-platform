@@ -38,8 +38,8 @@ def read_precollect(astock_root: str | Path, day: dt.date) -> dict[str, Any] | N
         return None
     body = {k: v for k, v in data.items() if k not in ("schemaVersion", "payloadSha256")}
     expected = hashlib.sha256(_canonical(body)).hexdigest()
-    documents = data.get("documents") if isinstance(data.get("documents"), dict) else {}
-    codes = data.get("codes") if isinstance(data.get("codes"), dict) else {}
+    documents = data["documents"] if isinstance(data.get("documents"), dict) else {}
+    codes = data["codes"] if isinstance(data.get("codes"), dict) else {}
     pdf_dir = root / "data/inbox/cninfo-pdf"
     pdf_files = len(list(pdf_dir.glob("*.pdf"))) if pdf_dir.is_dir() else 0
     return {
@@ -115,7 +115,7 @@ def read_relay(bus_root: str | Path, day: dt.date) -> dict[str, Any] | None:
     data = _load(path)
     if data is None:
         return None
-    text = data.get("plain_text") if isinstance(data.get("plain_text"), str) else ""
+    text = data["plain_text"] if isinstance(data.get("plain_text"), str) else ""
     attempt = _load(Path(bus_root) / "out/relay-attempts" / f"{day.isoformat()}.json")
     delivery = _load(Path(bus_root) / "out/relay-delivery" / f"{day.isoformat()}.json")
     produced = data.get("produced_at")
@@ -163,8 +163,8 @@ def read_alert(state_dir: str | Path, day: dt.date) -> dict[str, Any] | None:
     data = _load(path)
     if data is None:
         return None
-    incident = data.get("incident") if isinstance(data.get("incident"), dict) else {}
-    transition = data.get("transition") if isinstance(data.get("transition"), dict) else {}
+    incident = data["incident"] if isinstance(data.get("incident"), dict) else {}
+    transition = data["transition"] if isinstance(data.get("transition"), dict) else {}
     causes = [
         {"code": c.get("code"), "detail": c.get("detail"), "reason": c.get("reason")}
         for c in incident.get("causes", [])

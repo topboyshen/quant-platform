@@ -70,7 +70,10 @@ def _as_aware(value: dt.datetime | None) -> dt.datetime | None:
 def compare(s: Session) -> list[tuple[str, str, str, dict]]:
     out: list[tuple[str, str, str, dict]] = []
     qp_days = open_days(s, "qp")
-    qp_all = dict(s.execute(select(TradingDay.date, TradingDay.is_open).where(TradingDay.origin == "qp")).all())
+    qp_all = {
+        date: is_open
+        for date, is_open in s.execute(select(TradingDay.date, TradingDay.is_open).where(TradingDay.origin == "qp"))
+    }
     for other in ("legacy", "qlib"):
         od = open_days(s, other)
         if not qp_all or not od:
@@ -84,10 +87,10 @@ def compare(s: Session) -> list[tuple[str, str, str, dict]]:
             )
             continue
         lo, hi = max(min(qp_all), od[0]), min(max(qp_all), od[-1])
-        a = {x for x in od if lo <= x <= hi}
-        b = {x for x in qp_days if lo <= x <= hi}
-        only_o, only_q = sorted(a - b), sorted(b - a)
-        expected = len(a | b)
+        other_days = {x for x in od if lo <= x <= hi}
+        local_days = {x for x in qp_days if lo <= x <= hi}
+        only_o, only_q = sorted(other_days - local_days), sorted(local_days - other_days)
+        expected = len(other_days | local_days)
         diffs_n = len(only_o) + len(only_q)
         st = _item_verdict(expected, 0, diffs_n)
         outside = sorted(x for x in od if x < lo or x > hi)
@@ -97,7 +100,7 @@ def compare(s: Session) -> list[tuple[str, str, str, dict]]:
             0,
             diffs_n,
             range=[lo.isoformat(), hi.isoformat()],
-            days=len(a),
+            days=len(other_days),
             outside=len(outside),
             **{f"{other}_only": [x.isoformat() for x in only_o[:20]], "qp_only": [x.isoformat() for x in only_q[:20]]},
         )
@@ -250,7 +253,10 @@ def compare(s: Session) -> list[tuple[str, str, str, dict]]:
                 detail,
             )
         )
-    named = dict(s.execute(select(Instrument.symbol, Instrument.name).where(Instrument.name.is_not(None))).all())
+    named = {
+        symbol: name
+        for symbol, name in s.execute(select(Instrument.symbol, Instrument.name).where(Instrument.name.is_not(None)))
+    }
     last = s.scalar(select(func.max(Instrument.qlib_end)))
     active = (
         set(s.execute(select(Instrument.symbol).where(Instrument.in_qlib, Instrument.qlib_end == last)).scalars())
