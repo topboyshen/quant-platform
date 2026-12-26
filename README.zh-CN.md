@@ -11,6 +11,7 @@
 | 排查缺数、任务失败或通知 | [定时器](app/deploy/systemd/) → [任务注册](app/backend/qp/jobs/registry.py) → [上游条件](app/deploy/JOB-GATES.md) → [投递状态](app/deploy/NOTIFY-DELIVERY-STATES-2026-12-06.md) |
 | 核对研究和影子结果 | [阶段协议与报告](research/README.md) · [观察凭证](app/deploy/NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md) · [记录链与归因](app/deploy/CHAIN-SHADOW-RUNBOOK.md) |
 | 复核模拟账户 | [个人月结、提款压力测试与本地交割单核对](research/PERSONAL-ACCOUNT.md) |
+| 验证收益来源 | [同风险对照、费用与回撤归因、前向证据](research/RETURN-SOURCES-GUIDE.md) |
 | 复验、部署或恢复 | [开发验收](app/deploy/DEVELOPMENT-REVIEW-2026-12-25.md) · [发布记录与操作手册](app/deploy/README.md) · [已知限制](app/deploy/KNOWN-LIMITATIONS.md) |
 
 ## 1. 这是什么

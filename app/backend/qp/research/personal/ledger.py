@@ -187,6 +187,10 @@ class Account:
                         self._fill(c, -q, "withdrawal")
         self.reserved = min(MONTHLY, self.cash)
 
+    def _target_fraction(self) -> float:
+        """Fraction of unreserved capital before costs. The original account stays fully invested."""
+        return 1.0
+
     def _rebalance(self) -> None:
         signal, ranked = self.market.signals[self.day]
         if (
@@ -201,7 +205,10 @@ class Account:
         codes = sorted(set(target) | self.held.keys())
         # Unpaid dividends cannot finance orders. A withdrawal reserve is never reinvested.
         value = max(0.0, self._mark() - self.reserved - self.receivable)
-        budget = value * (1 - 2 * (self.fee + self.slip))
+        fraction = self._target_fraction()
+        if not 0 <= fraction <= 1:
+            raise ValueError("invalid target exposure")
+        budget = value * fraction * (1 - 2 * (self.fee + self.slip))
         desired = {}
         for c in codes:
             if not self._tradable(c):

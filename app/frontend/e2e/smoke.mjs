@@ -23,6 +23,7 @@ const ROUTES = [
   ['/market', '行情'],
   ['/research', '研究'],
   ['/research/account', '研究'],
+  ['/research/sources', '研究'],
   ['/research/etf-score', '研究'],
   ['/signals', '信号'],
   ['/signals/shadow', '信号'],
@@ -96,6 +97,10 @@ try {
     if (path === '/research/account') {
       check(text.includes('个人账户月结') && text.includes('实盘对账未验证'), 'local simulation guard missing')
       check(await page.locator('main.personal input[type="file"]').count() === 1, 'local statement reader missing')
+    }
+    if (path === '/research/sources') {
+      check(text.includes('收益来源') && text.includes('仅供历史研究'), 'historical attribution guard missing')
+      check(await page.locator('main.sources input[type="file"]').count() === 1, 'local attribution reader missing')
     }
     const failed = apiFailures.slice(apiMark)
     check(failed.length === 0, `${path}: API failures ${failed.join(', ')}`)
