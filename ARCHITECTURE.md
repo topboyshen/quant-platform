@@ -219,10 +219,9 @@ See the [local setup and test commands](app/README.md#tests-and-ci).
 - Security: ruff `E/F/I/UP/B` + `ruff format --check` + Gitleaks full-history
   scan. Dependency audit is blocking under
   [`app/deploy/DEPENDENCY-POLICY.md`](app/deploy/DEPENDENCY-POLICY.md), with
-  time-boxed exceptions. Mypy blocks on a whitelist of critical modules plus
-  `qp/market`, `qp/reports` and `qp/models`. Other jobs and signals modules remain
-  report-only. Baseline and gate check:
-  [`app/deploy/TYPE-CHECK-BASELINE.md`](app/deploy/TYPE-CHECK-BASELINE.md).
+  time-boxed exceptions. Both [mypy checks](app/deploy/TYPE-CHECK-BASELINE.md)
+  block CI. The first covers critical modules and `qp/market`, `qp/reports` and
+  `qp/models`. The second follows imports from all of `qp/jobs` and `qp/signals`.
 
 ## 7. Recovery and RTO
 

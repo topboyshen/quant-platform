@@ -13,6 +13,7 @@ import datetime as dt
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TypedDict
 
 MA_LONG = 60
 VOLUME_WINDOW = 20
@@ -99,10 +100,27 @@ def weekly_bars(bars: Sequence[Bar]) -> list[Bar]:
     return out
 
 
-def weekly_golden_cross(bars: Sequence[Bar]) -> tuple[bool, dict[str, float | None]]:
+def indicator_value(value: float | None, digits: int) -> float:
+    """A triggered signal must have all its required numeric diagnostics."""
+    if value is None:
+        raise ValueError("triggered indicator missing a required value")
+    return round(float(value), digits)
+
+
+class WeeklyDiagnostics(TypedDict):
+    completed_bars: float
+    dif: float | None
+    dea: float | None
+    previous_dif: float | None
+    previous_dea: float | None
+    weekly_close: float | None
+    data_date: str | None
+
+
+def weekly_golden_cross(bars: Sequence[Bar]) -> tuple[bool, WeeklyDiagnostics]:
     """Evaluate the weekly MACD golden cross; returns (triggered, diagnostics)."""
     weekly = weekly_bars(bars)
-    diag: dict[str, float | None] = {
+    diag: WeeklyDiagnostics = {
         "completed_bars": float(len(weekly)),
         "dif": None,
         "dea": None,
@@ -151,10 +169,11 @@ def volume_breakout(
     if not (math.isfinite(ma) and math.isfinite(previous_ma)):
         return False, diag
     volume = bars[-1].volume
-    prior = [b.volume for b in bars[-(volume_window + 1) : -1]]
-    if volume is None or any(v is None for v in prior):
+    window = bars[-(volume_window + 1) : -1]
+    prior = [b.volume for b in window if b.volume is not None]
+    if volume is None or not prior or len(prior) != len(window):
         return False, diag
-    avg_volume = sum(prior) / len(prior)  # type: ignore[arg-type]
+    avg_volume = sum(prior) / len(prior)
     if avg_volume <= 0 or not math.isfinite(avg_volume):
         return False, diag
     # Legacy rounds the ratio to two decimals before comparing with ``>=``; mirror it

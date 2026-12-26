@@ -312,6 +312,19 @@ def test_summary_marks_match_nav_and_benchmarks_are_costed(book):
         assert out["ew"]["nav"] is not None
 
 
+@pytest.mark.parametrize("missing", ["benchmark_nav", "ew_nav"])
+def test_summary_rejects_an_incomplete_control_series(book, missing):
+    engine, _ = book
+    with Session(engine) as s:
+        assert init(s)["ok"]
+        assert rot.replay(s, until=DAYS[2])["ok"]
+        day = s.scalar(select(RotationShadowDay).where(RotationShadowDay.trade_date == DAYS[1]))
+        setattr(day, missing, None)
+        s.flush()
+        with pytest.raises(rot.DataIssue, match=f"missing_control_nav:{DAYS[1]}"):
+            rot.summary(s)
+
+
 def test_locked_registration_blocks_parameter_changes(book):
     engine, _ = book
     with Session(engine) as s:

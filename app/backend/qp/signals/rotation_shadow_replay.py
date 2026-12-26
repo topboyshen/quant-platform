@@ -6,7 +6,7 @@ import datetime as dt
 import math
 import statistics
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, TypedDict
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -50,6 +50,11 @@ from qp.signals.rotation_shadow_plan import (
     _open_days,
     _plan,
 )
+
+
+class _ControlPortfolio(TypedDict):
+    cash: float
+    shares: dict[str, int]
 
 
 def _now_cst() -> dt.datetime:
@@ -259,8 +264,11 @@ def replay(
     cash = float(last.cash)
     shares = {c: int(q) for c, q in last.positions.items()}
     state = last.detail["state"]
-    benchmark = {"cash": float(state["benchmark"]["cash"]), "shares": dict(state["benchmark"]["shares"])}
-    ew = {"cash": float(state["ew"]["cash"]), "shares": dict(state["ew"]["shares"])}
+    benchmark: _ControlPortfolio = {
+        "cash": float(state["benchmark"]["cash"]),
+        "shares": dict(state["benchmark"]["shares"]),
+    }
+    ew: _ControlPortfolio = {"cash": float(state["ew"]["cash"]), "shares": dict(state["ew"]["shares"])}
     plans = {
         row.signal_date: row
         for row in session.scalars(
@@ -340,7 +348,7 @@ def replay(
             plan.nav_before = round(value_open, 4)
             plan.turnover = round(traded / value_open, 4) if value_open > 0 else 0
             ew["cash"], ew_fills, _, _ = _trade(ew["cash"], ew["shares"], dict(plan.detail["ew_weights"]), bars)
-            bench_fills = []
+            bench_fills: list[dict[str, Any]] = []
             if index < 0:  # buy-and-hold, not silently rebalanced every 20 days
                 benchmark["cash"], bench_fills, _, _ = _trade(
                     benchmark["cash"], benchmark["shares"], {BENCHMARK: 1.0}, bars
@@ -525,8 +533,12 @@ def summary(
         return {**empty, "quality": account.quality}
     dates = [row.trade_date for row in days]
     navs = [float(row.nav) for row in days]
-    bench = [float(row.benchmark_nav) for row in days]
-    ew = [float(row.ew_nav) for row in days]
+    bench, ew = [], []
+    for row in days:
+        if row.benchmark_nav is None or row.ew_nav is None:
+            raise DataIssue(f"missing_control_nav:{row.trade_date}")
+        bench.append(float(row.benchmark_nav))
+        ew.append(float(row.ew_nav))
     latest = days[-1]
     marks = latest.detail.get("marks", {})
     positions = [

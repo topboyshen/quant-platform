@@ -363,7 +363,7 @@ class _ConnectionProxy:
     def __init__(self, connection: duckdb.DuckDBPyConnection) -> None:
         self._connection = connection
 
-    def execute(self, *args, **kwargs):
+    def execute(self, *args: Any, **kwargs: Any) -> duckdb.DuckDBPyConnection:
         sql = args[0] if args else kwargs.get("sql") or kwargs.get("query")
         if isinstance(sql, str) and _FORBIDDEN_SQL.match(sql):
             permission_error = getattr(duckdb, "PermissionException", duckdb.Error)

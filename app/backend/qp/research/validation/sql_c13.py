@@ -10,7 +10,7 @@ import duckdb
 
 from qp.research.freeze import FrozenDataset
 
-from .common import ValidationEngineError, ValidationInputError, as_dataset
+from .common import SQLExecutor, ValidationEngineError, ValidationInputError, as_dataset
 from .parameters import (
     BENCHMARK_CODE,
     C13_PARAMETERS,
@@ -29,9 +29,14 @@ def _mode_literal(mode: str) -> str:
     return "'" + str(mode).replace("'", "''") + "'"
 
 
-def _create_setup(
-    connection: duckdb.DuckDBPyConnection, parameters: Mapping[str, Any], window: Mapping[str, Any]
-) -> dict[str, Any]:
+def _required_row(connection: SQLExecutor, query: str) -> tuple[Any, ...]:
+    row = connection.execute(query).fetchone()
+    if row is None:
+        raise ValidationEngineError("C13 query returned no row for a required result")
+    return row
+
+
+def _create_setup(connection: SQLExecutor, parameters: Mapping[str, Any], window: Mapping[str, Any]) -> dict[str, Any]:
     start = str(window["start"])
     end = str(window["end"])
     history_start = str(parameters.get("history_start", "2013-01-01"))
@@ -54,7 +59,7 @@ def _create_setup(
         WHERE is_open = TRUE AND date >= DATE '{start}' AND date <= DATE '{end}'
         """
     )
-    if connection.execute("SELECT COUNT(*) FROM cal").fetchone()[0] == 0:
+    if _required_row(connection, "SELECT COUNT(*) FROM cal")[0] == 0:
         raise ValidationInputError("C13 calendar is empty")
     connection.execute(
         f"""
@@ -106,9 +111,10 @@ def _create_setup(
         ) all_sessions
         """
     )
-    first_idx = connection.execute(
-        "SELECT MIN(session_idx) FROM sessions WHERE date IN (SELECT date FROM cal)"
-    ).fetchone()[0]
+    first_idx = _required_row(
+        connection,
+        "SELECT MIN(session_idx) FROM sessions WHERE date IN (SELECT date FROM cal)",
+    )[0]
     if first_idx is None or int(first_idx) == 0:
         raise ValidationInputError("missing session before first C13 execution")
     connection.execute(
@@ -127,7 +133,7 @@ def _create_setup(
         ORDER BY e.exec_cal_idx
         """
     )
-    missing_signal = connection.execute("SELECT COUNT(*) FROM plan WHERE signal_date IS NULL").fetchone()[0]
+    missing_signal = _required_row(connection, "SELECT COUNT(*) FROM plan WHERE signal_date IS NULL")[0]
     if missing_signal:
         raise ValidationInputError("plan has execution days without a signal session")
     connection.execute(
@@ -288,7 +294,7 @@ def _create_setup(
     }
 
 
-def _create_trade_bars(connection: duckdb.DuckDBPyConnection, mode: str, day: str) -> None:
+def _create_trade_bars(connection: SQLExecutor, mode: str, day: str) -> None:
     connection.execute(
         f"""
         CREATE OR REPLACE TEMP TABLE trade_bars AS
@@ -352,7 +358,7 @@ def _create_trade_bars(connection: duckdb.DuckDBPyConnection, mode: str, day: st
 
 
 def _create_trade_fills(
-    connection: duckdb.DuckDBPyConnection,
+    connection: SQLExecutor,
     parameters: Mapping[str, Any],
 ) -> None:
     rate = float(parameters["commission"])
@@ -497,7 +503,7 @@ def _create_trade_fills(
 
 
 def _update_state_and_nav(
-    connection: duckdb.DuckDBPyConnection,
+    connection: SQLExecutor,
     mode: str,
     day: str,
     signal_date: str,
@@ -792,7 +798,7 @@ def run_c13_sql(
                         CAST({_double(float(params["initial"]))} AS DOUBLE), 0.0, 0, TRUE)
                 """
             )
-            calendar_len = connection.execute("SELECT COUNT(*) FROM cal").fetchone()[0]
+            calendar_len = _required_row(connection, "SELECT COUNT(*) FROM cal")[0]
             max_cal_idx = int(calendar_len) - 1
             step_records: list[dict[str, Any]] = []
             for step_index, (execute_date, signal_date, exec_cal_idx) in enumerate(plan_rows):
@@ -822,7 +828,7 @@ def run_c13_sql(
                         """
                     ).fetchall()
                 ]
-                meta = connection.execute("SELECT value_open, traded, turnover, cash_after FROM trade_meta").fetchone()
+                meta = _required_row(connection, "SELECT value_open, traded, turnover, cash_after FROM trade_meta")
                 target_codes = [
                     row[0]
                     for row in connection.execute(
@@ -860,14 +866,15 @@ def run_c13_sql(
                     [row[0], int(row[1])]
                     for row in connection.execute("SELECT code, qty FROM state_shares ORDER BY code").fetchall()
                 ]
-                nav_close = connection.execute(
+                nav_close = _required_row(
+                    connection,
                     f"""
                     SELECT nav FROM nav_rows
                     WHERE portfolio = {_mode_literal(mode)}
                       AND NOT is_initial AND date = {_date_literal(day)}
                     LIMIT 1
-                    """
-                ).fetchone()[0]
+                    """,
+                )[0]
                 step_records.append(
                     {
                         "portfolio": mode,
@@ -964,13 +971,14 @@ def run_c13_sql(
                 }
                 for row in step_records
             )
-            first_positions = connection.execute(
+            first_positions = _required_row(
+                connection,
                 f"""
                 SELECT positions FROM nav_rows
                 WHERE portfolio = {_mode_literal(mode)} AND NOT is_initial
                 ORDER BY seq LIMIT 1
-                """
-            ).fetchone()[0]
+                """,
+            )[0]
             available = mode != benchmark_mode or int(first_positions) > 0
             calendar_years = [
                 int(row[0])
@@ -989,7 +997,7 @@ def run_c13_sql(
             summary_columns = [item[0] for item in connection.description]
             metrics_values = None
             yearly_values: dict[str, float | None] = {}
-            rolling_values = {"n": 0, "min": None, "median": None, "max": None}
+            rolling_values: dict[str, float | None] = {"n": 0, "min": None, "median": None, "max": None}
             for summary_row in summary_rows:
                 record = dict(zip(summary_columns, summary_row, strict=True))
                 metrics_values = record

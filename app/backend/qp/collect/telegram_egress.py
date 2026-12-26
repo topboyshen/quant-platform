@@ -187,7 +187,7 @@ def probe(previous: dict | None = None) -> dict:
         entry, *checks = pool.map(_measure, [ENTRY, *expected.values()])
     routes = [dict(name=name, **result) for name, result in zip(expected, checks, strict=True)]
     healthy = [r["name"] for r in routes if r["ok"]]
-    carrier = PRIMARY
+    carrier: str | None = PRIMARY
     preferred = False
     if default == SHARED:
         try:

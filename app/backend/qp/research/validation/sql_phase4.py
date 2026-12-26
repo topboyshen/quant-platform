@@ -10,7 +10,7 @@ import duckdb
 
 from qp.research.freeze import FrozenDataset, Issue
 
-from .common import ValidationInputError, as_dataset
+from .common import SQLExecutor, ValidationInputError, as_dataset
 from .parameters import BENCHMARK_CODE, C3_HORIZON, COST_MODELS, LOT, NOTIONAL
 from .python_engine import manifest_window
 from .sql_c3 import _core_sql, _mdd_sql
@@ -37,7 +37,7 @@ def _events_cte(candidate: str) -> str:
 """
 
 
-def _assert_unique_events(connection: duckdb.DuckDBPyConnection) -> None:
+def _assert_unique_events(connection: SQLExecutor) -> None:
     duplicates = connection.execute(
         """
         SELECT event_set, code, data_date, count(*) AS n
@@ -67,7 +67,7 @@ def _normalise_row(raw: Mapping[str, Any], candidate: str, mdd: tuple[Any, Any])
     record["candidate"] = candidate
     for field in ("data_date", "decision_date", "entry_date", "exit_date"):
         value = record.get(field)
-        record[field] = value.isoformat() if hasattr(value, "isoformat") else value
+        record[field] = value.isoformat() if value is not None and hasattr(value, "isoformat") else value
     for field in (
         "entry_price",
         "buy_price",

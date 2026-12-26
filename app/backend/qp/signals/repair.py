@@ -128,10 +128,11 @@ def collect_repair_total(decision_date: dt.date, fetch_fn: Callable[..., Any] = 
 def _result_is_usable(result: dict[str, Any], decision_date: dt.date) -> bool:
     """Revalidate the collector contract at the write boundary."""
     status = result.get("status")
-    if not isinstance(status, dict):
+    raw_value = result.get("value")
+    if not isinstance(status, dict) or raw_value is None:
         return False
     try:
-        value = float(result.get("value"))
+        value = float(raw_value)
     except (TypeError, ValueError):
         return False
     low, high = TOTAL_AMOUNT_BOUNDS

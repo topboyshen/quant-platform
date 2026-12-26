@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import Table, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
@@ -146,6 +146,8 @@ def _normalize(spec: TableSpec, row: dict[str, Any]) -> dict[str, Any] | None:
 def upsert_rows(session: Session, spec: TableSpec, rows: Iterable[dict[str, Any]]) -> int:
     """Upsert rows by natural key; returns the number of distinct rows sent."""
     table = spec.model.__table__
+    if not isinstance(table, Table):
+        raise TypeError(f"{spec.model.__name__} must map to a table for upsert")
     pks = spec.pk_columns
     prepared: dict[tuple[Any, ...], dict[str, Any]] = {}
     for row in rows:
@@ -175,14 +177,14 @@ def _run_import(engine: Engine, source: str, specs: tuple[TableSpec, ...], reade
                 rows = reader.fetch(spec.source_table)
                 counts[spec.model.__tablename__] = upsert_rows(session, spec, rows)
                 session.commit()
-            run = session.get(ImportRun, run_id)
+            run = session.get_one(ImportRun, run_id)
             run.status = "succeeded"
             run.finished_at = utcnow()
             run.counts = counts
             session.commit()
         except Exception as exc:
             session.rollback()
-            run = session.get(ImportRun, run_id)
+            run = session.get_one(ImportRun, run_id)
             run.status = "failed"
             run.finished_at = utcnow()
             run.counts = counts

@@ -361,7 +361,7 @@ class ExperimentManager:
         except ExperimentInputError:
             raise
         dataset_info = self._dataset_info(dataset_handle)
-        plan = {
+        raw_plan = {
             "format": PLAN_FORMAT,
             "schema_version": PLAN_SCHEMA_VERSION,
             "plan_id": plan_id,
@@ -378,7 +378,7 @@ class ExperimentManager:
             "code_version": validated_code_version,
             "registered_at": _utc_now(),
         }
-        plan = self._validate_plan_dict(plan, expected_plan_id=plan_id)
+        plan = self._validate_plan_dict(raw_plan, expected_plan_id=plan_id)
         payload = (strict_json_dumps(plan, indent=2) + "\n").encode("utf-8")
         plan_file = self.plans_dir / f"{plan_id}.json"
         write_immutable_bytes(plan_file, payload, root=self.root)
@@ -688,11 +688,11 @@ class ExperimentManager:
             artifacts["stderr.log"] = stderr_file
             for name, info in sorted(result["collected"].items()):
                 artifacts[name] = info["path"]
-            repro_failed = reproduction is not None and not reproduction["matched"]
+            mismatch_report = reproduction if reproduction is not None and not reproduction["matched"] else None
             command_failed = not result["success"]
             final_error: str | None = None
-            if repro_failed:
-                mismatches = reproduction.get("mismatches", [])
+            if mismatch_report is not None:
+                mismatches = mismatch_report.get("mismatches", [])
                 summary = "; ".join(
                     f"{item.get('field')}: expected {item.get('expected')!r}, got {item.get('actual')!r}"
                     for item in mismatches
@@ -701,7 +701,7 @@ class ExperimentManager:
             elif command_failed:
                 final_error = str(result["failure_error"] or "experiment failed")
             status = "succeeded" if final_error is None else "failed"
-            recorded_failure_stage = "reproduction_mismatch" if repro_failed else result["failure_stage"]
+            recorded_failure_stage = "reproduction_mismatch" if mismatch_report is not None else result["failure_stage"]
             if reproduction is not None:
                 reproduction = {**reproduction, "reproduced_status": status}
                 repro_file = meta_dir / "reproduction.json"
@@ -726,8 +726,8 @@ class ExperimentManager:
                     "missing_outputs": sorted(result["missing_outputs"]),
                     "invalid_outputs": sorted(result["invalid_outputs"]),
                 }
-                if repro_failed:
-                    failure_payload["reproduction_mismatches"] = reproduction.get("mismatches", [])
+                if mismatch_report is not None:
+                    failure_payload["reproduction_mismatches"] = mismatch_report.get("mismatches", [])
                     failure_payload["underlying_failure_stage"] = result["failure_stage"]
                 failure_file = meta_dir / "failure.json"
                 failure_file.write_bytes((strict_json_dumps(failure_payload, indent=2) + "\n").encode("utf-8"))
@@ -889,7 +889,10 @@ class ExperimentManager:
         if original_parameters.get("plan_sha256") != plan_sha:
             raise ExperimentReproductionError("source plan artifact hash does not match snapshot parameters")
         if dataset is None:
-            dataset_handle = self._open_dataset(original.get("dataset_path"))
+            source_path = original.get("dataset_path")
+            if not isinstance(source_path, str) or not source_path.strip():
+                raise ExperimentReproductionError("source snapshot has no valid dataset_path")
+            dataset_handle = self._open_dataset(source_path)
         else:
             dataset_handle = self._open_dataset(dataset)
         for metadata_key, manifest_key in (
@@ -936,7 +939,7 @@ class ExperimentManager:
                         "actual": current_code_version,
                     }
                 )
-            original_artifacts = original.get("artifacts") if isinstance(original.get("artifacts"), Mapping) else {}
+            original_artifacts = original["artifacts"] if isinstance(original.get("artifacts"), Mapping) else {}
             for name in sorted(plan["outputs"]):
                 info = original_artifacts.get(name)
                 expected_sha = info.get("sha256") if isinstance(info, Mapping) else None
@@ -1080,7 +1083,7 @@ class ExperimentManager:
             raise ExperimentError(f"experiment metadata is unreadable: {exc}") from exc
         filtered: list[dict[str, Any]] = []
         for item in items:
-            parameters = item.get("parameters") if isinstance(item.get("parameters"), Mapping) else {}
+            parameters = item["parameters"] if isinstance(item.get("parameters"), Mapping) else {}
             if status is not None and item.get("status") != status:
                 continue
             if plan_id is not None and parameters.get("plan_id") != plan_id:

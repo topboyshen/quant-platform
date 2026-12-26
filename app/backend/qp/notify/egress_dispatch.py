@@ -37,7 +37,7 @@ def _deliver(
             return
         with Session(engine) as s, s.begin():
             row = s.get(model, row_id, with_for_update=True)
-            if row and row.detail.get("backup_delivery") == "unknown":
+            if isinstance(row, (HealthCheck, Alert)) and row.detail.get("backup_delivery") == "unknown":
                 row.detail = {**row.detail, "backup_delivery": result}
     except Exception:
         _LOG.error("telegram_egress_backup delivery_unknown ref=%s", ref)

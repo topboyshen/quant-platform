@@ -511,14 +511,18 @@ def execution_digest_job(ctx: JobContext) -> dict:
     return out
 
 
-def _attribution_pct(value: object) -> str:
+def _attribution_pct(value: float | str | None) -> str:
+    if value is None:
+        return "—"
     try:
         return f"{float(value) * 100:+.2f}%"
     except (TypeError, ValueError):
         return "—"
 
 
-def _attribution_pp(current: object, previous: object) -> str:
+def _attribution_pp(current: float | str | None, previous: float | str | None) -> str:
+    if current is None or previous is None:
+        return "—"
     try:
         return f"{(float(current) - float(previous)) * 100:+.2f}pp"
     except (TypeError, ValueError):

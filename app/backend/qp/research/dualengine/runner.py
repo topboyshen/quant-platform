@@ -115,6 +115,7 @@ def run_observation(
             f"(state={getattr(status, 'state', None)!r}, reason={getattr(status, 'reason', None)!r})"
         )
     local_now = now_cst() if now is None else require_aware_datetime(now, field="now").astimezone(CST)
+    verified_provenance = None
     if trigger == "natural":
         if local_now.date() != target_day:
             raise DualEngineInputError("natural observation must execute on the observed trading day")
@@ -133,6 +134,7 @@ def run_observation(
         if provenance_errors:
             detail = "; ".join(f"{item['code']}: {item['message']}" for item in provenance_errors)
             raise DualEngineInputError(f"invalid natural schedule provenance: {detail}")
+        verified_provenance = dict(schedule_provenance)
 
     try:
         ensure_root_dir(Path(root))
@@ -200,7 +202,7 @@ def run_observation(
             except Exception as exc:
                 errors.append(f"{key}: {type(exc).__name__}: {exc}")
         accepted = not errors and all(
-            infos[key] is not None and infos[key]["accepted"] is True for key in EXPECTED_CASES
+            (report_info := infos[key]) is not None and report_info["accepted"] is True for key in EXPECTED_CASES
         )
         status_text = "accepted" if accepted else "failed"
         parameters = {
@@ -215,7 +217,7 @@ def run_observation(
             "status": status_text,
             "errors": errors if not accepted else [],
             "reports": {"c3": infos["c3"], "c13": infos["c13"]},
-            "schedule_provenance": dict(schedule_provenance) if trigger == "natural" else None,
+            "schedule_provenance": verified_provenance,
         }
         error_text = None if accepted else "; ".join(errors) or "dual-engine reconciliation failed"
         experiment_id = f"dual-{target_day.strftime('%Y%m%d')}-{trigger}-{uuid.uuid4().hex[:8]}"

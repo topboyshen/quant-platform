@@ -7,6 +7,7 @@ import pytest
 from qp.signals.indicators import (
     Bar,
     ema,
+    indicator_value,
     is_golden_cross,
     macd,
     volume_breakout,
@@ -102,6 +103,24 @@ def test_volume_breakout_requires_history():
     bars = [Bar(dt.date(2026, 1, 1) + dt.timedelta(days=i), 10.0, volume=100) for i in range(64)]
     triggered, _ = volume_breakout(bars)
     assert triggered is False
+
+
+def test_triggered_diagnostics_preserve_zero_and_output_precision():
+    assert indicator_value(0.0, 4) == 0.0
+    assert indicator_value(1.2345678, 4) == 1.2346
+    assert indicator_value(1.2345678, 6) == 1.234568
+    with pytest.raises(ValueError, match="required value"):
+        indicator_value(None, 4)
+
+
+def test_volume_breakout_rejects_a_gap_in_the_prior_window():
+    start = dt.date(2026, 1, 1)
+    bars = [Bar(start + dt.timedelta(days=i), 10.0, volume=100) for i in range(64)]
+    bars[-2] = Bar(bars[-2].date, 10.0, volume=None)
+    bars.append(Bar(start + dt.timedelta(days=64), 11.0, volume=200))
+    triggered, diag = volume_breakout(bars)
+    assert triggered is False
+    assert diag["avg_volume"] is None
 
 
 def test_volume_ratio_is_rounded_before_the_threshold():

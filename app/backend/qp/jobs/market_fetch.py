@@ -93,11 +93,12 @@ def calendar_job(ctx: JobContext) -> dict:
                 select(TradingDay.date).where(TradingDay.origin == "qp", TradingDay.is_open).order_by(TradingDay.date)
             ).scalars()
         )
-        sources = dict(
-            s.execute(
+        sources = {
+            source: count
+            for source, count in s.execute(
                 select(TradingDay.source, func.count()).where(TradingDay.origin == "qp").group_by(TradingDay.source)
-            ).all()
-        )
+            )
+        }
     ahead = (opened[-1] - today).days if opened else None
     return {
         "ok": True,
@@ -168,7 +169,7 @@ def index_close_job(ctx: JobContext) -> dict:
         "ok": len(syms_ok) == len(_m().src.INDEXES),
         "rows": len(got),
         "symbols": syms_ok,
-        "latest": max((g["trade_date"] for g in got), default=None).isoformat() if got else None,
+        "latest": max(g["trade_date"] for g in got).isoformat() if got else None,
         "errors": errors,
     }
 

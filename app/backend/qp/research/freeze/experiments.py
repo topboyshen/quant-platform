@@ -197,6 +197,9 @@ class ExperimentStore:
                 f"refusing to overwrite existing experiment snapshot: {experiment_id}"
             ) from exc
         try:
+            cutoff = normalize_as_of(as_of)
+            if as_of is not None and cutoff is None:
+                raise FreezeError("as_of must not be blank")
             metadata: dict[str, Any] = {
                 "format": EXPERIMENT_FORMAT,
                 "schema_version": EXPERIMENT_SCHEMA_VERSION,
@@ -214,7 +217,7 @@ class ExperimentStore:
                 "command": list(command) if not isinstance(command, str) else [command],
                 "parameters": dict(parameters),
                 "code_version": dict(code_version),
-                "as_of": normalize_as_of(as_of).isoformat() if as_of is not None else None,
+                "as_of": cutoff.isoformat() if cutoff is not None else None,
                 "error": error,
                 "results": None,
                 "results_rows": 0,

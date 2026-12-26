@@ -68,7 +68,7 @@ def risk_check(payload: dict[str, Any], *, now: dt.datetime | None = None) -> tu
     if payload.get("review_status") == "pending":
         return False, "still_pending"
     try:
-        confidence = float(payload.get("confidence"))
+        confidence = float(payload["confidence"])
     except Exception:
         return False, "bad_confidence"
     if confidence < 0.5:
