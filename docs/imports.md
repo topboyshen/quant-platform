@@ -21,7 +21,7 @@ use [app/](../app/README.md).
 | ops | [`ops/opt/*`](../ops/opt/) | `/opt/{nng8-operations,quant-nng8-sync-writer,nng8-sync,qd-*}` | snapshot | active ops |
 | ops | [`ops/nginx`](../ops/nginx/) | `/etc/nginx` (sanitized templates) | new | configuration templates |
 | web | [`web/shell`](../web/shell/) | new unified entry shell | new | frozen |
-| web | [`web/qd-frontend`](../web/qd-frontend/) | QD Vue source (Quant-Server release etf-named-triggers-20261106.1 build tree) | snapshot | retired runtime |
+| web | [`web/qd-frontend`](../web/qd-frontend/README.md) | QD Vue sources and offline regression tests (etf-named-triggers-20261106.1) | snapshot | retired runtime |
 | web | [`web/workbench`](../web/workbench/) | `/opt/nng8-dashboard` static site | snapshot | path absent in the retirement inventory |
 
 Excluded on import: secrets, `.env*`, keys/certs, databases, logs, data/,
