@@ -139,8 +139,13 @@ test('a failed shared-context write cannot partially commit a linked source or p
     params: originalParams,
     form: { sourceId: 8, symbol: 'OLD-DRAFT', initialCapital: 12345 }
   })
-  vm.syncDecisionContextFromSource = () => null
+  const attempted = []
+  vm.syncDecisionContextFromSource = source => {
+    attempted.push(source.id)
+    return null
+  }
   const accepted = await vm.selectSource(nextSource.id, { expectedIdentity: pin })
+  assert.deepEqual(attempted, [nextSource.id], 'the write must be reached before the selection fails')
   assert.equal(accepted, false)
   assert.equal(vm.source, originalSource)
   assert.equal(vm.manifest, originalManifest)

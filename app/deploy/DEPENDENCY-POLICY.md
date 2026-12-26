@@ -8,7 +8,7 @@ the imported projects below.
 |---|---|
 | Research digest | Strict audit of the direct Python pins, npm audit at moderate or above, PDF worker tests and sample validation |
 | QuantDinger backend snapshots | Each requirements file must pin LiteLLM. Audit each direct pin independently. |
-| Retired QuantDinger UI | Frozen pnpm install, full audit including test dependencies, and the offline component checks |
+| Retired QuantDinger UI | Frozen pnpm install, full audit including test dependencies, [all offline tests](../../web/qd-frontend/README.md#offline-checks) with no skips, and both Compose frontend probes |
 
 Direct pin checks use `pip-audit --no-deps --disable-pip`. They cover the named
 packages only. They do not resolve the complete historical deployment environments.

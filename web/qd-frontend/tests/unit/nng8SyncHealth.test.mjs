@@ -1,9 +1,8 @@
-// Synthetic operation clocks/DTOs only. No network, production or browser.
+// Offline synthetic data or the explicitly selected, digest-pinned local capture.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { loadSource, replay } from '../../qa/nng8/replay.mjs'
 import { normalizeNng8, normalizeNng8Sync, nng8SyncPresentation, nng8PageState } from '../../src/utils/nng8Readonly.js'
 
 const source = readFileSync(new URL('../../src/components/Nng8Readonly/index.vue', import.meta.url), 'utf8')
@@ -181,45 +180,15 @@ test('health age uses finished-or-started; a valid recent finish does not inheri
     assert.equal(normalizeNng8Sync(sync({ started_at: stamp }), observed).reason_code, 'invalid')
   }
 })
+test('writer reads bounded stdout separately from stderr and rejects oversized or failed transfers', () => {
+  assert.deepEqual(replay('transport'), {
+    limit: 'exact', stdout_over: 'size_limit', stderr_over: 'size_limit', failed: 'transport_failed'
+  })
+})
 test('actual disk writer to integration to backend projector to frontend preserves success/running/failed/receipt-failed semantics', () => {
-  const root = fileURLToPath(new URL('../../../../', import.meta.url))
-  const program = [
-    'import sys,json,tempfile,os,hashlib',
-    'from pathlib import Path',
-    'from unittest.mock import patch',
-    'root=Path(sys.argv[1])',
-    'sys.path.insert(0,str(root/"tests"))',
-    'from test_sync_chain import project,run_once,load_configured_bundle,SyncError,atomic_write',
-    'raw=(root/"fixtures/strict-source-bundle.json").read_bytes()',
-    'rows={}',
-    'with tempfile.TemporaryDirectory(prefix="frontend-sync-chain-") as tmp:',
-    '    staging,control=Path(tmp).resolve()/"staging",Path(tmp).resolve()/"control"',
-    '    staging.mkdir(mode=0o700); control.mkdir(mode=0o700)',
-    '    env={"NNG8_BUNDLE_FILE":str(staging/"current.json"),"NNG8_SYNC_HEALTH_FILE":str(staging/"sync_health.json")}',
-    '    with patch.dict(os.environ,env):',
-    '        run_once(staging,control,lambda deadline:raw)',
-    '        rows["success"]=project(load_configured_bundle()[0])',
-    '        def during_running(deadline):',
-    '            rows["running"]=project(load_configured_bundle()[0])',
-    '            return raw',
-    '        run_once(staging,control,during_running)',
-    '        def fail_transport(deadline):',
-    '            raise SyncError("transport_failed")',
-    '        run_once(staging,control,fail_transport)',
-    '        rows["failed"]=project(load_configured_bundle()[0])',
-    '        def fail_receipt(directory,name,content,deadline,**kwargs):',
-    '            if name=="receipt.json": raise OSError("synthetic receipt interruption")',
-    '            return atomic_write(directory,name,content,deadline,**kwargs)',
-    '        with patch("sync.writer.atomic_write",side_effect=fail_receipt):',
-    '            run_once(staging,control,lambda deadline:raw)',
-    '        rows["receipt_failed"]=project(load_configured_bundle()[0])',
-    '        assert (staging/"current.json").read_bytes()==raw',
-    'print(json.dumps({"rows":rows,"source_sha256":hashlib.sha256(raw).hexdigest()},ensure_ascii=False,allow_nan=False))'
-  ].join('\n')
-  // Actual local writer owns only TemporaryDirectory files. Payload stdout is
-  // consumed internally; no source body/path/credential is emitted in test logs.
-  const actual = JSON.parse(execFileSync('python3', ['-B', '-c', program, root], { encoding: 'utf8' }))
-  assert.equal(actual.source_sha256, '64a1a9cdf781bc57e66906d38547bdf886270573199f26d3ccb93aefb25f13dd')
+  const legacy = loadSource(process.env.NNG8_TEST_CAPTURE)
+  const actual = replay('sync', legacy.raw)
+  assert.equal(actual.source_sha256, legacy.expectedHash)
   for (const [mode, expectedStatus, expectedReason] of [['success', 'success', null], ['running', 'running', null],
     ['failed', 'failed', 'transport_failed'], ['receipt_failed', 'unknown', 'receipt_failed']]) {
     const actualDto = actual.rows[mode]
@@ -231,6 +200,12 @@ test('actual disk writer to integration to backend projector to frontend preserv
     assert.equal(view.sync.bundle_sha256, actual.source_sha256)
     assert.equal(nng8PageState({ enabled: true, snapshot: view }), 'partial', 'sync never repairs stale/insufficient business evidence')
   }
+  const mismatch = normalizeNng8(actual.rows.mismatched)
+  assert.equal(mismatch.sync.status, 'unknown')
+  assert.equal(mismatch.sync.reason_code, 'generation_mismatch')
+  assert.equal(mismatch.sync.bundle_sha256, null)
+  assert.equal(mismatch.reports[0].blocks.length, 107)
+  assert.equal(nng8PageState({ enabled: true, snapshot: mismatch }), 'partial')
   assert.match(nng8SyncPresentation(normalizeNng8(actual.rows.receipt_failed).sync).reason, /回执未完成/)
 })
 test('actual component HTTP200 failed sync clearly shows server last copy, not browser network cache', async () => {
