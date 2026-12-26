@@ -7,6 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { loadProjectConfig, resolveProjectPath } from "../src/config.mjs";
+import { checkInstalledDataPackages, dataPackagePins } from "../src/data-dependencies.mjs";
 import {
   buildMinimalHermesEnvironment,
   HERMES_COMPUTE_PYTHON,
@@ -23,10 +24,6 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "
 const live = process.argv.includes("--live");
 const results = [];
 const execFileAsync = promisify(execFile);
-const requiredDataPackageVersions = Object.freeze({
-  akshare: "1.18.81",
-  mcp: "2.0.0"
-});
 
 function record(status, item, detail) {
   results.push({ status, item, detail });
@@ -39,12 +36,6 @@ async function exists(filePath) {
   } catch {
     return false;
   }
-}
-
-function pinnedVersion(requirements, packageName) {
-  const escaped = packageName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = requirements.match(new RegExp(`^${escaped}==([^\\s#]+)`, "mi"));
-  return match?.[1] ?? null;
 }
 
 async function checkDataBridge(config) {
@@ -103,64 +94,23 @@ async function checkDataBridge(config) {
     record("FAIL", "Python 数据依赖", "缺少 requirements.txt");
     return;
   }
-  const requirements = await readFile(requirementsPath, "utf8");
-  const expectedAkshare = pinnedVersion(requirements, "akshare");
-  const expectedMcp = pinnedVersion(requirements, "mcp");
-  if (
-    expectedAkshare !== requiredDataPackageVersions.akshare ||
-    expectedMcp !== requiredDataPackageVersions.mcp
-  ) {
-    record(
-      "FAIL",
-      "Python 数据依赖",
-      `requirements.txt 必须固定为 akshare ${requiredDataPackageVersions.akshare} / mcp ${requiredDataPackageVersions.mcp}`
-    );
-    return;
-  }
-  if (!pythonReady) {
-    record(
-      "FAIL",
-      "Python 数据依赖",
-      "项目 .venv 不存在；先运行 npm run data:setup"
-    );
-    return;
-  }
-
   try {
-    const versionCode = [
-      "import importlib.metadata as m",
-      "print('akshare=' + m.version('akshare'))",
-      "print('mcp=' + m.version('mcp'))"
-    ].join("; ");
-    const { stdout } = await execFileAsync(venvPython, ["-c", versionCode], {
-      cwd: projectRoot,
-      windowsHide: true,
-      timeout: 30000,
-      maxBuffer: 64 * 1024,
-      encoding: "utf8"
-    });
-    const installed = Object.fromEntries(
-      stdout
-        .trim()
-        .split(/\r?\n/)
-        .map((line) => line.split("=", 2))
-        .filter(([name, version]) => name && version)
-    );
-    const matches =
-      installed.akshare === expectedAkshare && installed.mcp === expectedMcp;
+    const pins = dataPackagePins(await readFile(requirementsPath, "utf8"));
+    if (!pythonReady) {
+      const setup = isWindows ? "data:setup" : "data:setup:unix";
+      record("FAIL", "Python 数据依赖", `项目 .venv 不存在，请先运行 npm run ${setup}`);
+      return;
+    }
+    const differences = await checkInstalledDataPackages(venvPython, pins);
     record(
-      matches ? "PASS" : "FAIL",
+      differences.length ? "FAIL" : "PASS",
       "Python 数据依赖",
-      matches
-        ? `akshare ${installed.akshare}；mcp ${installed.mcp}`
-        : `需要 akshare ${expectedAkshare} / mcp ${expectedMcp}，当前为 ${installed.akshare ?? "未安装"} / ${installed.mcp ?? "未安装"}`
+      differences.length
+        ? differences.join("，")
+        : Array.from(pins, ([name, version]) => `${name} ${version}`).join(" / ")
     );
   } catch (error) {
-    record(
-      "FAIL",
-      "Python 数据依赖",
-      `无法从项目 .venv 读取包版本：${error.message}`
-    );
+    record("FAIL", "Python 数据依赖", error.message);
   }
 }
 

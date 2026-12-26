@@ -48,7 +48,9 @@ npm ci
 npm run data:setup
 ```
 
-第一条命令会按锁文件安装 Node 依赖；项目级 `.npmrc` 固定使用 legacy peer 语义，因为 `pi-turn-limit` 仅为机器上全局 Pi 的显式回滚路径提供轮次保险丝，不在项目内安装第二套 Pi。第二条会创建项目专用的 `.venv`，并安装 `requirements.txt` 中固定的 `akshare 1.18.81`、`mcp 2.0.0` 与 `pandas 3.0.5`。这些依赖都保留在项目文件夹中，系统 Python、Hermes 凭据和 Pi 凭据不会被修改。
+第一条命令按锁文件安装 Node 依赖。项目级 `.npmrc` 固定使用 legacy peer 语义。`pi-turn-limit` 仅为机器上全局 Pi 的显式回滚路径提供轮次保险丝，项目内不安装第二套 Pi。
+
+第二条命令创建项目专用的 `.venv`，按 [requirements.txt](requirements.txt) 安装 Python 依赖。Linux 和 macOS 用 `npm run data:setup:unix`。安装过程保留系统 Python、Hermes 凭据和 Pi 凭据。`npm run validate` 检查清单是否缺项、重复或没有锁定版本。`npm run doctor` 还会逐项比较项目环境中的安装版本，包括读取公告 PDF 的 `pypdf`。
 
 随后检查整个项目：
 
