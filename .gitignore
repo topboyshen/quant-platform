@@ -21,6 +21,13 @@
 *.parquet
 strict-source-bundle.json
 
+# Local personal statements and sanitized broker inputs
+.personal-account/
+personal-*.json.gz
+personal-account*.html
+personal-receipts*.csv
+personal-deposits*.csv
+
 # Python environments, builds and test caches
 .venv/
 venv/

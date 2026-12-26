@@ -22,6 +22,7 @@ const ROUTES = [
   ['/', '总览'],
   ['/market', '行情'],
   ['/research', '研究'],
+  ['/research/account', '研究'],
   ['/research/etf-score', '研究'],
   ['/signals', '信号'],
   ['/signals/shadow', '信号'],
@@ -91,6 +92,10 @@ try {
       for (const overviewLabel of OVERVIEW_LABELS) {
         check(text.includes(overviewLabel), `${path}: overview label "${overviewLabel}" missing`)
       }
+    }
+    if (path === '/research/account') {
+      check(text.includes('个人账户月结') && text.includes('实盘对账未验证'), 'local simulation guard missing')
+      check(await page.locator('main.personal input[type="file"]').count() === 1, 'local statement reader missing')
     }
     const failed = apiFailures.slice(apiMark)
     check(failed.length === 0, `${path}: API failures ${failed.join(', ')}`)
