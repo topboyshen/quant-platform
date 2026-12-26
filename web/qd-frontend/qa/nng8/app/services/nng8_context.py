@@ -1,12 +1,13 @@
-"""Archived DTO projection and error type. The HTTP client and account configuration are omitted."""
+"""Archived DTO projection. The HTTP client and account configuration are omitted."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
-from dataclasses import dataclass
 from datetime import UTC, datetime
+
+from app.services.workbench_context import WorkbenchContextError
 
 CONTRACT = "workbench.nng8.v1"
 TOP_FIELDS = {
@@ -207,19 +208,6 @@ def _project_sync(row, now=None):
         return result
     except (TypeError, ValueError, OverflowError, RecursionError):
         return _unknown_sync("invalid")
-
-
-@dataclass(frozen=True)
-class WorkbenchContextError(Exception):
-    """A bounded, user-safe failure returned by the workbench adapter."""
-
-    code: str
-    message: str
-    http_status: int = 502
-    retriable: bool = True
-
-    def __str__(self) -> str:
-        return self.message
 
 
 def _invalid():

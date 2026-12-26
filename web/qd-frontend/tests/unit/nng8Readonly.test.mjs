@@ -304,7 +304,8 @@ test('actual normalizer preserves legacy partial content admission independently
   }
 })
 test('v2 completeness survives projection only while the body matches its fingerprint', () => {
-  const { verified, tampered } = replay('admission')
+  const { verified, tampered, changed_after_read: changedAfterRead } = replay('admission')
+  assert.deepEqual(changedAfterRead, ['nng8_invalid_contract', 503])
   for (const [payload, status] of [verified, tampered]) {
     assert.equal(status, 200)
     assert.equal(payload.data_quality.status, 'pass')

@@ -13,8 +13,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "ops/opt/quant-nng8-sync-writer"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from app.services.nng8_context import project_dto
+from app.services.workbench_context import WorkbenchContextError
 from dashboard import nng8_readonly as reader
-from nng8_context import project_dto
 from nng8_fixtures import canonical, make_all_pass_bundle, make_bundle, rehash
 from sync.common import MAX_BUNDLE, MAX_STDERR, Deadline, SyncError, atomic_write
 from sync.writer import receive, run_once
@@ -82,6 +83,15 @@ def admission():
         rehash(bundle, "today")
         dto, code = reader.normalize_bundle(bundle, now)
         rows[mode] = [project_dto(dto) if mode in ("verified", "tampered") else dto, code]
+        if mode == "verified":
+            # The backend must independently verify the reader's result.
+            dto["reports"][0]["blocks"][0]["text"] += "读取后变更"
+            try:
+                project_dto(dto)
+            except WorkbenchContextError as exc:
+                rows["changed_after_read"] = [exc.code, exc.http_status]
+            else:
+                raise AssertionError("projector accepted changed report content")
     return rows
 
 
