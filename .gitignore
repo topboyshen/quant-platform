@@ -38,6 +38,12 @@ full-cost*.html
 full-cost-expenses*.csv
 full-cost-actions*.json
 observer-*.json
+.ashare-trend/
+trend-*.json.gz
+trend.json.gz
+ashare-trend*.html
+trend-expenses*.csv
+trend-roster*.json
 
 # Python environments, builds and test caches
 .venv/
