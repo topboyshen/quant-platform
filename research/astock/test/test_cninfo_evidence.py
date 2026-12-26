@@ -29,7 +29,10 @@ class EvidenceTests(unittest.TestCase):
     def test_pinned_pdf_reader_in_isolated_worker(self):
         import pypdf
 
-        worker = Path(__file__).resolve().parents[1] / "mcp" / "cninfo_evidence.py"
+        project = Path(__file__).resolve().parents[1]
+        requirements = (project / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        reader_pins = [line for line in requirements if line.startswith("pypdf==")]
+        worker = project / "mcp" / "cninfo_evidence.py"
         with tempfile.TemporaryDirectory() as temp:
             pdf = Path(temp) / "synthetic.pdf"
             writer = pypdf.PdfWriter()
@@ -41,8 +44,8 @@ class EvidenceTests(unittest.TestCase):
             )
         result = json.loads(response.stdout)
         self.assertEqual(result["libraryVersion"], pypdf.__version__)
+        self.assertEqual(reader_pins, ["pypdf==" + result["libraryVersion"]])
         self.assertEqual(result["pages"], [{"pageNumber": 1, "text": "", "textSha256": digest(b"")}])
-
 
     def test_literal_row_and_real_comparative_period(self):
         result = parse(pages_fixture())
