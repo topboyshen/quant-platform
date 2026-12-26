@@ -14,6 +14,7 @@ The nnG8 platform collects market data, evaluates signals, reconciles research r
 | Inspect simulated account statements | [Offline monthly statements, withdrawal scenarios and local reconciliation](research/PERSONAL-ACCOUNT.md) |
 | Verify return sources | [Matched risk, costs, drawdowns and forward evidence](research/RETURN-SOURCES-GUIDE.md) |
 | Review personal costs | [Cash replicas, low-turnover control, dated expenses and local reports](research/FULL-COST-GUIDE.md) |
+| Test trend timing | [Daily ETF breadth, exits, recovery and four-account comparison](research/TREND-GUIDE.md) |
 | Verify a test release | [Receipts and runbooks](app/deploy/README.md) · [Activation](app/deploy/RELEASE-ACTIVATION.md) · [Recovery](app/deploy/BACKUP-RESTORE-RUNBOOK.md) |
 | Investigate a limitation | [Known issues](app/deploy/KNOWN-LIMITATIONS.md) · [Legacy inventory](app/deploy/DECOMMISSION-ROADMAP.md) |
 

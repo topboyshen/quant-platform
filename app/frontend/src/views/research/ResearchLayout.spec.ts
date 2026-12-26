@@ -12,7 +12,7 @@ it('keeps the research tabs in sync with the available pages', async () => {
   })
   try {
     expect(wrapper.findAll('.n-tabs-tab').map(tab => tab.text())).toEqual([
-      '回测', '个人月结', '收益来源', '全成本', 'AI 分析', '研究项目', 'ETF 评分',
+      '回测', '个人月结', '收益来源', '全成本', '市场趋势', 'AI 分析', '研究项目', 'ETF 评分',
     ])
     expect(navigation.currentRoute.value.name).toBe('research-backtests')
     await navigation.push('/research/account')
@@ -21,6 +21,8 @@ it('keeps the research tabs in sync with the available pages', async () => {
     expect(navigation.currentRoute.value.name).toBe('research-sources')
     await navigation.push('/research/costs')
     expect(navigation.currentRoute.value.name).toBe('research-costs')
+    await navigation.push('/research/trend')
+    expect(navigation.currentRoute.value.name).toBe('research-trend')
     expect(navigation.getRoutes().map(route => route.path)).not.toContain('/research/profit')
   } finally {
     wrapper.unmount()

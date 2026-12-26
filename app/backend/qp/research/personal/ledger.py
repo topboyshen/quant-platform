@@ -195,6 +195,9 @@ class Account:
         """Fraction of unreserved capital before costs. The original account stays fully invested."""
         return 1.0
 
+    def _rebalance_due(self) -> bool:
+        return self.session % INTERVAL[self.rule.strategy] == 0
+
     def _rebalance(self) -> None:
         signal, ranked = self.market.signals[self.day]
         if (
@@ -326,7 +329,7 @@ class Account:
             self.reserved = 0.0
             if self.month.paid:
                 self._flow(-self.month.paid)
-        if self.session % INTERVAL[self.rule.strategy] == 0 and (self.cash > self.reserved or self.held):
+        if self._rebalance_due() and (self.cash > self.reserved or self.held):
             self._rebalance()
         self._actions(self.original)
         for code in self.held:

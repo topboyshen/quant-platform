@@ -77,7 +77,10 @@ def _check_day(day: Date, visible: dt.datetime) -> None:
         raise ValueError(f"unverified observation date {day}")
 
 
-def load_market(root: Path, expected_digest: str) -> Market:
+def load_market(root: Path, expected_digest: str, *, history_sessions: int = 251, rank_signals: bool = True) -> Market:
+    """Load checked bars. Daily studies may supply their own eligibility clock."""
+    if history_sessions < 251:
+        raise ValueError("insufficient warm-up")
     frozen = open_frozen_dataset(root, verify=True)
     if frozen.manifest_sha256 != expected_digest:
         raise ValueError("unexpected frozen manifest")
@@ -134,12 +137,12 @@ def load_market(root: Path, expected_digest: str) -> Market:
         "visible_at",
     ]
     quotes = frozen.read_table("bars_adjusted").select(cols).to_pylist()
-    # Only the preceding 251 benchmark sessions are inputs to the first signal.
+    # The original signal uses 251 closes. Two-day confirmation needs one more.
     history = sorted(
         row["date"]
         for row in quotes
         if row["code"] == "510300" and row["date"] < sessions[0] and (row["raw_volume"] or 0) > 0
-    )[-251:]
+    )[-history_sessions:]
     relevant = set(history + sessions)
     for row in quotes:
         if row["date"] not in relevant:
@@ -167,7 +170,7 @@ def load_market(root: Path, expected_digest: str) -> Market:
     needed = set(range(0, len(sessions), 20))
     for i in range(len(groups) - 11):
         needed.update(range(indices[groups[i][0]], indices[groups[i + 11][-1]] + 1, 20))
-    signals = {sessions[i]: rank(days, bars, len(history) + i) for i in sorted(needed)}
+    signals = {sessions[i]: rank(days, bars, len(history) + i) for i in sorted(needed)} if rank_signals else {}
     actions: dict[Date, list[Action]] = defaultdict(list)
     seen = set()
     for row in frozen.read_table("corporate_actions").to_pylist():

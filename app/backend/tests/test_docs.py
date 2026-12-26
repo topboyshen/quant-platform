@@ -75,6 +75,8 @@ GUIDES = (
     "research/RETURN-SOURCES-GUIDE.md",
     "research/FULL-COST.md",
     "research/FULL-COST-GUIDE.md",
+    "research/TREND.md",
+    "research/TREND-GUIDE.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
 )
@@ -123,6 +125,12 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
     env = {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
     ignored = {
+        ".ashare-trend/results/daily.csv",
+        "trend-bundle.json.gz",
+        "trend.json.gz",
+        "trend-expenses.csv",
+        "trend-roster.json",
+        "ashare-trend.html",
         "web/workbench/.env",
         "web/workbench/private.key",
         "web/workbench/example.db",
