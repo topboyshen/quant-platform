@@ -70,6 +70,7 @@ GUIDES = (
     "app/README.md",
     "app/deploy/README.md",
     "research/README.md",
+    "research/PERSONAL-ACCOUNT.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
 )

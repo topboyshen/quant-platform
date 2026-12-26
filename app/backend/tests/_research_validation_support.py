@@ -332,6 +332,7 @@ def build_c13_dataset(
     weekly_events_rows: list[dict[str, str]] | None = None,
     daily_events_rows: list[dict[str, str]] | None = None,
     code_version: dict | None = None,
+    include_closed_days: bool = False,
 ) -> dict:
     root = tmp_path / subdir
     root.mkdir(parents=True, exist_ok=True)
@@ -404,6 +405,12 @@ def build_c13_dataset(
             "INSERT INTO calendar VALUES (?,?,?)",
             [(day.isoformat(), 1, "synthetic") for day in all_days],
         )
+        if include_closed_days:
+            closed = {start + dt.timedelta(days=i) for i in range((end - start).days + 1)} - set(window_days)
+            connection.executemany(
+                "INSERT INTO calendar VALUES (?,?,?)",
+                [(day.isoformat(), 0, "synthetic") for day in sorted(closed)],
+            )
         connection.executemany(
             "INSERT INTO bar VALUES (:code,:date,:open,:high,:low,:close,:volume,:amount,:source)",
             list(bars_map.values()),

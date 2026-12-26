@@ -3,6 +3,7 @@
     <n-h2 style="margin: 0">研究</n-h2>
     <n-tabs type="line" :value="active" @update:value="go">
       <n-tab name="backtests">回测</n-tab>
+      <n-tab name="account">个人月结</n-tab>
       <n-tab name="ai">AI 分析</n-tab>
       <n-tab name="projects">研究项目</n-tab>
       <n-tab name="etf-score">ETF 评分</n-tab>

@@ -36,6 +36,7 @@ export const router = createRouter({
         {
           path: 'research', component: () => import('./views/research/ResearchLayout.vue'), children: [
             { path: '', name: 'research-backtests', component: () => import('./views/research/Backtests.vue') },
+            { path: 'account', name: 'research-account', component: () => import('./views/research/PersonalAccount.vue') },
             { path: 'ai', name: 'research-ai', component: () => import('./views/research/Ai.vue') },
             { path: 'projects', name: 'research-projects', component: () => import('./views/research/Projects.vue') },
             { path: 'etf-score', name: 'research-etf-score',
