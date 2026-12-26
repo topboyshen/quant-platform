@@ -71,6 +71,8 @@ GUIDES = (
     "app/deploy/README.md",
     "research/README.md",
     "research/PERSONAL-ACCOUNT.md",
+    "research/RETURN-SOURCES.md",
+    "research/RETURN-SOURCES-GUIDE.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
 )
@@ -128,6 +130,10 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
         "app/backend/.coverage.test",
         "app/frontend/dist/index.html",
         "app/frontend/test-results/screen.png",
+        ".return-sources/records/day.json",
+        "sources-example.json.gz",
+        "sources.json.gz",
+        "return-sources-test.html",
     }
     tracked = {"app/deploy/qp.env.example", "web/workbench/index.html", "app/frontend/src/main.ts"}
     result = subprocess.run(

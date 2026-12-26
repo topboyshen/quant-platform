@@ -1,3 +1,5 @@
+import { archive } from './researchArchive'
+
 // Local statement schema. Nothing from the input is sent to an API or persisted.
 export type Basis = 'raw' | 'legacy'
 export type Strategy = 'c13' | 'ew20' | 'ew60'
@@ -237,25 +239,5 @@ export function validateReport(d: Report) {
 }
 
 export async function openStatement(file: File) {
-  check(file.size > 0 && file.size <= 32000000)
-  const input = await file.arrayBuffer()
-  const sha = await crypto.subtle.digest('SHA-256', input)
-  const hex = Array.from(new Uint8Array(sha), x => x.toString(16).padStart(2, '0')).join('')
-  check(file.name === 'personal-' + hex + '.json.gz')
-  const reader = new Blob([input]).stream().pipeThrough(new DecompressionStream('gzip')).getReader()
-  const parts: Uint8Array[] = []
-  let length = 0
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      length += value.byteLength
-      check(length <= 96000000)
-      parts.push(value)
-    }
-  } finally {
-    await reader.cancel()
-  }
-  const raw = await new Blob(parts).text()
-  return validateReport(JSON.parse(raw))
+  return validateReport(await archive(file, 'personal'))
 }

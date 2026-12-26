@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
-    "export:personal": "node scripts/export-personal.mjs",
+    "export:personal": "node scripts/export-research.mjs personal",
+    "export:sources": "node scripts/export-research.mjs sources",
     "preview": "vite preview",
     "smoke": "node e2e/smoke.mjs",
     "acceptance": "node e2e/acceptance.mjs",
