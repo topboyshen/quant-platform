@@ -327,7 +327,7 @@ class LLMService:
         except ImportError as e:
             raise ImportError(
                 "litellm is required for the LiteLLM provider. "
-                "Install it with: pip install 'litellm>=1.80,<1.87'"
+                "Install the backend dependencies with pip install -r requirements.txt."
             ) from e
 
         kwargs = {

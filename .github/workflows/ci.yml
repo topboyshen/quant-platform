@@ -102,6 +102,12 @@ jobs:
           python -m pip install "$(grep '^pypdf==' requirements.txt)"
           python -m unittest discover -s test -p test_cninfo_evidence.py
           npm run validate
+      - name: Audit the two QuantDinger LiteLLM pins
+        run: |
+          for project in execution/quantdinger signals/trading-radar/QuantDinger; do
+            grep -E '^litellm==[0-9]' "$project/backend_api_python/requirements.txt" > "$RUNNER_TEMP/litellm.txt"
+            python -m pip_audit --strict --disable-pip --no-deps -r "$RUNNER_TEMP/litellm.txt"
+          done
       - name: Check the retired UI's offline test dependencies
         working-directory: web/qd-frontend
         run: |
