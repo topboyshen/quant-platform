@@ -75,6 +75,7 @@ class Account:
         self.slip = 0.0005 * scenario.cost
         self.fee = 0.0003 * scenario.cost
         self.minimum = 5.0 * scenario.cost
+        self.buy_extra = self.sell_extra = 0.0
         self.assets = Drawdown()
         self.strategy = Drawdown()
         self.index = self.balance = INITIAL
@@ -125,7 +126,10 @@ class Account:
 
     def _proceeds(self, code: str, qty: int) -> float:
         amount = qty * (self._price(code) * (1 - self.slip))
-        return amount - max(amount * self.fee, self.minimum) if qty else 0.0
+        return amount - self._charge(amount, False) if qty else 0.0
+
+    def _charge(self, amount: float, buy: bool) -> float:
+        return max(amount * self.fee, self.minimum) + amount * (self.buy_extra if buy else self.sell_extra)
 
     def _fill(self, code: str, delta: int, reason: str) -> None:
         """The only path that changes trade cash. Fees are embedded, never charged again."""
@@ -135,7 +139,7 @@ class Account:
         reference = self._price(code)
         price = reference * (1 + self.slip if delta > 0 else 1 - self.slip)
         amount = abs(delta) * price
-        fee = max(amount * self.fee, self.minimum)
+        fee = self._charge(amount, delta > 0)
         slip = abs(price - reference) * abs(delta)
         movement = -amount - fee if delta > 0 else amount - fee
         previous = self.cash
@@ -202,6 +206,11 @@ class Account:
         ):
             raise ValueError("invalid signal date or membership")
         target = ranked[:8] if self.rule.strategy == "c13" else ranked
+        desired = self._desired(target)
+        self.event("rebalance", signal=str(signal), targets=target)
+        self._execute(desired)
+
+    def _desired(self, target: list[str]) -> dict[str, int]:
         codes = sorted(set(target) | self.held.keys())
         # Unpaid dividends cannot finance orders. A withdrawal reserve is never reinvested.
         value = max(0.0, self._mark() - self.reserved - self.receivable)
@@ -225,7 +234,9 @@ class Account:
             if qty and held % LOT:
                 qty = held + math.trunc((qty - held) / LOT) * LOT
             desired[c] = qty
-        self.event("rebalance", signal=str(signal), targets=target)
+        return desired
+
+    def _execute(self, desired: dict[str, int]) -> None:
         for c, q in desired.items():
             owned = self.held.get(c, 0)
             if q < owned:
@@ -239,7 +250,10 @@ class Account:
                 continue
             price = self._price(c) * (1 + self.slip)
             allowed = (
-                math.floor(max(0.0, self.cash - self.reserved - self.minimum) / (price * (1 + self.fee)) / LOT) * LOT
+                math.floor(
+                    max(0.0, self.cash - self.reserved - self.minimum) / (price * (1 + self.fee + self.buy_extra)) / LOT
+                )
+                * LOT
             )
             if allowed < delta:
                 self.issue(c, "cash_limited")

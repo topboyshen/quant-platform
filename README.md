@@ -13,6 +13,7 @@ The nnG8 platform collects market data, evaluates signals, reconciles research r
 | Reproduce research | [Protocols, scripts and snapshots](research/README.md) · [Observation provenance](app/deploy/NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md) |
 | Inspect simulated account statements | [Offline monthly statements, withdrawal scenarios and local reconciliation](research/PERSONAL-ACCOUNT.md) |
 | Verify return sources | [Matched risk, costs, drawdowns and forward evidence](research/RETURN-SOURCES-GUIDE.md) |
+| Review personal costs | [Cash replicas, low-turnover control, dated expenses and local reports](research/FULL-COST-GUIDE.md) |
 | Verify a test release | [Receipts and runbooks](app/deploy/README.md) · [Activation](app/deploy/RELEASE-ACTIVATION.md) · [Recovery](app/deploy/BACKUP-RESTORE-RUNBOOK.md) |
 | Investigate a limitation | [Known issues](app/deploy/KNOWN-LIMITATIONS.md) · [Legacy inventory](app/deploy/DECOMMISSION-ROADMAP.md) |
 

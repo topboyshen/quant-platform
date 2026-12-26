@@ -1,0 +1,97 @@
+.costs {
+  --ink:#163245; --muted:#52697a; --line:#dce6ea; --teal:#086e63; --light:#edf7f5;
+  max-width:1400px; margin:auto; color:var(--ink); font:14px/1.6 system-ui,'PingFang SC','Microsoft YaHei',sans-serif;
+  font-variant-numeric:tabular-nums; text-align:left; min-width:0;
+}
+* { box-sizing:border-box }
+header, .tools, nav, .controls, .notice, .switch, h1, .answer { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+header,.controls,.answer { justify-content:space-between }
+header { margin-bottom:20px }
+p { margin:9px 0 0; color:var(--muted); line-height:1.75 }
+.eyebrow { color:var(--teal); font-weight:650; letter-spacing:2px; font-size:12px; margin:0 0 4px }
+h1,h2,strong { font-weight:670; color:var(--ink); margin:0; line-height:1.4 }
+h1 { font-size:clamp(23px,3vw,31px) }
+h1 span { border-radius:5px; padding:4px 9px; font-size:13px; color:#944615; background:#feead9 }
+h2 { font-size:17px; margin:0 0 10px }
+h2 small { margin-left:6px; font-weight:400 }
+small, footer { color:var(--muted); font-size:12px; line-height:1.55 }
+button, input, select, .open { font:inherit; border-radius:7px; color:inherit; border:1px solid #cbdbe0; background:white; padding:7px 13px }
+button, select, .open, summary, .filter { cursor:pointer }
+.open, .link { color:white; background:var(--teal); border-color:transparent; font-weight:600; position:relative }
+.open input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer }
+button:hover,.open:hover { filter:brightness(.94) }
+button:focus-visible, input:focus-visible, .open:focus-within, select:focus-visible { outline:3px solid #589cef; outline-offset:2px }
+button:disabled { opacity:.6 }
+.notice, [role=alert] { background:#fff4e6; color:#804518; padding:11px 16px; border-left:3px solid #cf8640; border-radius:4px; gap:2px 10px; font-size:13px }
+[role=alert] { margin:12px 0; color:#942f1b; background:#fff0eb }
+nav { gap:5px 23px; margin:13px 0 18px; border-bottom:1px solid var(--line) }
+nav button { border:0; background:none; font-size:15px; border-bottom:3px solid transparent; padding:9px 1px; color:#4c6375; border-radius:0 }
+nav button[aria-pressed=true] { border-bottom-color:var(--teal); color:var(--teal); font-weight:650 }
+.controls { gap:9px; margin-bottom:16px }
+.controls h2 { margin:0 }
+.switch { gap:3px; padding:3px; background:#e6eef1; border-radius:9px; max-width:100% }
+.switch button { font-size:13px; padding:6px 11px; border:0; background:transparent; color:#405c6d; flex:auto }
+.switch button[aria-pressed=true] { background:white; color:#095e55; box-shadow:0 1px 4px #16324521; font-weight:650 }
+.metrics, .split, .fields { display:grid; gap:15px; grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:16px }
+.split { grid-template-columns:minmax(0,1.8fr) minmax(310px,1fr); margin:0 }
+.split.budget, .fields { grid-template-columns:repeat(2,minmax(0,1fr)) }
+article, .panel { padding:20px; border:1px solid var(--line); border-radius:12px; background:white; min-width:0; box-shadow:0 2px 5px #16324504 }
+article { display:flex; flex-direction:column; gap:5px; color:#385366; font-size:13px }
+article strong, .answer strong { font-size:clamp(22px,2.4vw,32px); overflow-wrap:anywhere; letter-spacing:-.5px }
+article.hero { color:#c4efe7; background:#114747; border-color:transparent }
+.hero small { color:#c4e2e1 }
+.hero strong { color:white }
+.panel { margin-bottom:16px }
+.empty { margin:20px auto; padding:36px 24px; text-align:center; border-style:dashed }
+.accent { background:#eef8f6; border-color:#c9e5de }
+.positive { color:var(--teal) }
+.negative { color:#ac3f21 }
+dl { display:grid; grid-template-columns:auto auto; gap:0 12px; margin:10px 0 16px }
+dt, dd { padding:10px 0; margin:0; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+dt { color:#486174 }
+dd { text-align:right; font-weight:630 }
+.link { margin-top:16px; background:var(--light); color:var(--teal); padding:8px 12px }
+.fields { margin:16px 0 0 }
+.fields label { color:#415d6e; font-size:13px; display:block }
+.fields input { margin-top:4px; width:100%; font-size:16px }
+.fields label:last-child { grid-column:1 / -1 }
+.scroll { overflow:auto; max-width:100%; border-radius:6px }
+table { border-collapse:separate; border-spacing:0; min-width:100%; width:max-content; font-size:13px; white-space:nowrap }
+tr { background:white }
+th, td { padding:10px 12px; text-align:right; border-bottom:1px solid #e1e9ec; background:inherit }
+th { font-weight:600 }
+thead tr { background:#eff4f7; color:#405c6d }
+thead th { position:sticky; top:0; z-index:2 }
+th:first-child { position:sticky; left:0; z-index:1; text-align:left }
+thead th:first-child { z-index:3 }
+tbody tr:hover,.selected { background:#eef8f6 }
+th button { padding:4px 8px; color:var(--teal); font-weight:600 }
+th button[aria-pressed=true] { background:var(--teal); border-color:var(--teal); color:white }
+summary { color:var(--teal); padding:11px 0; font-weight:540 }
+details { border-top:1px solid var(--line); margin-top:10px }
+details p { font-size:13px; margin:3px 0 }
+.windows { max-height:490px }
+.filter { display:block; margin:14px 0; color:var(--teal) }
+input[type=checkbox] { vertical-align:middle; accent-color:var(--teal) }
+footer { overflow-wrap:anywhere; padding-bottom:12px }
+@media (max-width:1000px) {
+  .split { grid-template-columns:minmax(0,1fr) }
+  .metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+@media (max-width:740px) {
+  .split.budget { grid-template-columns:minmax(0,1fr) }
+  .panel, article { padding:14px; margin-bottom:12px }
+  article { margin:0; font-size:12px }
+  .metrics { gap:8px }
+  nav { gap:0 17px }
+  nav button { font-size:14px; padding:6px 0 }
+  .controls { margin-bottom:12px }
+  .switch button { font-size:12px; padding:7px 8px }
+  .notice { padding:10px; display:block }
+  .notice b { display:block }
+  p,dt,dd { font-size:13px }
+  th,td { padding:9px 10px }
+  article strong { font-size:21px }
+  .fields { gap:10px }
+}
+@media print { nav, .tools, button.link { display:none } .panel { break-inside:avoid } .scroll { max-height:none } }

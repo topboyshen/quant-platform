@@ -73,6 +73,8 @@ GUIDES = (
     "research/PERSONAL-ACCOUNT.md",
     "research/RETURN-SOURCES.md",
     "research/RETURN-SOURCES-GUIDE.md",
+    "research/FULL-COST.md",
+    "research/FULL-COST-GUIDE.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
 )
@@ -134,6 +136,13 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
         "sources-example.json.gz",
         "sources.json.gz",
         "return-sources-test.html",
+        ".full-cost/review.csv",
+        "costs-test.json.gz",
+        "costs.json.gz",
+        "full-cost-expenses.csv",
+        "full-cost-actions.json",
+        "full-cost-report.html",
+        "observer-example.json",
     }
     tracked = {"app/deploy/qp.env.example", "web/workbench/index.html", "app/frontend/src/main.ts"}
     result = subprocess.run(

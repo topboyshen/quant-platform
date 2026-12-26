@@ -5,6 +5,7 @@
       <n-tab name="backtests">回测</n-tab>
       <n-tab name="account">个人月结</n-tab>
       <n-tab name="sources">收益来源</n-tab>
+      <n-tab name="costs">全成本</n-tab>
       <n-tab name="ai">AI 分析</n-tab>
       <n-tab name="projects">研究项目</n-tab>
       <n-tab name="etf-score">ETF 评分</n-tab>

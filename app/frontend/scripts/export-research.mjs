@@ -6,10 +6,19 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-const [kind, input, output] = process.argv.slice(2)
-if (!['personal', 'sources'].includes(kind)) throw new Error('Unknown research report')
-const component = kind === 'personal' ? 'PersonalAccount' : 'ReturnSources'
-const title = kind === 'personal' ? '个人账户月结' : '收益来源验证'
+const [kind, input, output, evidence] = process.argv.slice(2)
+const pages = { personal: ['PersonalAccount', '个人账户月结'], sources: ['ReturnSources', '收益来源验证'], costs: ['FullCost', '个人账户全成本'] }
+if (!Object.hasOwn(pages, kind)) throw new Error('Unknown research report')
+const [component, title] = pages[kind]
+let supplement = ''
+if (evidence) {
+  const info = await lstat(evidence)
+  if (kind !== 'costs' || !info.isFile() || !info.size || info.size > 32000000) throw new Error('Invalid evidence')
+  const content = await readFile(evidence)
+  const identity = createHash('sha256').update(content).digest('hex')
+  if (basename(evidence) !== 'observer-' + identity + '.json') throw new Error('Invalid evidence checksum')
+  supplement = '<script type="application/octet-stream" id="evidence" data-name="'+basename(evidence)+'">'+content.toString('base64')+'</script>'
+}
 if (!input || !output?.endsWith('.html')) {
   throw new Error(`Usage: npm run export:${kind} -- ${kind}-<sha256>.json.gz report.html`)
 }
@@ -40,7 +49,7 @@ const page = [
   '<style>body{margin:0;padding:clamp(12px,3vw,36px);background:#f5f8fa}'+css+'</style></head>',
   '<body><div id="app">正在核验本地研究文件，请使用支持 JavaScript 的新版浏览器。</div>',
   '<script type="application/octet-stream" id="statement" data-name="'+basename(input)+'">'+compressed.toString('base64')+'</script>',
-  '<script>'+js+'</script></body></html>',
+  supplement, '<script>'+js+'</script></body></html>',
 ].join('\n')
 await writeFile(output, page, { mode: 0o600, flag: 'wx' })
 console.log('Exported offline research report (' + digest.slice(0, 12) + ').')
