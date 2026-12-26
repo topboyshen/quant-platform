@@ -8,6 +8,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "export:personal": "node scripts/export-research.mjs personal",
     "export:sources": "node scripts/export-research.mjs sources",
+    "export:costs": "node scripts/export-research.mjs costs",
     "preview": "vite preview",
     "smoke": "node e2e/smoke.mjs",
     "acceptance": "node e2e/acceptance.mjs",

@@ -159,10 +159,12 @@ def allocate(entries: list[Expense], left: str, right: str, months: list[Row], d
         if e.day[:7] not in periods:
             raise ValueError("expense outside statement months")
         month = periods[e.day[:7]]
-        if e.day > month_end(month):
+        # An observed next month establishes the preceding calendar cutoff.
+        cutoff = month_end(month if e.day[:7] == days[-1][:7] else {**month, "complete": True})
+        if e.day > cutoff:
             raise ValueError("expense after monthly cutoff")
         if e.kind == "coverage":
-            if e.day != month_end(month):
+            if e.day != cutoff:
                 raise ValueError("incomplete coverage statement")
             coverage.add(e.day[:7])
             continue

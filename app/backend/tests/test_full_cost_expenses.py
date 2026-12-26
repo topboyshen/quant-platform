@@ -59,6 +59,19 @@ def test_unknown_not_zero_partial_coverage_and_inception(tmp_path):
         allocate([], "Mr", "L", MONTHS, [{"day": "2024-03-29", "nav": math.nan}])
 
 
+def test_prior_month_weekend_cost_in_an_open_observation(tmp_path):
+    entries = ledger(tmp_path, "w,2024-03-31,power,active,outside,20,0,", COVER)
+    history = [
+        {**MONTHS[0], "complete": False},
+        {"month": "2024-04", "through": "2024-04-01", "complete": False, "active": 0, "reference": 0},
+    ]
+    result = allocate(entries, "A", "L", history, [*DAILY, {"day": "2024-04-01", "nav": 363000}])
+    assert result["entries"][0]["priced_at"] == "2024-03-29"
+    assert result["entries"][0]["factor"] == pytest.approx(1.1)
+    assert result["months"][0]["economic_edge"] == 30
+    assert result["summary"]["economic_edge"] is None
+
+
 def test_ai_wins_increment_but_whole_project_fails(tmp_path):
     entries = ledger(
         tmp_path, "a,2024-03-29,inference,ai,outside,20,0,", "b,2024-03-29,data,active,outside,60,0,", COVER, ai=True

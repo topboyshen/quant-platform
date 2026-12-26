@@ -31,6 +31,13 @@ personal-deposits*.csv
 sources-*.json.gz
 sources.json.gz
 return-sources*.html
+.full-cost/
+costs-*.json.gz
+costs.json.gz
+full-cost*.html
+full-cost-expenses*.csv
+full-cost-actions*.json
+observer-*.json
 
 # Python environments, builds and test caches
 .venv/

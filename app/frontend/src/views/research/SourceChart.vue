@@ -2,7 +2,8 @@
 import { computed, ref } from 'vue'
 import type { Scenario } from './sources'
 
-const props = defineProps<{ rows: Scenario['months']; initial: number }>()
+type Mark = Pick<Scenario['months'][number], 'm_end' | 'e_end' | 'month' | 'through' | 'complete'>
+const props = defineProps<{ rows: Mark[]; initial: number }>()
 const index = ref(props.rows.length - 1)
 const row = computed(() => props.rows[index.value])
 const path = computed(() => {
