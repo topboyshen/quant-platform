@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -65,9 +67,83 @@ def _json_after_prefix(text: str) -> dict[str, Any] | None:
     if start < 0:
         return None
     try:
-        return json.loads(text[start:])
+        report = json.loads(text[start:])
     except json.JSONDecodeError:
         return None
+    return report if isinstance(report, dict) and "error" not in report else None
+
+
+def _complete_python_report(audit: dict, code: int, lock: Path) -> bool:
+    """Require every locked package and version, including clean results."""
+    deps = audit.get("dependencies")
+    if code not in (0, 1) or not isinstance(deps, list) or not deps:
+        return False
+
+    def pin(name: str, version: str) -> str:
+        return re.sub(r"[-_.]+", "-", name.lower()) + "==" + version
+
+    expected = set()
+    for line in lock.read_text(encoding="utf-8").splitlines():
+        item = line.split("#", 1)[0].strip()
+        if item:
+            name, separator, version = item.partition("==")
+            if not separator or not name.strip() or not version.strip():
+                return False
+            expected.add(pin(name.strip(), version.strip()))
+    checked = set()
+    for dep in deps:
+        if (
+            not isinstance(dep, dict)
+            or "skip_reason" in dep
+            or not isinstance(dep.get("vulns"), list)
+        ):
+            return False
+        if not isinstance(dep.get("name"), str) or not isinstance(
+            dep.get("version"), str
+        ):
+            return False
+        if any(not isinstance(v, dict) or not v.get("id") for v in dep["vulns"]):
+            return False
+        checked.add(pin(dep["name"], dep["version"]))
+    return (
+        bool(expected)
+        and expected <= checked
+        and (code == 0 or any(d["vulns"] for d in deps))
+    )
+
+
+def _complete_npm_report(audit: dict, code: int) -> bool:
+    """Reject API error documents and summaries that disagree with the findings."""
+    issues = audit.get("vulnerabilities")
+    metadata = audit.get("metadata")
+    if (
+        code not in (0, 1)
+        or not isinstance(issues, dict)
+        or not isinstance(metadata, dict)
+    ):
+        return False
+    counts = metadata.get("vulnerabilities")
+    deps = metadata.get("dependencies")
+    if (
+        not isinstance(counts, dict)
+        or not isinstance(deps, dict)
+        or type(deps.get("total")) is not int
+        or deps["total"] <= 0
+    ):
+        return False
+    levels = ("info", "low", "moderate", "high", "critical")
+    if any(
+        not isinstance(issue, dict) or issue.get("severity") not in levels
+        for issue in issues.values()
+    ):
+        return False
+    found = Counter(issue["severity"] for issue in issues.values())
+    return (
+        (code == 0 or bool(issues))
+        and all(type(counts.get(level)) is int for level in (*levels, "total"))
+        and counts["total"] == len(issues)
+        and all(counts.get(level) == found[level] for level in levels)
+    )
 
 
 def main() -> int:
@@ -78,11 +154,22 @@ def main() -> int:
 
     lock = BACKEND / "requirements.lock"
     code, raw = _run(
-        [sys.executable, "-m", "pip_audit", "-r", str(lock), "--format", "json"]
+        [
+            sys.executable,
+            "-m",
+            "pip_audit",
+            "--strict",
+            "-r",
+            str(lock),
+            "--format",
+            "json",
+        ]
     )
     audit = _json_after_prefix(raw)
-    if audit is None:
-        blocked.append(f"pip-audit did not produce JSON (exit {code})")
+    if audit is None or not _complete_python_report(audit, code, lock):
+        blocked.append(
+            f"pip-audit failed or did not cover all locked versions (exit {code})"
+        )
     else:
         python_vulns = 0
         for dep in audit.get("dependencies", []):
@@ -108,10 +195,12 @@ def main() -> int:
             f"python: dependencies={len(audit.get('dependencies', []))} advisories={python_vulns}"
         )
 
-    code, raw = _run(["npm", "audit", "--omit=dev", "--json"], cwd=FRONTEND)
+    code, raw = _run(["npm", "audit", "--include=dev", "--json"], cwd=FRONTEND)
     npm = _json_after_prefix(raw)
-    if npm is None:
-        blocked.append(f"npm audit did not produce JSON (exit {code})")
+    if npm is None or not _complete_npm_report(npm, code):
+        blocked.append(
+            f"npm audit failed or returned an incomplete report (exit {code})"
+        )
     else:
         vulnerabilities = npm.get("vulnerabilities") or {}
         for package, item in vulnerabilities.items():
