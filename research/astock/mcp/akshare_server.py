@@ -1,7 +1,7 @@
 """Read-only MCP server exposing the shared AkShare morning core + SQLite history.
 
 Uses the official MCP Python SDK (mcp.server.MCPServer) pinned in
-requirements.txt (mcp==2.0.0).  Two read-only tools are exposed:
+requirements.txt.  Two read-only tools are exposed:
 
   * ``get_a_share_morning_context`` — fetches a fresh normalized morning context
     from the same AkShare core used by the fixed stdin bridge.

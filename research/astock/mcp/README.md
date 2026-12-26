@@ -29,7 +29,7 @@
 npm run data:setup
 ```
 
-该命令创建项目自己的 `.venv`，并从根目录 `requirements.txt` 安装固定的 `akshare 1.18.81` 与 `mcp 2.0.0`。不会改系统 Python，也不会读取或显示 Pi/Ollama 凭据。
+Linux 和 macOS 用 `npm run data:setup:unix`。安装脚本创建项目自己的 `.venv`，按 [requirements.txt](../requirements.txt) 的固定版本安装依赖。运行 `npm run doctor` 可检查每个包的安装版本。数据依赖检查只读取包元数据，不调用行情接口。
 
 ## 自动工作流使用的固定 stdin 桥
 

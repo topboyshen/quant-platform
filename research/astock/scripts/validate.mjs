@@ -8,6 +8,7 @@ import {
   resolveProjectPath
 } from "../src/config.mjs";
 import { validateMorningContext } from "../src/data.mjs";
+import { dataPackagePins } from "../src/data-dependencies.mjs";
 import { resolveAgentDescriptor } from "../src/agent-executor.mjs";
 import { getTaskCatalog } from "../src/task-orchestrator.mjs";
 import { validateXhsConfig } from "../src/xhs-draft.mjs";
@@ -16,6 +17,7 @@ import { validateDeliveryPolicy } from "../src/notification-contract.mjs";
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 async function main() {
+  dataPackagePins(await readFile(resolveProjectPath(projectRoot, "requirements.txt"), "utf8"));
   const config = await loadProjectConfig(projectRoot);
   const agentDescriptor = resolveAgentDescriptor(config.workflow);
   if (agentDescriptor.executor === "pi") {

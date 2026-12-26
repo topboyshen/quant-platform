@@ -97,6 +97,7 @@ jobs:
           npm audit --audit-level=moderate
           python -m pip install "$(grep '^pypdf==' requirements.txt)"
           python -m unittest discover -s test -p test_cninfo_evidence.py
+          node --test test/data-dependencies.test.mjs
           npm run validate
       - name: Audit the two QuantDinger LiteLLM pins
         run: |
