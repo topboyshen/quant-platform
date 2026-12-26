@@ -84,12 +84,13 @@ def test_login_rehash_logout(seeded, client, engine):
     with Session(engine) as s:
         u = s.execute(select(User).where(User.username == "admin")).scalar_one()
         assert u.hash_scheme == "argon2" and u.password_hash.startswith("$argon2")
-    # TestClient sends cookie only for matching path; call with explicit cookie
-    tok = r.cookies.get("qp_session")
-    assert client.get("/api/auth/me", cookies={"qp_session": tok}).status_code == 200
-    assert client.get("/api/ops/jobs", cookies={"qp_session": tok}).status_code == 200
-    assert client.post("/api/auth/logout", cookies={"qp_session": tok}).status_code == 200
-    assert client.get("/api/auth/me", cookies={"qp_session": tok}).status_code == 401
+    # Direct API calls bypass the /next/ proxy. Replay the same token after
+    # logout to verify server-side revocation even if the client cleared it.
+    session_cookie = {"Cookie": f"qp_session={r.cookies['qp_session']}"}
+    assert client.get("/api/auth/me", headers=session_cookie).status_code == 200
+    assert client.get("/api/ops/jobs", headers=session_cookie).status_code == 200
+    assert client.post("/api/auth/logout", headers=session_cookie).status_code == 200
+    assert client.get("/api/auth/me", headers=session_cookie).status_code == 401
     # argon2 login works afterwards too
     assert client.post("/api/auth/login", json={"username": "admin", "password": PW}).status_code == 200
 

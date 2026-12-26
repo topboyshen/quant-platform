@@ -31,8 +31,10 @@ def test_runtime_pins_are_a_subset_of_the_test_lock():
     full = parse_lock(repo_root() / "app/backend/requirements.lock")
     missing = {name: version for name, version in runtime.items() if full.get(name) != version}
     assert not missing, missing
-    for test_only in ("pytest", "httpx", "pgserver"):
+    for test_only in ("pytest", "hypothesis", "httpx2", "pgserver"):
+        assert test_only in full, test_only
         assert test_only not in runtime, test_only
+    assert "httpx" not in runtime
 
 
 def test_release_script_uses_the_runtime_lock():

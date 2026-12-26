@@ -55,8 +55,8 @@ def test_settings_by_user_session(engine, client):
             s.commit()
         login = client.post("/api/auth/login", json={"username": "m7", "password": "pw123456"})
         assert login.status_code == 200
-        value = login.headers["set-cookie"].split("qp_session=", 1)[1].split(";", 1)[0]
-        data = client.get("/api/settings", cookies={"qp_session": value}).json()
+        client.cookies.set("qp_session", login.cookies["qp_session"], path="/api/")
+        data = client.get("/api/settings").json()
         assert data["account"]["username"] == "m7"
         assert data["account"]["role"] == "admin"
         assert data["account"]["hash_scheme"] == "argon2"

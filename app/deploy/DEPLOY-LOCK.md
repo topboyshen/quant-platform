@@ -5,7 +5,7 @@ There are two lock files, generated from the same resolver and kept in sync by
 
 | File | Used by | Contents |
 |---|---|---|
-| `app/backend/requirements.lock` | CI backend job, local test env | runtime pins + test extra (`pytest`, `httpx`, `pgserver`) |
+| `app/backend/requirements.lock` | CI backend job, local test env | runtime pins + test extra (`pytest`, `hypothesis`, `httpx2`, `pgserver`) |
 | `app/backend/requirements-runtime.lock` | release venv / `/opt/qp/current/requirements.lock` | runtime pins only |
 
 The runtime pins are a strict subset of the test lock. The current runtime lock

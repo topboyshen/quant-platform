@@ -5,7 +5,6 @@ anyio==4.16.0
 argon2-cffi==25.1.0
 argon2-cffi-bindings==26.1.0
 bcrypt==5.0.0
-certifi==2026.10.23
 cffi==2.1.1
 click==8.5.1
 duckdb==2.0.1
@@ -13,8 +12,8 @@ fastapi==0.162.4
 fasteners==0.20
 greenlet==3.5.6
 h11==0.16.0
-httpcore==1.0.9
-httpx==0.28.1
+httpcore2==2.18.2
+httpx2==2.18.2
 hypothesis==6.174.1
 idna==3.20
 iniconfig==2.3.1
@@ -26,9 +25,9 @@ pgserver==0.1.4
 platformdirs==4.14.5
 pluggy==1.7.0
 psutil==7.2.2
-pyarrow==26.0.1
 psycopg==3.3.8
 psycopg-binary==3.3.8
+pyarrow==26.0.1
 pycparser==3.12
 pydantic==2.14.3
 pydantic-core==2.50.4
@@ -37,6 +36,7 @@ pytest==9.2.0
 sortedcontainers==2.4.0
 sqlalchemy==2.0.57
 starlette==1.10.0
+truststore==0.10.5
 typing-extensions==4.16.0
 typing-inspection==0.4.5
 uvicorn==0.54.0
