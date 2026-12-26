@@ -50,6 +50,11 @@ jobs:
             qp/research/compare.py qp/market qp/reports qp/models
       - name: Mypy (jobs and signals with imports, blocking)
         run: mypy --ignore-missing-imports qp/jobs qp/signals
+      - name: Type-check the archived nnG8 replay and writer imports
+        working-directory: web/qd-frontend/qa/nng8
+        env:
+          MYPYPATH: ${{ github.workspace }}/ops/opt/quant-nng8-sync-writer
+        run: mypy --explicit-package-bases --check-untyped-defs .
 
   security-and-lint:
     name: security and lint
@@ -67,6 +72,8 @@ jobs:
           pip install ruff==0.17.5
           ruff check app/backend
           ruff format --check app/backend
+          ruff check --config app/backend/pyproject.toml web/qd-frontend/qa/nng8
+          ruff format --check --config app/backend/pyproject.toml web/qd-frontend/qa/nng8
       - name: Gitleaks
         run: |
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
@@ -105,13 +112,29 @@ jobs:
             grep -E '^litellm==[0-9]' "$project/backend_api_python/requirements.txt" > "$RUNNER_TEMP/litellm.txt"
             python -m pip_audit --strict --disable-pip --no-deps -r "$RUNNER_TEMP/litellm.txt"
           done
-      - name: Check the retired UI's offline test dependencies
+      - name: Audit the retired UI and run all offline tests including cross-project contracts
         working-directory: web/qd-frontend
+        shell: bash
         run: |
           npm install --global --ignore-scripts pnpm@10.33.4
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm audit
-          pnpm test
+          pnpm run encoding:audit
+          for suite in nginxDockerProxyContract nng8Readonly nng8SyncHealth researchLinkIntegrationBacktest; do
+            test -s "tests/unit/$suite.test.mjs"
+          done
+          pnpm test | tee "$RUNNER_TEMP/qd-tests.tap"
+          for count in fail cancelled skipped todo; do
+            grep -Fxq "# $count 0" "$RUNNER_TEMP/qd-tests.tap"
+          done
+      - name: Verify both archived Compose frontend probes without starting services
+        working-directory: execution/quantdinger
+        shell: bash
+        run: |
+          for config in docker-compose.yml docker-compose.ghcr.yml; do
+            docker compose --env-file /dev/null -f "$config" config --format json |
+              jq -e '.services.frontend.healthcheck | .disable != true and .test == ["CMD", "curl", "-f", "http://localhost/api/health"]'
+          done
 
   frontend:
     name: frontend build

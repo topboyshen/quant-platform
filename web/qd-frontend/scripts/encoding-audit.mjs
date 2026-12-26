@@ -10,6 +10,9 @@ const utf8 = new TextDecoder('utf-8', { fatal: true })
 const scanRoots = [
   'src',
   'scripts',
+  'qa',
+  'deploy',
+  'tests',
   'package.json'
 ]
 
@@ -21,7 +24,9 @@ const textExtensions = new Set([
   '.less',
   '.md',
   '.mjs',
+  '.py',
   '.ps1',
+  '.template',
   '.vue',
   '.yaml',
   '.yml'

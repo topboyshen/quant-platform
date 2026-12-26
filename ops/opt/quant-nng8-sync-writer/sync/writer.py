@@ -129,15 +129,18 @@ def receive(argv, deadline):
     completed = False
     try:
         selector = selectors.DefaultSelector()
-        buffers, counts = {"stdout": []}, {"stdout": 0, "stderr": 0}
+        stdout_chunks: list[bytes] = []
+        counts = {"stdout": 0, "stderr": 0}
         for name, pipe in (("stdout", process.stdout), ("stderr", process.stderr)):
+            if pipe is None:
+                raise SyncError("transport_failed")
             os.set_blocking(pipe.fileno(), False)
             selector.register(pipe, selectors.EVENT_READ, name)
         while selector.get_map():
             remaining = deadline.remaining()
             for key, _ in selector.select(min(0.1, remaining)):
                 name = key.data
-                part = os.read(key.fileobj.fileno(), 65_536)
+                part = os.read(key.fd, 65_536)
                 if not part:
                     selector.unregister(key.fileobj)
                     continue
@@ -145,7 +148,7 @@ def receive(argv, deadline):
                 if counts[name] > (MAX_BUNDLE if name == "stdout" else MAX_STDERR) or sum(counts.values()) > 1_100_000:
                     raise SyncError("size_limit")
                 if name == "stdout":
-                    buffers[name].append(part)
+                    stdout_chunks.append(part)
         try:
             status = process.wait(timeout=deadline.remaining())
         except subprocess.TimeoutExpired:
@@ -154,14 +157,15 @@ def receive(argv, deadline):
         if status != 0:
             raise SyncError("transport_failed")
         completed = True
-        return b"".join(buffers["stdout"])
+        return b"".join(stdout_chunks)
     finally:
         if not completed:
             terminate_group(process)
         if selector is not None:
             selector.close()
-        process.stdout.close()
-        process.stderr.close()
+        for pipe in (process.stdout, process.stderr):
+            if pipe is not None:
+                pipe.close()
 
 
 def _previous_health(directory, old, old_raw, now, deadline):

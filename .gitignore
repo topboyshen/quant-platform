@@ -19,6 +19,7 @@
 # Local research outputs
 *.duckdb
 *.parquet
+strict-source-bundle.json
 
 # Python environments, builds and test caches
 .venv/

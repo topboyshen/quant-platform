@@ -2,9 +2,10 @@
 // No production/network, database, producer, or notification calls.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { loadSource, replay } from '../../qa/nng8/replay.mjs'
 import { createHash } from 'node:crypto'
 import axiosLibrary from 'axios'
 import {
@@ -106,37 +107,24 @@ async function actualTransport () {
   return { api, request, pending, values, events, drain }
 }
 
-let strictProjection
-function actualStrictProjection () {
-  if (strictProjection) return strictProjection
-  const root = fileURLToPath(new URL('../../../../', import.meta.url))
-  const program = [
-    'import importlib,importlib.util,json,sys,types,hashlib',
-    'from pathlib import Path',
-    'from datetime import datetime',
-    'root=Path(sys.argv[1])',
-    'spec=importlib.util.spec_from_file_location("strict_frontend_normalizer",root/"candidate/integration/dashboard/nng8_readonly.py")',
-    'normalizer=importlib.util.module_from_spec(spec)',
-    'spec.loader.exec_module(normalizer)',
-    'for name,path in (("app",root/"candidate/backend/app"),("app.services",root/"candidate/backend/app/services")):',
-    '    package=types.ModuleType(name)',
-    '    package.__path__=[str(path)]',
-    '    sys.modules[name]=package',
-    'projector=importlib.import_module("app.services.nng8_context")',
-    'source=root/"fixtures/strict-source-bundle.json"',
-    'bundle=normalizer.read_bundle(source)',
-    'capture_clock=datetime.fromisoformat(bundle["captured_at"])',
-    'dto,status=normalizer.normalize_bundle(bundle,capture_clock)',
-    'projected=projector.project_dto(dto)',
-    'report=bundle["documents"]["today"]["payload"]["report"]',
-    'text_hashes=[hashlib.sha256(block["text"].encode("utf-8")).hexdigest() for block in report["blocks"]]',
-    'result={"dto":projected,"status":status,"source_text_sha256s":text_hashes,"source_block_count":len(report["blocks"]),"bundle_sha256":hashlib.sha256(source.read_bytes()).hexdigest()}',
-    'print(json.dumps(result,ensure_ascii=False,allow_nan=False))'
-  ].join('\n')
-  // Capture payload is consumed internally, never emitted in test logs.
-  strictProjection = JSON.parse(execFileSync('python3', ['-B', '-c', program, root], { encoding: 'utf8' }))
-  return strictProjection
+const legacy = loadSource(process.env.NNG8_TEST_CAPTURE)
+let projection
+function actualProjection () {
+  projection ??= replay('project', legacy.raw)
+  return projection
 }
+
+test('explicit historical capture rejects missing and synthetic input without fallback', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'nng8-input-'))
+  const path = join(dir, 'strict-source-bundle.json')
+  try {
+    assert.throws(() => loadSource(path), /Cannot read NNG8_TEST_CAPTURE/)
+    writeFileSync(path, loadSource().raw)
+    assert.throws(() => loadSource(path), /NNG8_TEST_CAPTURE SHA-256 mismatch/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('feature flag defaults off and accepts only explicit true/1', () => {
   assert.equal(NNG8_READONLY_ENABLED, false)
@@ -197,9 +185,9 @@ test('body original-count and upstream truncation metadata remain independent of
     assert.equal(normalizeNng8(dto({ reports: [{ ...report(), body_block_count: invalid }] })).reports[0].body_block_count, null)
   }
 })
-test('legacy strict capture retains all 107 paragraphs but lacks the v2 complete-content contract', () => {
-  const actual = actualStrictProjection()
-  const expectedHash = '64a1a9cdf781bc57e66906d38547bdf886270573199f26d3ccb93aefb25f13dd'
+test(legacy.kind + ' retains all 107 paragraphs but lacks the v2 complete-content contract', () => {
+  const actual = actualProjection()
+  const { expectedHash } = legacy
   assert.equal(actual.bundle_sha256, expectedHash)
   assert.equal(actual.status, 200)
   const view = normalizeNng8(actual.dto)
@@ -215,11 +203,10 @@ test('legacy strict capture retains all 107 paragraphs but lacks the v2 complete
   assert.deepEqual(shownHashes, actual.source_text_sha256s)
   assert.equal(row.generated_at, null); assert.equal(row.data_cutoff, null)
   assert.ok(row.source_time); assert.ok(row.evidence_cutoff)
-  const sourceFile = new URL('../../../../fixtures/strict-source-bundle.json', import.meta.url)
-  assert.equal(createHash('sha256').update(readFileSync(sourceFile)).digest('hex'), expectedHash)
+  assert.equal(createHash('sha256').update(legacy.raw).digest('hex'), expectedHash)
 })
-test('strict source quality and frozen calibration keep exact scopes and distinct semantic statuses', () => {
-  const view = normalizeNng8(actualStrictProjection().dto)
+test(legacy.kind + ' quality and frozen calibration keep exact scopes and distinct semantic statuses', () => {
+  const view = normalizeNng8(actualProjection().dto)
   assert.equal(view.data_quality.counts_scope, 'sealed_core_qlib_summary')
   assert.deepEqual([view.data_quality.eligible, view.data_quality.valid, view.data_quality.invalid], [5575, 5562, 13])
   assert.ok(view.data_quality.limitations.some(line => /不是完整全市场/.test(line)))
@@ -297,33 +284,7 @@ test('stale and partial routes cannot become available even if raw aggregate say
   assert.equal(state(normalizeNng8(dto())), 'partial', 'unknown service evidence cannot become fully readable')
 })
 test('actual normalizer preserves legacy partial content admission independently of quality pass', () => {
-  const root = fileURLToPath(new URL('../../../../', import.meta.url))
-  const program = [
-    'import importlib.util,json,sys',
-    'from pathlib import Path',
-    'from datetime import datetime,timezone',
-    'root=Path(sys.argv[1])',
-    'sys.path.insert(0,str(root/"tests"))',
-    'from nng8_fixtures import make_all_pass_bundle,rehash',
-    'spec=importlib.util.spec_from_file_location("actual_nng8_normalizer",root/"candidate/integration/dashboard/nng8_readonly.py")',
-    'normalizer=importlib.util.module_from_spec(spec)',
-    'spec.loader.exec_module(normalizer)',
-    'now=datetime.now(timezone.utc)',
-    'rows={}',
-    'for mode in ("all-pass","unknown","stale","missing"):',
-    '    bundle=make_all_pass_bundle(now)',
-    '    if mode=="unknown":',
-    '        bundle["documents"]["today"]["payload"]["report"]["dataStatus"]="unknown"',
-    '        rehash(bundle,"today")',
-    '    elif mode=="stale":',
-    '        bundle["documents"]["today"]["payload"]["stale"]=True',
-    '        rehash(bundle,"today")',
-    '    elif mode=="missing":',
-    '        del bundle["documents"]["progress"]',
-    '    rows[mode]=normalizer.normalize_bundle(bundle,now)',
-    'print(json.dumps(rows,ensure_ascii=False,allow_nan=False))'
-  ].join('\n')
-  const actual = JSON.parse(execFileSync('python3', ['-B', '-c', program, root], { encoding: 'utf8' }))
+  const actual = replay('admission')
   const [passed, status] = actual['all-pass']
   assert.equal(status, 200)
   assert.equal(passed.status, 'partial')
@@ -333,11 +294,30 @@ test('actual normalizer preserves legacy partial content admission independently
   const withoutSync = normalizeNng8(passed)
   assert.equal(withoutSync.sync.status, 'unknown')
   assert.equal(nng8PageState({ enabled: true, snapshot: withoutSync }), 'partial', 'business pass without verified sync cannot make the whole page green')
+  assert.equal(actual.unknown[0].reports[0].status, 'unknown')
+  assert.equal(actual.stale[0].reports[0].status, 'stale')
+  assert.equal(actual.missing[0].data_quality.status, 'unavailable')
   for (const mode of ['unknown', 'stale', 'missing']) {
     const [payload] = actual[mode]
     assert.notEqual(payload.status, 'ok', mode)
     assert.equal(nng8PageState({ enabled: true, snapshot: normalizeNng8(payload) }), 'partial', mode)
   }
+})
+test('v2 completeness survives projection only while the body matches its fingerprint', () => {
+  const { verified, tampered } = replay('admission')
+  for (const [payload, status] of [verified, tampered]) {
+    assert.equal(status, 200)
+    assert.equal(payload.data_quality.status, 'pass')
+    assert.equal(payload.reports.length, 1)
+  }
+  const good = normalizeNng8(verified[0]).reports[0]
+  assert.equal(good.body_complete, true)
+  assert.equal(good.body_truncated, false)
+  assert.deepEqual(good.truncation_reasons, [])
+  const changed = normalizeNng8(tampered[0]).reports[0]
+  assert.equal(changed.body_complete, false)
+  assert.equal(changed.body_truncated, true)
+  assert.ok(changed.truncation_reasons.includes('content_contract_unverified'))
 })
 test('loading/failure/empty/partial/denial are independent states', () => {
   const empty = normalizeNng8(dto({ reports: [], delivery: [], services: [], calibration: [], data_quality: null }))
@@ -369,8 +349,8 @@ test('real component success uses DTO observed time, not browser clock', async (
   assert.equal(vm.snapshot.source, 'nng8'); assert.equal(vm.lastSuccessAt, stamp)
   assert.equal(vm.cached, false); assert.equal(vm.loading, false)
 })
-test('real component method retains approved source DTO with every body block and completeness metadata', async () => {
-  const { vm } = await instance(async () => ({ code: 1, msg: 'success', data: actualStrictProjection().dto }))
+test('real component method retains ' + legacy.kind + ' DTO with every body block and completeness metadata', async () => {
+  const { vm } = await instance(async () => ({ code: 1, msg: 'success', data: actualProjection().dto }))
   await vm.load()
   assert.equal(vm.snapshot.reports[0].blocks.length, 107)
   assert.equal(vm.snapshot.reports[0].body_block_count, 107)

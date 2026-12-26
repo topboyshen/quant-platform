@@ -166,7 +166,8 @@ def open_directory(path, *, protected=False, owner=None, strict_parents=False):
 
 def _bounded_fd_pass(fd, limit, deadline):
     """Read at most limit + 1 actual bytes, including the oversize sentinel."""
-    pieces, count = [], 0
+    pieces: list[bytes] = []
+    count = 0
     while True:
         if deadline:
             deadline.check()
@@ -348,7 +349,7 @@ def validate_bundle(raw, now=None):
 
 def source_times(bundle):
     """Only stable source identities; array positions never establish identity."""
-    result = {}
+    result: dict[tuple[str, ...], datetime] = {}
     for name, row in bundle["documents"].items():
         payload = row["payload"]
         if payload.get("sourceTime") is not None:
@@ -362,7 +363,7 @@ def source_times(bundle):
 
 
 def _validate_source_times(bundle, now):
-    pending = [((), bundle["documents"])]
+    pending: list[tuple[tuple[str, ...], object]] = [((), bundle["documents"])]
     while pending:
         path, item = pending.pop()
         if isinstance(item, dict):
