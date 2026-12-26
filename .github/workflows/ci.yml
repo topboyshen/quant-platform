@@ -94,6 +94,21 @@ jobs:
           python -m pip install --upgrade pip
           pip install pip-audit==2.10.1
           python app/deploy/bin/dependency-audit.py
+      - name: Audit research pins and verify the PDF evidence worker
+        working-directory: research/astock
+        run: |
+          python -m pip_audit --strict --disable-pip --no-deps -r requirements.txt
+          npm audit --audit-level=moderate
+          python -m pip install "$(grep '^pypdf==' requirements.txt)"
+          python -m unittest discover -s test -p test_cninfo_evidence.py
+          npm run validate
+      - name: Check the retired UI's offline test dependencies
+        working-directory: web/qd-frontend
+        run: |
+          npm install --global --ignore-scripts pnpm@10.33.4
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm audit
+          pnpm test
 
   frontend:
     name: frontend build

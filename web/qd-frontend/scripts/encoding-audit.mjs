@@ -10,11 +10,7 @@ const utf8 = new TextDecoder('utf-8', { fatal: true })
 const scanRoots = [
   'src',
   'scripts',
-  '.editorconfig',
-  '.gitattributes',
-  'index.html',
-  'package.json',
-  'vite.config.js'
+  'package.json'
 ]
 
 const textExtensions = new Set([
@@ -193,7 +189,7 @@ for (const filePath of files) {
     continue
   }
 
-  const mojibake = displayPath === 'scripts\\encoding-audit.mjs' ? null : findMojibake(text)
+  const mojibake = displayPath === join('scripts', 'encoding-audit.mjs') ? null : findMojibake(text)
   if (mojibake) {
     failures.push(`${displayPath}: possible mojibake marker "${mojibake}"`)
   }

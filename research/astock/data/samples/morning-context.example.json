@@ -1,0 +1,44 @@
+{
+  "schemaVersion": "1.0",
+  "meta": {
+    "status": "unavailable",
+    "provider": "none",
+    "sourceType": "none",
+    "targetDate": "2026-08-02",
+    "asOf": "2026-08-02T00:30:00.000Z",
+    "timezone": "Asia/Shanghai",
+    "isLive": false,
+    "dataCompleteness": {
+      "market": 0,
+      "capital": 0,
+      "news": 0,
+      "financial": 0,
+      "overall": 0
+    },
+    "warnings": [
+      "离线契约测试样例，无实际行情或交易信号。",
+      "允许 Agent 在有联网检索工具时补充一手资料；仍无法核验的内容必须标记为缺失。"
+    ]
+  },
+  "data": {
+    "tradingCalendar": null,
+    "overnightGlobal": [],
+    "previousAShareSession": null,
+    "policyAndCalendar": [],
+    "sectors": [],
+    "capitalFlows": [],
+    "watchlist": [],
+    "announcementsAndNews": [],
+    "sectionCompleteness": {
+      "tradingCalendar": 0,
+      "overnightGlobal": 0,
+      "previousAShareSession": 0,
+      "policyAndCalendar": 0,
+      "sectors": 0,
+      "capitalFlows": 0,
+      "watchlist": 0,
+      "announcementsAndNews": 0
+    }
+  },
+  "sources": []
+}

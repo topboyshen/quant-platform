@@ -26,6 +26,24 @@ def parse(pages):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_pinned_pdf_reader_in_isolated_worker(self):
+        import pypdf
+
+        worker = Path(__file__).resolve().parents[1] / "mcp" / "cninfo_evidence.py"
+        with tempfile.TemporaryDirectory() as temp:
+            pdf = Path(temp) / "synthetic.pdf"
+            writer = pypdf.PdfWriter()
+            writer.add_blank_page(width=200, height=200)
+            writer.write(pdf)
+            response = subprocess.run(
+                [sys.executable, "-B", str(worker), "--extract", str(pdf)],
+                check=True, capture_output=True, text=True, timeout=10,
+            )
+        result = json.loads(response.stdout)
+        self.assertEqual(result["libraryVersion"], pypdf.__version__)
+        self.assertEqual(result["pages"], [{"pageNumber": 1, "text": "", "textSha256": digest(b"")}])
+
+
     def test_literal_row_and_real_comparative_period(self):
         result = parse(pages_fixture())
         self.assertEqual(result["reportDate"], "2026-06-30")

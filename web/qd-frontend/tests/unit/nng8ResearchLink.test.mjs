@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
-import Vue from 'vue'
+import { createRenderer, h as vnode, nextTick, reactive, shallowRef } from 'vue'
 import { compileTemplate } from 'vue/compiler-sfc'
 import * as helpers from '../../src/utils/nng8ResearchLink.js'
 import { newIdempotencyKey, researchStorageKey } from '../../src/views/research-lab-v2/workspaceLogic.js'
@@ -226,41 +226,60 @@ test('actual API client sends external capture to scoped endpoint with no source
   await module.exports.captureExternalEvidence('rb_example', body)
   assert.deepEqual(requests, [{ url: '/api/research-lab/v2/branches/rb_example/external-evidence', method: 'post', data: body, timeout: 30000 }])
 })
-test('changed Vue templates compile using the actual Vue 2 compiler', () => {
+// Mount only the Options API state and watchers. The old browser UI is retired.
+function mountLink (harness) {
+  const props = reactive({ report: report(), capturedAt: stamp, accountId: '101', sourceReady: true })
+  const link = shallowRef()
+  const component = { ...harness.component, render: () => null }
+  const renderer = createRenderer({
+    createComment: () => ({}),
+    insert () {},
+    remove () {},
+    parentNode: () => null,
+    nextSibling: () => null
+  })
+  const app = renderer.createApp({ render: () => vnode(component, { ...props, ref: link }) })
+  app.config.globalProperties.$store = harness.page.$store
+  app.config.globalProperties.$router = harness.page.$router
+  app.mount({})
+  return { actual: link.value, props, unmount: () => app.unmount() }
+}
+
+test('archived research templates compile with the Vue 3 SFC compiler', () => {
   for (const relative of ['components/Nng8ResearchLink/index.vue', 'components/ExternalEvidencePanel/index.vue', 'components/Nng8Readonly/index.vue', 'views/research-lab-v2/index.vue']) {
     const content = readFileSync(new URL('../../src/' + relative, import.meta.url), 'utf8')
     const template = content.slice(content.indexOf('<template>') + 10, content.lastIndexOf('</template>'))
-    const result = compileTemplate({ source: template, filename: relative })
+    const result = compileTemplate({ source: template, filename: relative, id: relative })
     assert.deepEqual(result.errors, [], relative)
   }
 })
 test('real Vue reactivity invalidates pending handoff when account prop changes', async () => {
   const h = linkHarness()
-  const actual = new Vue({ ...h.component, propsData: { report: report(), capturedAt: stamp, accountId: '101', sourceReady: true }, beforeCreate () { this.$store = h.page.$store; this.$router = h.page.$router } })
+  const { actual, props, unmount } = mountLink(h)
   await actual.open(); actual.projectChoice = 'P'; actual.selectProject(); actual.confirmed = true
-  await Vue.nextTick(); assert.ok(actual.canConfirm)
+  await nextTick(); assert.ok(actual.canConfirm)
   const pending = deferred(); h.api.getProject = () => pending.promise
-  const request = actual.submit(); actual.accountId = '202'; await Vue.nextTick()
+  const request = actual.submit(); props.accountId = '202'; await nextTick()
   assert.equal(actual.visible, false); assert.equal(actual.workflow, null)
   pending.resolve({ data: { project: project() } }); await request
   assert.equal(h.calls.filter(c => c.name === 'createBranch').length, 0)
-  actual.$destroy()
+  unmount()
 })
 test('real Vue retains atomic request identity across harmless synchronized capture time updates', async () => {
   const h = linkHarness()
-  const actual = new Vue({ ...h.component, propsData: { report: report(), capturedAt: stamp, accountId: '101', sourceReady: true }, beforeCreate () { this.$store = h.page.$store; this.$router = h.page.$router } })
+  const { actual, props, unmount } = mountLink(h)
   await actual.open(); actual.projectChoice = 'P'; actual.selectProject(); actual.confirmed = true
-  await Vue.nextTick()
+  await nextTick()
   const pending = deferred(); h.api.externalHandoff = body => { h.record('pendingAtomic', body); return pending.promise }
-  const request = actual.submit(); await Promise.resolve(); await Promise.resolve(); await Vue.nextTick()
+  const request = actual.submit(); await Promise.resolve(); await Promise.resolve(); await nextTick()
   const key = actual.workflow.requestKey
   const newer = '2026-10-10T09:35:00+08:00'
-  actual.capturedAt = newer; actual.report = { ...report() }; await Vue.nextTick()
+  props.capturedAt = newer; props.report = { ...report() }; await nextTick()
   assert.equal(actual.visible, true); assert.equal(actual.workflow.requestKey, key)
   pending.resolve({ data: { project: project(), artifact: { ...evidence(), payload: { ...evidence().payload, capturedAt: newer } }, branch: { id: 'N', projectId: 'P', name: '合成新分支', revision: 2, heads: { evidence: 'E' } } } })
   await request
   assert.equal(actual.completed, true); assert.equal(actual.workflow.requestKey, key)
   assert.equal(h.calls.find(row => row.name === 'pendingAtomic').args[0].capturedAt, stamp)
   assert.equal(h.calls.filter(row => row.name === 'pendingAtomic').length, 1)
-  actual.$destroy()
+  unmount()
 })

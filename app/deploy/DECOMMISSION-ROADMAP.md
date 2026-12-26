@@ -42,7 +42,7 @@ in the freeze baseline above.
 | `research/research-system-phase2` | `/opt/research-system-phase2` | read-only `research.import_phase2` | **active import source** (`research-system-phase2.service`, 18768) | same |
 | `ops/dashboard` | `~/ops/dashboard` | `app/frontend` `/next/` | **absent on nnG8** (already moved); `/next/` replacement | no stop action |
 | `ops/opt/*`, `ops/nginx` | `/opt/*`, `/etc/nginx` | mixed | **active ops** | not in this wave |
-| `web/qd-frontend` | QD frontend build tree | `/next/` | **retired runtime** | keep snapshot for reference |
+| `web/qd-frontend` | [QD frontend sources](../../web/qd-frontend/README.md) | `/next/` | **retired runtime** | sources and offline tests retained, Vue 2 build removed 2026-12-26 |
 | `web/workbench` | `/opt/nng8-dashboard` | `/next/` | **absent** (path not present on nnG8) | archive after dashboard retirement |
 | `web/shell` | new entry shell | `/next/` | **frozen**; repo-only | keep for historical layout |
 
