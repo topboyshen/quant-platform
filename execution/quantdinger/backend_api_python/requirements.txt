@@ -8,7 +8,7 @@ ccxt>=4.5.90,<5
 pandas>=1.5.0
 requests>=2.32.0
 # 1.103.1+ fixes GHSA-g5ff-637f-6q2m and CVE-2026-114612.
-litellm>=1.103.1,<1.104
+litellm==1.103.11
 certifi>=2026.10.23
 PySocks>=1.7.1
 akshare>=1.12.0

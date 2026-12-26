@@ -1,9 +1,19 @@
 # Dependency audit policy
 
-CI runs `app/deploy/bin/dependency-audit.py` after the test jobs. The job is
-blocking, not advisory.
+The [dependency audit job](../../.github/workflows/ci.yml) blocks CI. It runs
+`app/deploy/bin/dependency-audit.py` for the application and separate checks for
+the imported projects below.
 
-## Categories
+| Imported project | Blocking check |
+|---|---|
+| Research digest | Strict audit of the direct Python pins, npm audit at moderate or above, PDF worker tests and sample validation |
+| QuantDinger backend snapshots | Each requirements file must pin LiteLLM. Audit each direct pin independently. |
+| Retired QuantDinger UI | Frozen pnpm install, full audit including test dependencies, and the offline component checks |
+
+Direct pin checks use `pip-audit --no-deps --disable-pip`. They cover the named
+packages only. They do not resolve the complete historical deployment environments.
+
+## Application categories
 
 | Category | Rule |
 |---|---|
