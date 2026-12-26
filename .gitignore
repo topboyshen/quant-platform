@@ -27,6 +27,10 @@ personal-*.json.gz
 personal-account*.html
 personal-receipts*.csv
 personal-deposits*.csv
+.return-sources/
+sources-*.json.gz
+sources.json.gz
+return-sources*.html
 
 # Python environments, builds and test caches
 .venv/
