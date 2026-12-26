@@ -13,6 +13,7 @@
 | 复核模拟账户 | [个人月结、提款压力测试与本地交割单核对](research/PERSONAL-ACCOUNT.md) |
 | 验证收益来源 | [同风险对照、费用与回撤归因、前向证据](research/RETURN-SOURCES-GUIDE.md) |
 | 核对个人账户全成本 | [独立现金副本、低换手对照、逐笔开支与月度复核](research/FULL-COST-GUIDE.md) |
+| 核对市场择时 | [ETF 趋势与宽度、减仓回补、四账户及成本对照](research/TREND-GUIDE.md) |
 | 复验、部署或恢复 | [开发验收](app/deploy/DEVELOPMENT-REVIEW-2026-12-25.md) · [发布记录与操作手册](app/deploy/README.md) · [已知限制](app/deploy/KNOWN-LIMITATIONS.md) |
 
 ## 1. 这是什么

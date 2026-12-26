@@ -1,0 +1,105 @@
+.trend {
+  --ink:#162f3a; --muted:#526b73; --line:#d7e2e4; --teal:#006e61;
+  max-width:1350px; margin:auto; font:14px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+  font-variant-numeric:tabular-nums; color:var(--ink); padding-bottom:12px;
+}
+.trend *{box-sizing:border-box}
+.trend h1,.trend h2,.trend h3,.trend p,.trend dl{margin:0}
+.trend h1{font-size:clamp(25px,3vw,34px);line-height:1.4;letter-spacing:-.7px}
+.trend h2{font-size:22px;color:var(--teal)}
+.trend h3{font-size:16px}
+.trend .eyebrow{font-size:12px;letter-spacing:2px;color:var(--teal);font-weight:650;margin-bottom:4px}
+.trend .between,.trend nav,.trend .links,.trend .legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.trend .between{justify-content:space-between}
+.trend .stamp{color:var(--muted);text-align:right;font-size:13px}
+.trend header{margin:0 0 18px}
+.trend small,.trend p,.trend dt,.trend footer{color:var(--muted);font-size:13px}
+.trend p{line-height:1.7;margin-top:8px}
+.trend .decision{background:#173641;color:white;border-radius:12px;padding:16px 22px}
+.trend .decision strong{font-size:18px;color:#ffdfab}
+.trend .decision p{color:#d6e4e9;margin-top:3px}
+.trend .decision label{font-size:13px;color:#e2eff2}
+.trend button,.trend input,.trend select,.trend .import{font:inherit;font-size:13px}
+.trend button,.trend select,.trend input[type=date],.trend .import{border:1px solid var(--line);padding:7px 11px;background:white;cursor:pointer;color:var(--ink);border-radius:7px}
+.trend .import{position:relative;overflow:hidden}
+.trend .import input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.trend .import:focus-within,.trend :focus-visible{outline:3px solid #df821a;outline-offset:2px}
+.trend .decision select{margin-left:6px;background:#244751;border-color:#719299;color:white}
+.trend button:hover:not(:disabled){border-color:var(--teal)}
+.trend button:disabled{opacity:.45;cursor:default}
+.trend .metrics,.trend .timeline,.trend .halves,.trend .split{display:grid;gap:14px;min-width:0}
+.trend .metrics,.trend .timeline{grid-template-columns:repeat(4,minmax(0,1fr));margin:15px 0}
+.trend .metrics>div,.trend .panel{background:white;border:1px solid var(--line);border-radius:12px;min-width:0;padding:18px 20px}
+.trend .metrics>div{display:flex;flex-direction:column;justify-content:center;gap:4px}
+.trend .metrics strong{font-size:clamp(22px,2.1vw,30px);line-height:1.4;letter-spacing:-.5px}
+.trend .metrics.mini strong{font-size:22px}
+.trend .metrics.mini>div,.trend .timeline>div{background:#f5f8f8;border:none;padding:12px 14px;border-radius:8px}
+.trend .timeline b{display:block;margin-top:3px}
+.trend .timeline{gap:6px}
+.trend .gain{color:#006e61}
+.trend .loss{color:#b13a30}
+.trend nav{border-bottom:1px solid var(--line);margin:4px 0 16px}
+.trend nav button{border:none;border-radius:0;color:var(--muted);font-weight:600;padding:10px 13px;background:none;border-bottom:3px solid transparent;font-size:14px}
+.trend nav button[aria-pressed=true]{border-color:var(--teal);color:var(--teal)}
+.trend .split{grid-template-columns:minmax(0,2.25fr) minmax(330px,1fr)}
+.trend .halves{grid-template-columns:repeat(2,minmax(0,1fr))}
+.trend .panel{margin-bottom:15px}
+.trend dl{display:grid;grid-template-columns:auto 1fr;gap:6px;margin:11px 0;padding:12px 0;border-top:1px solid var(--line)}
+.trend dd{margin:0;text-align:right;font-weight:600;font-size:13px}
+.trend .bridge{gap:14px}
+.trend .bridge dd{font-size:16px}
+.trend .bridge :nth-last-child(-n+2){padding-top:10px;border-top:1px solid var(--line);font-weight:bold}
+.trend .links{margin-top:12px}
+.trend .signal h2{margin-top:10px}
+.trend .signal .between{gap:5px}
+.trend .signal button,.trend .signal input{font-size:12px;padding:6px 8px}
+.trend .ribbon{display:flex;flex-direction:column;justify-content:space-between}
+.trend .switch{display:flex;gap:2px;padding:3px;border-radius:9px;background:#e9f0ef}
+.trend .switch button{background:none;border:0;font-weight:600}
+.trend .switch button[aria-pressed=true]{color:var(--teal);background:white;box-shadow:0 1px 4px #17364118}
+.trend .legend{justify-content:space-between;margin-top:14px;gap:5px}
+.trend .legend button{padding:5px 7px;text-align:left;border:1px solid transparent}
+.trend .legend button[aria-pressed=false]{opacity:.48;text-decoration:line-through}
+.trend .legend b{display:block;font-size:17px;margin-left:14px}
+.trend .ribbon i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+.trend .ribbon svg{display:block;width:100%;cursor:crosshair;overflow:visible;margin:10px 0}
+.trend .ribbon text{font-size:14px;fill:var(--muted)}
+.trend input[type=range]{width:100%;accent-color:var(--teal);cursor:pointer;margin:5px 0 13px}
+.trend .scroll{overflow:auto;margin-top:12px}
+.trend .limits{max-height:500px}
+.trend table{border-collapse:collapse;font-size:13px;width:100%;white-space:nowrap}
+.trend tr{border-bottom:1px solid #e5ecee}
+.trend thead{background:#f3f6f7;color:var(--muted);position:sticky;top:0}
+.trend th,.trend td{text-align:right;padding:11px}
+.trend th:first-child{text-align:left}
+.trend .focus{background:#e9f5f1}
+.trend th button{color:var(--teal);border:0;background:none;padding:0;text-decoration:underline;text-underline-offset:4px}
+.trend .seals div{margin-top:10px;overflow-wrap:anywhere}
+.trend footer{font-size:12px;text-align:center;padding:6px}
+@media(max-width:930px){
+ .trend .split,.trend .halves{grid-template-columns:1fr;gap:0}
+ .trend .metrics,.trend .timeline{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+}
+@media(max-width:570px){
+ .trend .metrics>div,.trend .panel,.trend .metrics.mini>div{padding:12px}
+ .trend .metrics strong,.trend .metrics.mini strong{font-size:20px}
+ .trend small,.trend .stamp,.trend p,.trend footer{font-size:12px}
+ .trend .stamp{text-align:left}
+ .trend .decision{padding:14px}
+ .trend nav{gap:3px}
+ .trend nav button{font-size:13px;padding:8px 6px}
+ .trend .legend{display:grid;grid-template-columns:1fr 1fr}
+ .trend .legend button{padding:3px;font-size:12px}
+ .trend .legend b{font-size:15px}
+ .trend .ribbon text{font-size:21px}
+ .trend .ribbon svg{margin-bottom:16px}
+ .trend .timeline>div{padding:8px}
+}
+@media(max-width:570px){
+ .trend nav{display:grid;grid-template-columns:repeat(3,1fr)}
+ .trend .scroll{background:linear-gradient(to left,#ecf3f4,transparent 15px) right center/15px 100% no-repeat}
+ .trend .scroll th:first-child{position:sticky;left:0;background:white;box-shadow:1px 0 #e5ecee}
+ .trend thead{z-index:1}
+ .trend .scroll thead th:first-child{background:#f3f6f7}
+ .trend .scroll .focus th:first-child{background:#e9f5f1}
+}

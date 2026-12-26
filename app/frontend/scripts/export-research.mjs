@@ -7,7 +7,7 @@ import { build } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
 const [kind, input, output, evidence] = process.argv.slice(2)
-const pages = { personal: ['PersonalAccount', '个人账户月结'], sources: ['ReturnSources', '收益来源验证'], costs: ['FullCost', '个人账户全成本'] }
+const pages = { personal: ['PersonalAccount', '个人账户月结'], sources: ['ReturnSources', '收益来源验证'], costs: ['FullCost', '个人账户全成本'], trend: ['TrendStudy', '市场趋势与择时'] }
 if (!Object.hasOwn(pages, kind)) throw new Error('Unknown research report')
 const [component, title] = pages[kind]
 let supplement = ''

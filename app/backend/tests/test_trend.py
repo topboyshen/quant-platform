@@ -299,3 +299,14 @@ def test_delayed_first_buy_on_conversion_day_is_unpriced_even_with_an_old_mark(s
     order = next(o for o in book.daily[1]["orders"] if o["code"] == code)
     assert order["requested"] is None and order["filled"] == 0
     assert not any(e["code"] == code for e in month["events"])
+
+
+@pytest.mark.assets
+def test_pinned_trend_protocol():
+    import hashlib
+    from pathlib import Path
+
+    from qp.research.trend import PROTOCOL
+
+    file = Path(__file__).resolve().parents[3] / "research/TREND.md"
+    assert hashlib.sha256(file.read_bytes()).hexdigest() == PROTOCOL
