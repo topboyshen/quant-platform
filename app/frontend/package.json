@@ -10,6 +10,7 @@
     "export:sources": "node scripts/export-research.mjs sources",
     "export:costs": "node scripts/export-research.mjs costs",
     "export:trend": "node scripts/export-research.mjs trend",
+    "export:industry": "node scripts/export-research.mjs industry",
     "preview": "vite preview",
     "smoke": "node e2e/smoke.mjs",
     "acceptance": "node e2e/acceptance.mjs",
