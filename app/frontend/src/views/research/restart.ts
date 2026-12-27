@@ -1,5 +1,6 @@
 import { mapping, type Band } from './industry'
-import { reasons, validateAccount, type Case as BaseCase, type Day } from './leaders'
+import { reasons } from './leaders'
+import { validateLedger, type EntryCase } from './entryLedger'
 import { archive } from './researchArchive'
 import { protocol as rotationProtocol, regimes, type State } from './rotation'
 
@@ -107,43 +108,8 @@ interface Check extends Group {
   by: 'regime' | 'kind' | 'exclude_group' | 'exclude_year'
   value: string
 }
-interface Matched {
-  net: number
-  A_net: number
-  fees: number
-  A_fees: number
-  actual: number
-  matched: number
-  matched_net: number
-  matched_A_net: number
-  unmatched: number
-  overlap: Num
-  prior: number
-  post: number
-  A_prior: number
-  A_post: number
-  common_prior: number
-  common_post: number
-  scaled_overnight: number
-  scaled_intraday: number
-  scaled_A_overnight: number
-  scaled_A_intraday: number
-}
-interface Case extends Pick<BaseCase, 'costs' | 'economics' | 'months'> {
-  stats: Record<Book, BaseCase['stats']['A']>
-  daily: Record<Book, Day[]>
-  equal: Record<Reference, Matched> & {
-    W: Matched & { intervals: { block: number; low: number; high: number; defined: number }[] }
-  }
-  payouts: Record<Book, BaseCase['payouts']['A']>
+interface Case extends EntryCase<Book, 'S', 'W'> {
   attribution: ({ event: string; group: string; selection: number; waiting: number; total: number } & Record<Book, number>)[]
-  windows: ({
-    start: string
-    through: string
-    spread: number
-    factor: number
-    initial_factor: number
-  } & Record<`${Book}_${'profit' | 'paid' | 'nav' | 'gap'}`, number>)[]
 }
 interface Verdict {
   status: 'stop' | 'insufficient'
@@ -294,8 +260,9 @@ function validateTest(test: Test, events: Opportunity[]) {
 }
 
 function validateCase(p: Period, tier: Tier) {
-  const z = p.cases[tier], { S, W } = z.stats, e = z.economics
-  const complete = z.months.filter(m => m.complete)
+  const z = p.cases[tier]
+  validateLedger(p, z, tier, books, 'S', 'W')
+  check(books.every(b => near(z.stats[b].profit, sum(z.attribution.map(a => a[b])))))
   const contributions = new Map(z.attribution.map(r => [r.event, r]))
   check(z.attribution.length === p.admitted && contributions.size === p.admitted)
   for (const event of p.events.filter(r => r.admission === 'admitted')) {
@@ -304,69 +271,6 @@ function validateCase(p: Period, tier: Tier) {
     if (tier === 'standard') {
       check(books.every(b => near(a[b], sum(event.seats.map(s => s.by_book[b] ?? 0)))))
     }
-  }
-  check(
-    count(e.months) && e.months >= 12 && z.windows.length === e.months - 11 &&
-    e.months === complete.length && near(e.factor, sum(complete.map(m => W.nav / m.reference_end))) &&
-    near(e.active, S.profit) && near(e.reference, W.profit) && near(e.spread, S.nav - W.nav) &&
-    near(e.initial_factor, W.nav / 300000) && Number.isFinite(e.factor) && e.factor > 0 &&
-    near(e.break_even, e.spread / e.factor) && z.windows.every((w, i) =>
-      w.start === complete[i].month && w.through === complete[i + 11].through &&
-      near(w.spread, w.S_profit - w.W_profit) && Number.isFinite(w.factor) && w.factor > 0 &&
-      near(w.initial_factor, 1 + w.W_profit / 300000))
-  )
-  for (const b of books) {
-    const stats = z.stats[b], daily = tier === 'standard' ? z.daily[b] : undefined
-    if (tier === 'standard') {
-      check(Array.isArray(daily) && daily!.every((d, i) => d.day === z.daily.S[i].day))
-    }
-    validateAccount(p, stats, daily)
-    check(
-      near(stats.profit, sum(z.attribution.map(a => a[b]))) &&
-      Number.isFinite(stats.drop) && stats.drop >= 0 && Number.isFinite(stats.mean_exposure) &&
-      stats.mean_exposure >= 0 && stats.costs >= 0 && (stats.drop > 0) === (stats.drawdown > 0)
-    )
-    if (daily && stats.drop > 0) {
-      const high = stats.peak === 'initial' ? 300000 : daily.find(d => d.day === stats.peak)!.nav
-      const low = daily.find(d => d.day === stats.trough)!.nav
-      check(near(high - low, stats.drop) && near(1 - low / high, stats.drawdown))
-    }
-    const payout = z.payouts[b], gaps = z.windows.map(w => w[`${b}_gap`]).sort((a, b) => a - b)
-    check(
-      z.windows.every(w => w[`${b}_gap`] >= 0 && w[`${b}_paid`] >= 0 && Number.isFinite(w[`${b}_nav`]) &&
-        near(w[`${b}_gap`] + w[`${b}_paid`], 360000)) &&
-      payout.full === gaps.filter(v => v === 0).length &&
-      payout.preserve === z.windows.filter(w => w[`${b}_gap`] === 0 && w[`${b}_nav`] >= 300000).length &&
-      near(payout.median_gap, (gaps[Math.floor(gaps.length / 2)] + gaps[Math.floor((gaps.length - 1) / 2)]) / 2)
-    )
-    if (b === 'S') continue
-    const x = z.equal[b], size = Math.max(x.prior + x.post, x.A_prior + x.A_post)
-    check(
-      [x.prior, x.post, x.A_prior, x.A_post, x.common_prior, x.common_post].every(v => Number.isFinite(v) && v >= 0) &&
-      x.common_prior <= Math.min(x.prior, x.A_prior) + 1e-6 &&
-      x.common_post <= Math.min(x.post, x.A_post) + 1e-6 &&
-      same(x.overlap, size ? (x.common_prior + x.common_post) / size : null) &&
-      near(x.net, S.profit) && near(x.A_net, stats.profit) &&
-      near(x.fees, S.costs) && near(x.A_fees, stats.costs) &&
-      near(x.actual, x.net - x.A_net) && near(x.actual, x.matched + x.unmatched) &&
-      near(x.matched, x.matched_net - x.matched_A_net) &&
-      near(x.matched_net, x.scaled_overnight + x.scaled_intraday - x.fees) &&
-      near(x.matched_A_net, x.scaled_A_overnight + x.scaled_A_intraday - x.A_fees)
-    )
-  }
-  const blocks = [4, 2, 6]
-  check(z.equal.W.intervals.length === 3 && z.equal.W.intervals.every((x, i) =>
-    x.block === blocks[i] && x.defined === 10000 && interval(x.low, x.high)))
-  check(z.costs.length === 24)
-  for (const [i, c] of z.costs.entries()) {
-    check(
-      c.block === blocks[Math.floor(i / 8)] && c.upfront === (i % 8 === 7 ? 600 : 0) &&
-      c.monthly === [0, 100, 200, 300, 500, 1000, 2000, 100][i % 8] &&
-      near(c.future, c.monthly * e.factor + c.upfront * e.initial_factor) &&
-      near(c.edge, e.spread - c.future) && near(c.nominal, c.monthly * e.months + c.upfront) &&
-      near(c.profit, S.profit - c.nominal) && interval(c.low, c.high) &&
-      c.wins === z.windows.filter(w => w.spread > w.factor * c.monthly + w.initial_factor * c.upfront).length
-    )
   }
 }
 

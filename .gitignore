@@ -78,6 +78,13 @@ ashare-restart*.html
 restart-study-*/
 restart-study-*.zip
 restart-study-*.zip.sha256
+.ashare-precursor/
+precursor-*.json.gz
+precursor.json.gz
+ashare-precursor*.html
+precursor-study-*/
+precursor-study-*.zip
+precursor-study-*.zip.sha256
 
 # Python environments, builds and test caches
 .venv/
