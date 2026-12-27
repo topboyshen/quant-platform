@@ -81,6 +81,8 @@ GUIDES = (
     "research/INDUSTRY-GUIDE.md",
     "research/LEADERS.md",
     "research/LEADERS-GUIDE.md",
+    "research/PERSISTENCE.md",
+    "research/PERSISTENCE-GUIDE.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
 )
@@ -148,6 +150,13 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
         "leaders-study-local/trades.csv",
         "leaders-study-local.zip",
         "leaders-study-local.zip.sha256",
+        ".ashare-persistence/parent/leaders.json.gz",
+        "persistence-example.json.gz",
+        "persistence.json.gz",
+        "ashare-persistence.html",
+        "persistence-study-local/forecasts.csv",
+        "persistence-study-local.zip",
+        "persistence-study-local.zip.sha256",
         "web/workbench/.env",
         "web/workbench/private.key",
         "web/workbench/example.db",
@@ -169,7 +178,13 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
         "full-cost-report.html",
         "observer-example.json",
     }
-    tracked = {"app/deploy/qp.env.example", "web/workbench/index.html", "app/frontend/src/main.ts"}
+    tracked = {
+        "app/deploy/qp.env.example",
+        "web/workbench/index.html",
+        "app/frontend/src/main.ts",
+        "app/frontend/src/views/research/persistence.ts",
+        "app/backend/qp/research/persistence/study.py",
+    }
     result = subprocess.run(
         ["git", "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "--stdin"],
         cwd=tmp_path,

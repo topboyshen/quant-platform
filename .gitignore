@@ -57,6 +57,13 @@ ashare-leaders*.html
 leaders-study-*/
 leaders-study-*.zip
 leaders-study-*.zip.sha256
+.ashare-persistence/
+persistence-*.json.gz
+persistence.json.gz
+ashare-persistence*.html
+persistence-study-*/
+persistence-study-*.zip
+persistence-study-*.zip.sha256
 
 # Python environments, builds and test caches
 .venv/

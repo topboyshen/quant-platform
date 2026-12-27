@@ -178,6 +178,10 @@ class Account:
             self.closed_pnl += self.finish_lot(lot, gross, True)
             del self.lots[c]
 
+    def include_seat(self, event: Event, code: str) -> bool:
+        """A subclass may leave a pre-budgeted seat empty, without resizing the other tickets."""
+        return True
+
     def entries(self, events: list[Event], random: dict[str, tuple[str, ...]] | None) -> None:
         if not events:
             return
@@ -197,6 +201,9 @@ class Account:
             budget = min(room, self.nav // 6, max(0, self.available - (DRAW if self.draw else 0)))
             room -= budget
             for c in codes:
+                if not self.include_seat(e, c):
+                    self.issue("filter", e.key, c, "held_cash")
+                    continue
                 if old_group or c in self.lots:
                     self.issue("buy", e.key, c, "unclosed")
                     continue
