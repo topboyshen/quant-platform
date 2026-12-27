@@ -89,6 +89,8 @@ GUIDES = (
     "research/RESTART-GUIDE.md",
     "research/PRECURSOR.md",
     "research/PRECURSOR-GUIDE.md",
+    "research/RELAY.md",
+    "research/RELAY-GUIDE.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
 )
