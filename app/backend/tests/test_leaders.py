@@ -271,6 +271,22 @@ def test_concentration_keeps_negative_and_unobserved_outcomes_separate():
         breakdown([], 1, 0)
 
 
+def test_two_largest_edges_use_positive_mass_but_subtract_from_net():
+    # One missing fill, one losing comparison and a repeated issuer across entries.
+    lots: list[Row] = []
+    for cycle, (active, matched) in enumerate(((100, 10), (60, 20), (20, 0), (10, 60))):
+        for book, amount in (("A", active), ("M", matched)):
+            if amount:
+                lots.append(dict(book=book, event=str(cycle), group=str(cycle // 2), code=book, net=amount))
+    lines, impact = breakdown(lots, 190, 90)
+    assert [row["edge"] for row in lines if row["dimension"] == "event"] == [90, 40, 20, -50]
+    top = impact["event_edge"]
+    assert top["keys"] == ["0", "1"] and top["removed"] == 130
+    assert top["total"] == 100 and top["remaining"] == -30
+    assert top["positive"] == 150 and top["positive_share"] == pytest.approx(130 / 150)
+    assert impact["code_profit"]["removed"] == 190 and impact["group_edge"]["removed"] == 130
+
+
 def test_horizon_delay_capacity_and_no_replacement_on_unclosed_exit():
     t = tape_fixture()
     e = invented()
@@ -369,6 +385,15 @@ def test_replay_chains_and_selection_survive_removal_of_future(monkeypatch, tmp_
         build(t, {}, "0" * 64)
     s = build(t, {}, root)
     assert len(s.tables["random"]) == 14 and len(s.tables["windows"]) == 10
+    # Changing A's execution cannot change the peer ledger, the ETF or the comparison clocks.
+    for band in s.report["bands"].values():
+        cases = band["cases"]
+        for mode in ("late", "partial", "adverse"):
+            for book in ("M", "L", "R", "F"):
+                assert cases[mode]["stats"][book] == cases["standard"]["stats"][book]
+            for window, base in zip(cases[mode]["windows"], cases["standard"]["windows"], strict=True):
+                for column in ("start", "through", "admitted", "M_profit", "M_paid", "M_nav"):
+                    assert window[column] == base[column]
     assert s.report["promotion_allowed"] is False and s.report["forward_samples"] == 0
     path = tmp_path / "out"
     filename = write_report(s, path)
