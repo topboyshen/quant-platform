@@ -25,8 +25,8 @@ def digest(value: Any) -> str:
     return hashlib.sha256(encoded(value)).hexdigest()
 
 
-def load(root: Path, pin: str) -> tuple[Market, dict[str, str], Row]:
-    market = load_market(root, pin, history_sessions=252, rank_signals=False)
+def load(root: Path, pin: str, *, history_sessions: int = 252) -> tuple[Market, dict[str, str], Row]:
+    market = load_market(root, pin, history_sessions=history_sessions, rank_signals=False)
     frozen = open_frozen_dataset(root, verify=True)
     if frozen.manifest_sha256 != market.manifest:
         raise ValueError("changed input")

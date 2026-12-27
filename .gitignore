@@ -44,6 +44,12 @@ trend.json.gz
 ashare-trend*.html
 trend-expenses*.csv
 trend-roster*.json
+.ashare-industry/
+industry-*.json.gz
+industry.json.gz
+ashare-industry*.html
+industry-study-*/
+industry-study-*.zip
 
 # Python environments, builds and test caches
 .venv/
