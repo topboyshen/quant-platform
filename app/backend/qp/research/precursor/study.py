@@ -10,6 +10,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from statistics import median
+from typing import ClassVar
 
 from qp.research import restart
 from qp.research.full_cost.economics import amounts
@@ -73,7 +74,13 @@ class Study:
 
 
 def parent_identity(path: Path, pin: str, source: Row, trades_pin: str) -> dict[str, Row]:
-    """Discard the old report. Only identity checks, never labels, leave this function."""
+    return identities(path, pin, source, trades_pin, restart.FORMAT, restart.PROTOCOL, LINKED)
+
+
+def identities(
+    path: Path, pin: str, source: Row, trades_pin: str, fmt: str, protocol: str, linked: tuple[str, ...]
+) -> dict[str, Row]:
+    """Only return identity checks, never labels or decisions."""
     if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 32_000_000:
         raise ValueError("unsafe parent report")
     content = path.read_bytes()
@@ -85,8 +92,8 @@ def parent_identity(path: Path, pin: str, source: Row, trades_pin: str) -> dict[
         raise ValueError("oversized or changed parent")
     r = json.loads(raw)
     if (
-        r["format"] != restart.FORMAT
-        or r["protocol"] != restart.PROTOCOL
+        r["format"] != fmt
+        or r["protocol"] != protocol
         or any(r["source"].get(k) != v for k, v in source.items())
         or r["historical"] is not True
         or r["promotion_allowed"] is not False
@@ -109,10 +116,10 @@ def parent_identity(path: Path, pin: str, source: Row, trades_pin: str) -> dict[
             predictions=b["parent"]["predictions"],
             confirmation=b["forecast_root"],
             fills=digest(
-                [r for r in archived if r["band"] == name and r["case"] == "standard" and r["book"] in LINKED]
+                [r for r in archived if r["band"] == name and r["case"] == "standard" and r["book"] in linked]
             ),
             events=b["parent"]["events"],
-            accounts=digest({k: (z["stats"][k], z["daily"][k]) for k in LINKED}),
+            accounts=digest({k: (z["stats"][k], z["daily"][k]) for k in linked}),
         )
     return identities
 
@@ -126,14 +133,29 @@ class Replay:
     tickets: dict[str, Row]
     ends: set[int]
 
+    books: ClassVar[tuple[str, ...]] = BOOKS
+    primary: ClassVar[str] = "P"
+    control: ClassVar[str] = "I"
+
+    def execute(
+        self, lo: int, hi: int, events: list[Event], book: str, case: str, draw: bool, trace: bool
+    ) -> tuple[Row, Ledger]:
+        return run(self.tape, lo, hi, events, self.ends, self.tickets, book, case, draw=draw, trace=trace)
+
+    def contributions(self, events: list[Event], logs: dict[str, Ledger], stats: dict[str, Row]) -> list[Row]:
+        return attribute(events, logs, stats)
+
+    def supplement(self, values: dict[str, list[Row]], case: str) -> Row:
+        return {}
+
     def accounts(
         self, case: str, start: str, lo: int, hi: int, events: list[Event], draw: bool
     ) -> tuple[dict[str, Row], dict[str, Ledger]]:
         full = start == "full" and not draw
         stats = {}
         logs = {}
-        for book in BOOKS:
-            state, journal = run(self.tape, lo, hi, events, self.ends, self.tickets, book, case, draw=draw, trace=full)
+        for book in self.books:
+            state, journal = self.execute(lo, hi, events, book, case, draw, full)
             stats[book] = state
             logs[book] = journal
             label = dict(band=self.name, case=case, book=book)
@@ -155,9 +177,9 @@ class Replay:
             events = [e for e in self.band.events if choices.get(e.key) == "admitted"]
             stats, logs = self.accounts(case, start, lo, hi, events, False)
             draw, _ = self.accounts(case, start, lo, hi, events, True)
-            econ = amounts(bridge(logs["P"].months, logs["I"].months))
+            econ = amounts(bridge(logs[self.primary].months, logs[self.control].months))
             row: Row = dict(start=start, through=self.tape.stamp(hi), admitted=[e.key for e in events], **econ)
-            for b in BOOKS:
+            for b in self.books:
                 for k in ("profit", "drawdown", "blocked", "retries"):
                     row[b + "_" + k] = stats[b][k]
                 for k in ("paid", "gap", "nav"):
@@ -168,7 +190,7 @@ class Replay:
 
     def compare(self, events: list[Event], case: str) -> Row:
         stats, logs = self.accounts(case, "full", self.band.start, self.band.end, events, False)
-        months = bridge(logs["P"].months, logs["I"].months)
+        months = bridge(logs[self.primary].months, logs[self.control].months)
         windows = self.rolling(case)
         econ, charges = costs(months, windows)
         payouts = {
@@ -177,18 +199,18 @@ class Replay:
                 median_gap=median(x[b + "_gap"] for x in windows),
                 preserve=sum(x[b + "_gap"] == 0 and x[b + "_nav"] >= INITIAL for x in windows),
             )
-            for b in BOOKS
+            for b in self.books
         }
         values = {b: legs(j) for b, j in logs.items()}
         equal = {}
-        for b in BOOKS:
+        for b in self.books:
             self.study.add("legs", values[b], band=self.name, case=case, book=b)
-            if b != "P":
-                paired = [match(x, y) for x, y in zip(values["P"], values[b], strict=True)]
+            if b != self.primary:
+                paired = [match(x, y) for x, y in zip(values[self.primary], values[b], strict=True)]
                 self.study.add("matched", paired, band=self.name, case=case, book=b)
-                equal[b] = explain(paired, list(self.band.complete), intervals=b == "I")
+                equal[b] = explain(paired, list(self.band.complete), intervals=b == self.control)
         self.study.add("costs", charges, band=self.name, case=case)
-        allocations = attribute(events, logs, stats)
+        allocations = self.contributions(events, logs, stats)
         self.study.add("attribution", allocations, band=self.name, case=case)
         return dict(
             stats=stats,
@@ -198,6 +220,7 @@ class Replay:
             costs=charges,
             payouts=payouts,
             equal=equal,
+            **self.supplement(values, case),
             attribution=allocations,
             daily={k: j.daily for k, j in logs.items()} if case == "standard" else {},
         )

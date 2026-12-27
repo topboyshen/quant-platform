@@ -186,6 +186,12 @@ class Account:
         if not events:
             return
         room = max(0, self.nav // 2 - sum(x.invested() for x in self.lots.values()))
+        self.enter_groups(events, random, room, 0)
+
+    def enter_groups(
+        self, events: list[Event], random: dict[str, tuple[str, ...]] | None, room: int, reserved: int
+    ) -> None:
+        """Respect any capital already committed to replacement orders at this auction."""
         for e in events:
             codes = random[e.key] if random is not None else e.picks[self.book]
             stock = self.book != "F"
@@ -198,7 +204,7 @@ class Account:
             ):
                 raise ValueError("orders outside the plan")
             old_group = any(p.group == e.group for p in self.lots.values())
-            budget = min(room, self.nav // 6, max(0, self.available - (DRAW if self.draw else 0)))
+            budget = min(room, self.nav // 6, max(0, self.available - reserved - (DRAW if self.draw else 0)))
             room -= budget
             for c in codes:
                 if not self.include_seat(e, c):
@@ -207,35 +213,36 @@ class Account:
                 if old_group or c in self.lots:
                     self.issue("buy", e.key, c, "unclosed")
                     continue
-                prev = self.tape.quote(self.i - 1, c)
-                limit = collar(prev.close, False, stock) if prev else 0
-                ticket = budget // seats
-                if stock:
-                    member = e.members[c]
-                    if member["reason"]:
-                        raise ValueError("stock outside the roster")
-                    ticket = min(ticket, int(member["amount"] / 10))
-                qty = quantity(self.day, stock, ticket, limit, self.double, self.adverse, self.half) if limit else 0
-                why = refusal(self.tape, self.i, c, False, limit)
-                if why or not qty:
-                    self.issue(
-                        "buy", e.key, c, why or "below_lot", limit=limit / 1000, budget=ticket / 100, planned=qty
-                    )
-                    continue
-                q = self.tape.quote(self.i, c)
-                if q is None:
-                    raise ValueError("missing purchase")
-                amount = value(qty, q.opening)
-                fee = self.pay_fees(amount, stock, False)
-                debit = amount + fee.total()
-                if debit > ticket or debit > self.available or qty % 100:
-                    raise ValueError("cash limit violated")
-                self.available -= debit
-                self.cash -= debit
-                lot = Lot(e.key, e.group, c, self.i, e.t + 1 + HOLD, qty, q.opening, amount, fee.total())
-                self.lots[c] = lot
-                self.buy_count += 1
-                self.trade(lot, False, limit, q.opening, fee)
+                self.buy_seat(e, c, stock, budget // seats)
+
+    def buy_seat(self, e: Event, c: str, stock: bool, ticket: int) -> None:
+        """A single preallocated order shared by initial and replacement purchases."""
+        prev = self.tape.quote(self.i - 1, c)
+        limit = collar(prev.close, False, stock) if prev else 0
+        if stock:
+            member = e.members[c]
+            if member["reason"]:
+                raise ValueError("stock outside the roster")
+            ticket = min(ticket, int(member["amount"] / 10))
+        qty = quantity(self.day, stock, ticket, limit, self.double, self.adverse, self.half) if limit else 0
+        why = refusal(self.tape, self.i, c, False, limit)
+        if why or not qty:
+            self.issue("buy", e.key, c, why or "below_lot", limit=limit / 1000, budget=ticket / 100, planned=qty)
+            return
+        q = self.tape.quote(self.i, c)
+        if q is None:
+            raise ValueError("missing purchase")
+        amount = value(qty, q.opening)
+        fee = self.pay_fees(amount, stock, False)
+        debit = amount + fee.total()
+        if debit > ticket or debit > self.available or qty % 100:
+            raise ValueError("cash limit violated")
+        self.available -= debit
+        self.cash -= debit
+        lot = Lot(e.key, e.group, c, self.i, e.t + 1 + HOLD, qty, q.opening, amount, fee.total())
+        self.lots[c] = lot
+        self.buy_count += 1
+        self.trade(lot, False, limit, q.opening, fee)
 
     def mark(self) -> int:
         total = 0
