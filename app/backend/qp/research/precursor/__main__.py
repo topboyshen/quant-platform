@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import sys
+from collections.abc import Callable
 from decimal import InvalidOperation
 from pathlib import Path
 
@@ -20,17 +21,21 @@ from qp.research.leaders.__main__ import cell
 from qp.research.leaders.tape import Tape
 from qp.research.personal.report import encoded
 
-from .study import TABLES, Study, build
+from .study import Study, build
 from .validation import verify
 
 
 def write_report(study: Study, out: Path, fixed_name: bool = False) -> str:
     verify(study)
+    return export(study, out, fixed_name, "precursor")
+
+
+def export(study: Study, out: Path, fixed_name: bool, prefix: str) -> str:
     data = gzip.compress(encoded(study.report), compresslevel=5, mtime=0)
-    name = "precursor.json.gz" if fixed_name else f"precursor-{hashlib.sha256(data).hexdigest()}.json.gz"
+    name = f"{prefix}.json.gz" if fixed_name else f"{prefix}-{hashlib.sha256(data).hexdigest()}.json.gz"
     out.mkdir(exist_ok=False, parents=True, mode=0o700)
     (out / name).write_bytes(data)
-    for table in TABLES:
+    for table in study.tables:
         rows = study.tables[table]
         columns = list(dict.fromkeys(k for r in rows for k in r))
         with (out / (table + ".csv")).open("x", encoding="utf-8-sig", newline="") as stream:
@@ -44,7 +49,13 @@ def write_report(study: Study, out: Path, fixed_name: bool = False) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    return invoke(__doc__, build, write_report, "Precursor")
+
+
+def invoke(
+    description: str | None, build_study: Callable[..., Study], writer: Callable[[Study, Path, bool], str], label: str
+) -> int:
+    parser = argparse.ArgumentParser(description=description)
     for k in ("dataset", "stocks", "trading", "parent", "out"):
         parser.add_argument("--" + k, required=True, type=Path)
     for k in (
@@ -71,8 +82,8 @@ def main() -> int:
         stocks = Stocks.read(args.stocks, args.stocks_sha256)
         market, source = inputs(args.dataset, args.manifest_sha256, stocks)
         tape = Tape.read(args.trading, args.trading_sha256, stocks, market)
-        study = build(tape, source, args.signal_root, args.parent, args.parent_sha256, args.trades_sha256)
-        filename = write_report(study, args.out, args.fixed_name)
+        study = build_study(tape, source, args.signal_root, args.parent, args.parent_sha256, args.trades_sha256)
+        filename = writer(study, args.out, args.fixed_name)
         print(json.dumps(dict(report=filename, status=study.report["verdict"]["status"], promotion_allowed=False)))
         return 0
     except (
@@ -89,7 +100,7 @@ def main() -> int:
         IndexError,
     ) as err:
         print(
-            f"Precursor replay rejected ({type(err).__name__}). Check the frozen inputs, clock and ledger.",
+            f"{label} replay rejected ({type(err).__name__}). Check the frozen inputs, clock and ledger.",
             file=sys.stderr,
         )
         return 2
