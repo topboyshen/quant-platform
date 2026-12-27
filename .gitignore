@@ -50,6 +50,13 @@ industry.json.gz
 ashare-industry*.html
 industry-study-*/
 industry-study-*.zip
+.ashare-leaders/
+leaders-*.json.gz
+leaders.json.gz
+ashare-leaders*.html
+leaders-study-*/
+leaders-study-*.zip
+leaders-study-*.zip.sha256
 
 # Python environments, builds and test caches
 .venv/
