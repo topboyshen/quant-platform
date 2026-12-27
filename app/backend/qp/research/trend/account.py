@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import math
+from abc import ABC, abstractmethod
 
-from qp.research.full_cost.account import ADVERSE, DOUBLE, STANDARD, Book
+from qp.research.full_cost.account import ADVERSE, DOUBLE, STANDARD, Book, History
 from qp.research.personal.ledger import LOT
-from qp.research.personal.market import Date
+from qp.research.personal.market import Date, Market
 from qp.research.personal.report import Row
 from qp.research.return_sources.risk import size
 
@@ -16,21 +17,36 @@ BOOKS = ("M", "T", "K", "L")
 CASES = ("standard", "double", "adverse", "late", "partial")
 
 
-class Ledger(Book):
-    """One account per path. Signal decisions never depend on this account's returns."""
+class ExecutionLedger(Book, ABC):
+    """Common opening orders and closing receipts, independent of the selection rule."""
 
     def __init__(
-        self, tape: Tape, plans: dict[Date, Plan], key: str, case: str, *, withdraw: bool = False, track: bool = False
+        self,
+        market: Market,
+        key: str,
+        case: str,
+        *,
+        candidate: bool,
+        history: History | None,
+        withdraw: bool,
+        track: bool,
     ):
-        if key not in (*BOOKS, "B") or case not in CASES:
-            raise ValueError("unknown portfolio or trading assumption")
-        rates = DOUBLE if case == "double" else ADVERSE if key == "T" and case == "adverse" else STANDARD
+        if case not in CASES:
+            raise ValueError("unknown trading assumption")
+        rates = DOUBLE if case == "double" else ADVERSE if candidate and case == "adverse" else STANDARD
+        # Without a risk forecast this book uses external decisions. Subclasses supply them.
         super().__init__(
-            tape.market, "L" if key == "L" else "Mr", rates, history=tape.history, withdraw=withdraw, track=track
+            market,
+            ("L" if key == "L" else "Mr") if history else "G",
+            rates,
+            history=history,
+            decisions=None if history else {},
+            withdraw=withdraw,
+            track=track,
         )
-        self.key, self.case, self.plans = key, case, plans
-        self.late = key == "T" and case == "late"
-        self.partial = key == "T" and case == "partial"
+        self.key, self.case = key, case
+        self.late = candidate and case == "late"
+        self.partial = candidate and case == "partial"
         self.ceilings: dict[str, int] = {}
         self.remaining: tuple[str, ...] = ()
         self.level = 0.0 if self.late else 1.0
@@ -47,17 +63,6 @@ class Ledger(Book):
         self.details = {}
         self.orders = []
         super()._open(day, deposit, fund)
-
-    def _plan(self) -> tuple[Plan | None, set[str] | None]:
-        current = self.plans[self.day]
-        sig = current.signal
-        if sig.day >= self.day or (self.current_index and sig.day != self.market.sessions[self.current_index - 1]):
-            raise ValueError("invalid trading clock")
-        eligible = set(sig.ranked) if sig.valid else None
-        if self.late:
-            queued = self.plans[self.market.sessions[self.current_index - 1]] if self.session else None
-            return queued if sig.valid else None, eligible
-        return current if sig.valid else None, eligible
 
     def _targets(self) -> dict[str, int]:
         """Keep empty slots in cash. An unavailable opening cannot be a fill."""
@@ -84,22 +89,6 @@ class Ledger(Book):
                     q = n + math.trunc((q - n) / LOT) * LOT
             targets[c] = q
         return targets
-
-    def _trim(self, eligible: set[str]) -> tuple[dict[str, int], float]:
-        assert self.history is not None
-        kept = {c: n for c, n in self.original.items() if c in eligible}
-        if kept and self.prev_investible <= 0:
-            raise ValueError("missing investible capital")
-        weights = {c: n * self.last[c] / self.prev_investible for c, n in kept.items()}
-        vol = self.history.retained_vol(self.day, weights)
-        ratio = size(vol)
-        desired = {}
-        for c, n in kept.items():
-            limit = max(0, n - LOT * math.ceil(n * (1 - ratio) / LOT))
-            if limit < self.held.get(c, 0):
-                desired[c] = limit
-                self.reasons[c] = "risk_trim"
-        return desired, vol
 
     def _trade(self, targets: dict[str, int]) -> None:
         before = self.held.copy()
@@ -139,6 +128,74 @@ class Ledger(Book):
                         "purpose": self.reasons.get(c, "rebalance"),
                     }
                 )
+
+    def _close(self, payment: float | None) -> None:
+        start = len(self.month.events)
+        super()._close(payment)
+        events = self.month.events[start:]
+        for event in events:
+            if event["kind"] == "conversion" and event["code"] in self.ceilings:
+                c = event["code"]
+                # Floor the retained limit to lots measured from the converted holding.
+                n = self.held[c]
+                q = math.floor(self.ceilings[c] * event["ratio"])
+                self.ceilings[c] = max(0, n - LOT * math.ceil((n - q) / LOT))
+        if self.track:
+            daily = self.daily[-1]
+            daily.update(
+                self.details,
+                ceilings=self.ceilings.copy(),
+                unfilled_value=math.fsum(o["value"] or 0 for o in self.orders),
+                unpriced=sum(o["value"] is None for o in self.orders),
+                exposure=daily["invested"] / daily["nav"],
+                buys=sum(e["qty"] for e in events if e["kind"] == "buy"),
+                sells=sum(e["qty"] for e in events if e["kind"] == "sell"),
+            )
+
+    @abstractmethod
+    def _rebalance(self) -> None:
+        """Translate only the previous close's information into orders."""
+
+
+class Ledger(ExecutionLedger):
+    """One account per path. Signal decisions never depend on this account's returns."""
+
+    def __init__(
+        self, tape: Tape, plans: dict[Date, Plan], key: str, case: str, *, withdraw: bool = False, track: bool = False
+    ):
+        if key not in (*BOOKS, "B") or case not in CASES:
+            raise ValueError("unknown portfolio or trading assumption")
+        super().__init__(
+            tape.market, key, case, candidate=key == "T", history=tape.history, withdraw=withdraw, track=track
+        )
+        self.plans = plans
+
+    def _plan(self) -> tuple[Plan | None, set[str] | None]:
+        current = self.plans[self.day]
+        sig = current.signal
+        if sig.day >= self.day or (self.current_index and sig.day != self.market.sessions[self.current_index - 1]):
+            raise ValueError("invalid trading clock")
+        eligible = set(sig.ranked) if sig.valid else None
+        if self.late:
+            queued = self.plans[self.market.sessions[self.current_index - 1]] if self.session else None
+            return queued if sig.valid else None, eligible
+        return current if sig.valid else None, eligible
+
+    def _trim(self, eligible: set[str]) -> tuple[dict[str, int], float]:
+        assert self.history is not None
+        kept = {c: n for c, n in self.original.items() if c in eligible}
+        if kept and self.prev_investible <= 0:
+            raise ValueError("missing investible capital")
+        weights = {c: n * self.last[c] / self.prev_investible for c, n in kept.items()}
+        vol = self.history.retained_vol(self.day, weights)
+        ratio = size(vol)
+        desired = {}
+        for c, n in kept.items():
+            limit = max(0, n - LOT * math.ceil(n * (1 - ratio) / LOT))
+            if limit < self.held.get(c, 0):
+                desired[c] = limit
+                self.reasons[c] = "risk_trim"
+        return desired, vol
 
     def _rebalance(self) -> None:
         plan, eligible = self._plan()
@@ -200,26 +257,3 @@ class Ledger(Book):
             }
             if mode != "hold":
                 self.checks.append({"day": str(self.day), **self.details})
-
-    def _close(self, payment: float | None) -> None:
-        start = len(self.month.events)
-        super()._close(payment)
-        events = self.month.events[start:]
-        for event in events:
-            if event["kind"] == "conversion" and event["code"] in self.ceilings:
-                c = event["code"]
-                # Floor the retained limit to lots measured from the converted holding.
-                n = self.held[c]
-                q = math.floor(self.ceilings[c] * event["ratio"])
-                self.ceilings[c] = max(0, n - LOT * math.ceil((n - q) / LOT))
-        if self.track:
-            daily = self.daily[-1]
-            daily.update(
-                self.details,
-                ceilings=self.ceilings.copy(),
-                unfilled_value=math.fsum(o["value"] or 0 for o in self.orders),
-                unpriced=sum(o["value"] is None for o in self.orders),
-                exposure=daily["invested"] / daily["nav"],
-                buys=sum(e["qty"] for e in events if e["kind"] == "buy"),
-                sells=sum(e["qty"] for e in events if e["kind"] == "sell"),
-            )
