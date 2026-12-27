@@ -135,20 +135,18 @@ function wallet(v:Wallet) {
   check(hash(v.seal) && v.nav>0 && near(v.nav,v.cash+v.invested+v.receivable) &&
     v.cash>=0 && v.invested>=0 && Number.isFinite(v.drawdown) && unit(v.drawdown))
 }
-function validateBook(p:Period,k:Tier,b:Book) {
-  const z = p.cases[k], v = z.stats[b]
+export function validateAccount(p:Pick<Period,'sessions'|'from'|'through'>, v:Stats, daily?:Day[]) {
   wallet(v)
   check(v.days===p.sessions && near(v.nav-300000,v.profit) && near(v.receivable,v.gross_cash-v.tax) &&
     near(v.costs,v.commission+v.slippage+v.stamp+v.transfer) && v.paid===0 && v.gap===0 &&
     [v.buys,v.sells,v.open_lots,v.blocked,v.retries].every(count) && v.buys-v.sells===v.open_lots)
-  if (k!=='standard') return
-  const daily = z.daily[b]
+  if (!daily) return
   check(daily.length===p.sessions && daily[0].day===p.from && daily[daily.length-1].day===p.through)
   let peak=300000, drawdown=0
   for (const [i,d] of daily.entries()) {
     wallet(d)
     peak=Math.max(peak,d.nav)
-    check(d.day===z.daily.A[i].day && date(d.day) && d.day>(daily[i-1]?.day??'') &&
+    check(date(d.day) && d.day>(daily[i-1]?.day??'') &&
       d.previous===(daily[i-1]?.seal??null) && near(d.opening,daily[i-1]?.nav??300000) && d.paid===0 &&
       near(d.drawdown,1-d.nav/peak) && near(d.exposure,d.invested/d.nav) &&
       near(d.invested,sum(Object.values(d.positions).map(([n,price])=>Math.round(n*price*100)/100))))
@@ -159,7 +157,10 @@ function validateBook(p:Period,k:Tier,b:Book) {
 }
 function validateCase(p:Period,k:Tier) {
   const z = p.cases[k], e = z.economics, { A,M } = z.stats
-  for (const b of books) validateBook(p,k,b)
+  for (const b of books) {
+    if (k==='standard') check(Array.isArray(z.daily[b]) && z.daily[b].every((d,i)=>d.day===z.daily.A[i].day))
+    validateAccount(p,z.stats[b],k==='standard'?z.daily[b]:undefined)
+  }
   const complete = z.months.filter(m=>m.complete)
   check(e.months===complete.length && e.months>=12 && z.windows.length===e.months-11 &&
     near(e.active,A.profit) && near(e.reference,M.profit) && near(e.spread,A.nav-M.nav) &&
