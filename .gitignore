@@ -64,6 +64,13 @@ ashare-persistence*.html
 persistence-study-*/
 persistence-study-*.zip
 persistence-study-*.zip.sha256
+.ashare-rotation/
+rotation-*.json.gz
+rotation.json.gz
+ashare-rotation*.html
+rotation-study-*/
+rotation-study-*.zip
+rotation-study-*.zip.sha256
 
 # Python environments, builds and test caches
 .venv/

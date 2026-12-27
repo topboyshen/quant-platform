@@ -83,6 +83,8 @@ GUIDES = (
     "research/LEADERS-GUIDE.md",
     "research/PERSISTENCE.md",
     "research/PERSISTENCE-GUIDE.md",
+    "research/ROTATION.md",
+    "research/ROTATION-GUIDE.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
 )
@@ -157,6 +159,13 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
         "persistence-study-local/forecasts.csv",
         "persistence-study-local.zip",
         "persistence-study-local.zip.sha256",
+        ".ashare-rotation/persistence/persistence.json.gz",
+        "rotation-example.json.gz",
+        "rotation.json.gz",
+        "ashare-rotation.html",
+        "rotation-study-local/forecasts.csv",
+        "rotation-study-local.zip",
+        "rotation-study-local.zip.sha256",
         "web/workbench/.env",
         "web/workbench/private.key",
         "web/workbench/example.db",
@@ -184,6 +193,8 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
         "app/frontend/src/main.ts",
         "app/frontend/src/views/research/persistence.ts",
         "app/backend/qp/research/persistence/study.py",
+        "app/frontend/src/views/research/rotation.ts",
+        "app/backend/qp/research/rotation/study.py",
     }
     result = subprocess.run(
         ["git", "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "--stdin"],

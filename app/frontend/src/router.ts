@@ -43,6 +43,7 @@ export const router = createRouter({
             { path: 'industry', name: 'research-industry', component: () => import('./views/research/IndustryStudy.vue') },
             { path: 'leaders', name: 'research-leaders', component: () => import('./views/research/LeadersStudy.vue') },
             { path: 'persistence', name: 'research-persistence', component: () => import('./views/research/PersistenceStudy.vue') },
+            { path: 'rotation', name: 'research-rotation', component: () => import('./views/research/RotationStudy.vue') },
             { path: 'ai', name: 'research-ai', component: () => import('./views/research/Ai.vue') },
             { path: 'projects', name: 'research-projects', component: () => import('./views/research/Projects.vue') },
             { path: 'etf-score', name: 'research-etf-score',
