@@ -71,6 +71,13 @@ ashare-rotation*.html
 rotation-study-*/
 rotation-study-*.zip
 rotation-study-*.zip.sha256
+.ashare-restart/
+restart-*.json.gz
+restart.json.gz
+ashare-restart*.html
+restart-study-*/
+restart-study-*.zip
+restart-study-*.zip.sha256
 
 # Python environments, builds and test caches
 .venv/
