@@ -8,6 +8,7 @@ from dataclasses import replace
 import pytest
 
 from qp.research.personal.market import Bar, Date, Market
+from qp.research.personal.report import Row
 from qp.research.trend.account import BOOKS, Ledger
 from qp.research.trend.signals import BENCH, Tape, digest, observe
 
@@ -244,7 +245,7 @@ def test_equal_basket_base_and_cost_date_impact():
     dates = [{"day": str(d), "nav": 100 + d} for d in range(1, 42)]
     factors = periods(dates, dates, [{"through": "10", "complete": True}, {"through": "30", "complete": False}])
     assert len(factors) == 2 and factors[0][2] == pytest.approx(120 / 110) and factors[1][2] == 0
-    cases = {
+    cases: dict[str, Row] = {
         c: {"economics": {"spread": -1}, "stats": {"T": {"drawdown": 0.14}, "M": {"drawdown": 0.15}}}
         for c in ("standard", "double", "adverse")
     }
