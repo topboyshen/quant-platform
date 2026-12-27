@@ -12,6 +12,7 @@
       <n-tab name="persistence">持续与衰竭</n-tab>
       <n-tab name="rotation">退潮与回调</n-tab>
       <n-tab name="restart">二次启动</n-tab>
+      <n-tab name="precursor">启动前兆</n-tab>
       <n-tab name="ai">AI 分析</n-tab>
       <n-tab name="projects">研究项目</n-tab>
       <n-tab name="etf-score">ETF 评分</n-tab>

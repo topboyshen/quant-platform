@@ -15,6 +15,7 @@
     "export:persistence": "node scripts/export-research.mjs persistence",
     "export:rotation": "node scripts/export-research.mjs rotation",
     "export:restart": "node scripts/export-research.mjs restart",
+    "export:precursor": "node scripts/export-research.mjs precursor",
     "preview": "vite preview",
     "smoke": "node e2e/smoke.mjs",
     "acceptance": "node e2e/acceptance.mjs",
