@@ -116,6 +116,7 @@ onMounted(() => { void read(props.embedded) })
           <div><span>等修复账户 S 净盈亏</span><strong>{{ signed(base.stats.S.profit, 2) }} 元</strong></div>
         </div>
         <p>两账都等到第 11 日开盘。W 买全部初筛通过的回调股，S 只买行业已修复的。上方固定按原分配、本金 30 万元、标准交易费用、零新增开支计算，全程不提款。三项任一非正即停止。</p>
+        <p v-if="base.equal.W.overlap">同额净差由两部分组成。费用前的收益差为 {{ signed(base.equal.W.matched + base.equal.W.fees - base.equal.W.A_fees, 2) }} 元，交易费用差对 S 的贡献为 {{ signed(base.equal.W.A_fees - base.equal.W.fees, 2) }} 元。共同本金占比 {{ pct(base.equal.W.overlap) }}。</p>
       </section>
       <nav class="ls-switch" aria-label="研究主题">
         <button v-for="(name, i) in pages" :key="name" :aria-pressed="page === i" @click="page = i">{{ name }}</button>
@@ -258,7 +259,12 @@ onMounted(() => { void read(props.embedded) })
             <div><small>未匹配项</small><strong>{{ signed(matched.unmatched) }} 元</strong></div>
             <div><small>共同本金占比</small><strong>{{ pct(matched.overlap) }}</strong></div>
           </div>
-          <p>隔夜和日内分别按双方较小本金缩放收益，保留各自全额交易费用。若无共同本金，无法比较共同持仓的收益。同额核算仍有行业和风险差异。</p>
+          <div class="ls-after" data-testid="fee-bridge">
+            <b v-if="matched.overlap">同额费用前收益差 {{ signed(matched.matched + matched.fees - matched.A_fees, 2) }} 元 · 费用差贡献 {{ signed(matched.A_fees - matched.fees, 2) }} 元</b>
+            <b v-else>没有共同本金，无法比较费用前收益。</b>
+            <span>交易费用合计，S 为 {{ money(matched.fees, 2) }} 元，{{ reference }} 为 {{ money(matched.A_fees, 2) }} 元。</span>
+            <span>隔夜和日内分别按双方较小本金缩放收益，保留各自全额交易费用。同额核算仍有行业和风险差异。</span>
+          </div>
         </section>
         <section class="ls-card">
           <h2>六本独立账户 · 标准费用</h2>

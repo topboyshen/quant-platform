@@ -164,6 +164,8 @@ it('hides outcomes on each change, switches cost scenarios and clears old data a
     await click('账户比较')
     await w.get('select[aria-label="对照账户"]').setValue('I')
     expect(w.text()).toContain('S − I')
+    expect(w.get('[data-testid=fee-bridge]').text()).toContain('没有共同本金')
+    expect(w.get('[data-testid=fee-bridge]').text()).toContain('I 为 0.00 元')
     await w.get('input[type=range]').setValue('0')
     expect(w.get('input[type=range]').attributes('aria-valuetext')).toBe('2020-01-02')
     await click('开支与提款')
