@@ -36,8 +36,10 @@ const covered = computed(() => bands.reduce((sum, b) => sum + props.plan[b].cove
 <template>
   <main class="qp-publication">
     <div class="pub-row">
-      <router-link to="/research/results">← 十三阶段研究成果</router-link>
+      <router-link to="/research/next">← 下一交易日怎么做</router-link>
+      <router-link to="/research/results">十三项研究简明版</router-link>
       <div class="pub-links">
+        <a :href="base + 'guide.pdf'" target="_blank" rel="noopener">先看一页说明</a>
         <a :href="base + 'combined.pdf'" target="_blank" rel="noopener">方案 PDF</a>
         <a :href="base + 'combined.xlsx'" download>下载可调成本核算表</a>
       </div>
@@ -46,7 +48,7 @@ const covered = computed(() => bands.reduce((sum, b) => sum + props.plan[b].cove
       <h1>30 万元组合</h1>
       <span class="pub-status">历史模拟 · 未接入实盘</span>
     </div>
-    <p>等额组合的结果分为两段。{{ data.conclusion }}</p>
+    <p>{{ data.conclusion }} 先用模拟账户跟踪。要换成你的成本，下载核算表，只改「费用试算」里的 B4 到 B7。</p>
     <div ref="controls" class="pub-row">
       <div class="pub-options" aria-label="选择独立历史时段">
         <button v-for="b in bands" :key="b" :aria-pressed="band === b" @click="band = b">{{ periods[b] }}</button>
@@ -68,12 +70,13 @@ const covered = computed(() => bands.reduce((sum, b) => sum + props.plan[b].cove
       <div class="pub-summary">
         <div>扣费后净盈亏（元）<strong :class="account.net > 0 ? 'pub-plus' : 'pub-minus'">{{ gain(account.net) }}</strong></div>
         <div>最大回撤<strong>{{ pct(account.dd) }}</strong></div>
-        <div>峰谷减少（元）<strong>{{ money(account.drop) }}</strong></div>
+        <div>从高点跌了（元）<strong>{{ money(account.drop) }}</strong></div>
         <div>年化收益率<strong>{{ pct(account.cagr) }}</strong></div>
       </div>
       <p>按经济净值计算，含时间成本。期末经济净值 {{ money(account.economic) }} 元。
         {{ account.months }} 个完整月中 {{ account.wins }} 个月盈利，月盈亏中位数 {{ gain(account.med_month) }} 元。</p>
     </section>
+    <p class="pub-caption">最大回撤指从一个高点到之后低点跌得最深的百分比。历史跌幅无法限定未来风险。</p>
     <div class="pub-split">
       <AccountCurve :account="account" :dates="period.dates" />
       <section class="pub-panel">
@@ -111,13 +114,15 @@ const covered = computed(() => bands.reduce((sum, b) => sum + props.plan[b].cove
     </div>
     <section class="pub-panel">
       <h2>等额组合与单做 ETF 动量</h2>
-      <p v-for="b in bands" :key="b">{{ periods[b] }}按相同开支，等额组合净盈亏比单做 ETF 动量
+      <p v-for="b in bands" :key="b">{{ periods[b] }}按相同开支，等额组合与单做 ETF 动量的净盈亏差为
         <b>{{ gain(scenario('core',b).net - scenario('fund',b).net) }} 元</b>，
         最大回撤分别为 {{ pct(scenario('core',b).dd) }} 和 {{ pct(scenario('fund',b).dd) }}，
         平均仓位分别为 {{ pct(scenario('core',b).mean_invested) }} 和 {{ pct(scenario('fund',b).mean_invested) }}。</p>
     </section>
     <section class="pub-panel">
       <h2>两段历史并排比较</h2>
+      <details>
+        <summary>展开全部 24 个情景</summary>
       <p class="pub-caption">各期独立以 30 万元起算。下表列出扣费后净盈亏和最大回撤，点击情景可切换上方曲线。资金比例为期初交易本金占比。</p>
       <table>
         <thead><tr><th>情景</th><th v-for="b in bands" :key="b">{{ periods[b] }}（元）</th></tr></thead>
@@ -132,6 +137,7 @@ const covered = computed(() => bands.reduce((sum, b) => sum + props.plan[b].cove
           </tr>
         </tbody>
       </table>
+      </details>
       <p class="pub-caption">对照与压力测试用于检查结果是否稳定。这里没有按事后盈利重新挑选组合。</p>
     </section>
     <section class="pub-panel">

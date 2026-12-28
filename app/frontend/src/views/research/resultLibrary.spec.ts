@@ -6,8 +6,8 @@ const signal = new AbortController().signal
 function index(): Catalog {
   return {
     version: 1, combined: digest, conclusion: 'sample', assumptions: 'example', mechanics: 'example',
-    highlights: bands.map(band => ({ band, start: 'a', end: 'b', net: 0, drop: 0, dd: 0 })),
-    stages: stages.map(slug => ({ slug, title: slug, sha256: digest, value: '1', metric: 'm', finding: 'f' })),
+    highlights: bands.map(band => ({ band, start: 'a', end: 'b', net: 0, drop: 0, dd: 0, cashDrop: 0, fundNet: 0, covered: 1, windows: 1 })),
+    stages: stages.map(slug => ({ slug, title: slug, sha256: digest, value: '1', metric: 'm', finding: 'f', action: 'note' })),
   }
 }
 function mockBody(data: unknown, status = 200) {
@@ -19,7 +19,7 @@ function mockPlan() {
   const period = () => ({
     dates: ['a', 'b'], count: 1, gap: 0, covered: 1,
     scenarios: Object.keys(models).map(model => ({
-      model, start: 'a', end: 'b', n: 2, net: 0, drop: 0, dd: 0, etf: 150000, stocks: 150000,
+      model, start: 'a', end: 'b', n: 2, net: 0, drop: 0, dd: 0, account_drop: 0, etf: 150000, stocks: 150000,
       reserve: 0, gross: 0, frictions: 0, overhead: 0, time_cost: 0, economic: 300000, curve: [300000, 300000],
     })),
   })

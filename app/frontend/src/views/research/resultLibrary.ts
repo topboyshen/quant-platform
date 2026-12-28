@@ -22,11 +22,11 @@ export interface Snapshot {
   start: string; end: string; net: number; dd: number; drop: number
 }
 export interface Stage {
-  slug: string; title: string; value: string; metric: string; finding: string; sha256: string
+  slug: string; title: string; value: string; metric: string; finding: string; action: string; sha256: string
 }
 export interface Catalog {
   conclusion: string; assumptions: string; mechanics: string
-  version: number; stages: Stage[]; highlights: (Snapshot & { band: Band })[]; combined: string
+  version: number; stages: Stage[]; highlights: (Snapshot & { band: Band; cashDrop: number; fundNet: number; windows: number; covered: number })[]; combined: string
 }
 export interface Scenario extends Snapshot {
   model: Model; n: number; months: number; wealth: number; economic: number; cagr: number
@@ -63,10 +63,10 @@ export async function catalog(signal: AbortSignal): Promise<Catalog> {
   const hash = /^[0-9a-f]{64}$/
   ensure([data.conclusion, data.assumptions, data.mechanics].every(t => typeof t === 'string' && t.trim().length))
   ensure(data.version === 1 && hash.test(data.combined) && data.stages.length === stages.length
-    && stages.every((s, i) => data.stages[i].slug === s && hash.test(data.stages[i].sha256))
+    && stages.every((s, i) => data.stages[i].slug === s && !!data.stages[i].action && hash.test(data.stages[i].sha256))
     && data.highlights.length === 2 && bands.every((b, i) => {
       const h = data.highlights[i]
-      return h.band === b && [h.net, h.dd, h.drop].every(Number.isFinite)
+      return h.band === b && [h.net, h.dd, h.drop, h.cashDrop, h.fundNet, h.windows, h.covered].every(Number.isFinite)
     }))
   return data
 }
@@ -94,7 +94,9 @@ export async function portfolio(data: Catalog, signal: AbortSignal): Promise<Por
         && s.etf + s.stocks + s.reserve === 300000 && Math.abs(s.economic - 300000 - s.net) < .001
         && Math.abs(s.gross - s.frictions - s.overhead - s.time_cost - s.net) < .01
         && Math.abs(s.economic - s.curve[s.n - 1]) < .001)
-      if (s.model === 'core') ensure(s.net === h.net && s.dd === h.dd && s.drop === h.drop)
+      if (s.model === 'core') ensure(s.net === h.net && s.dd === h.dd && s.drop === h.drop
+        && s.account_drop === h.cashDrop && count === h.windows && covered === h.covered)
+      if (s.model === 'fund') ensure(s.net === h.fundNet)
     }
   }
   return plan

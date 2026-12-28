@@ -217,6 +217,14 @@ def copy_docs(folder, slug, dest):
 
 
 def build(config, dest):
+    for name, magic in [("guide.pdf", b"%PDF-"), ("practice.xlsx", b"PK\x03\x04")]:
+        src = config["handouts"][name]
+        data = Path(src["path"]).read_bytes()
+        require(
+            digest(data) == src["sha256"] and data.startswith(magic),
+            "unreviewed handout",
+        )
+        (dest / name).write_bytes(data)
     stages = []
     for slug, item in zip(STAGES, config["stages"], strict=True):
         require(item["slug"] == slug, "stage order")
@@ -237,7 +245,15 @@ def build(config, dest):
         stages.append(
             {
                 k: item[k]
-                for k in ("slug", "title", "value", "metric", "finding", "sha256")
+                for k in (
+                    "slug",
+                    "title",
+                    "value",
+                    "metric",
+                    "finding",
+                    "action",
+                    "sha256",
+                )
             }
         )
     folder = Path(config["combined"])
@@ -259,6 +275,12 @@ def build(config, dest):
                 "net": core["net"],
                 "dd": core["dd"],
                 "drop": core["drop"],
+                "cashDrop": core["account_drop"],
+                "fundNet": next(
+                    s["net"] for s in period["scenarios"] if s["model"] == "fund"
+                ),
+                "windows": period["count"],
+                "covered": period["covered"],
             }
         )
     save(

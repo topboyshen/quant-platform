@@ -2,6 +2,7 @@
   <n-space vertical size="large">
     <n-h2 style="margin: 0">研究</n-h2>
     <n-tabs type="line" :value="active" @update:value="go">
+      <n-tab name="next">下一交易日</n-tab>
       <n-tab name="results">成果总览</n-tab>
       <n-tab name="combined">30 万元组合</n-tab>
       <n-tab name="backtests">回测</n-tab>

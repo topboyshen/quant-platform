@@ -59,6 +59,7 @@ onBeforeUnmount(() => controller.abort())
         {{ index === 12 ? '看组合' : '下一阶段' }} →
       </router-link>
     </div>
+    <p v-if="entry && bindings" class="qp-publication pub-takeaway">{{ entry.action }}</p>
     <div v-if="error" class="qp-publication pub-state" role="alert">
       {{ error }} <button @click="load">重新读取</button>
       <router-link v-if="index < 0" to="/research/trend?local=1">读取本机报告</router-link>
