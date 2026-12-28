@@ -1,0 +1,293 @@
+#!/usr/bin/env python3
+"""Publish a minimal read-only library from verified private study directories.
+
+Run unprivileged. Neither the input directories nor their contents go in Git.
+"""
+
+import argparse
+import csv
+import gzip
+import hashlib
+import io
+import json
+import math
+import statistics
+import tempfile
+from pathlib import Path
+
+STAGES = [
+    "trend",
+    "industry",
+    "leaders",
+    "persistence",
+    "rotation",
+    "restart",
+    "precursor",
+    "relay",
+    "horizon",
+    "capture",
+    "rebound",
+    "patience",
+    "competition",
+]
+MODELS = [
+    "core",
+    "w30",
+    "w70",
+    "fund",
+    "picks",
+    "hold",
+    "peers",
+    "erR",
+    "erM",
+    "equal",
+    "Mr",
+    "Er",
+    "R",
+    "L",
+    "double",
+    "adverse",
+    "delay",
+    "lag_all",
+    "pure",
+    "m100",
+    "m500",
+    "m1000",
+    "m2000",
+    "outside",
+]
+BANDS = {"recent": 21, "early": 23}
+FIELDS = [
+    "model",
+    "start",
+    "end",
+    "n",
+    "months",
+    "net",
+    "wealth",
+    "economic",
+    "dd",
+    "drop",
+    "cagr",
+    "peak",
+    "trough",
+    "recovery",
+    "account_dd",
+    "account_drop",
+    "etf",
+    "stocks",
+    "reserve",
+    "gross",
+    "frictions",
+    "overhead",
+    "time_cost",
+    "etf_gain",
+    "stock_gain",
+    "initial",
+    "monthly",
+    "med_month",
+    "wins",
+    "mean_invested",
+    "due",
+    "stock_commission",
+    "stock_stamp",
+    "stock_transfer",
+    "stock_tax",
+    "stock_slippage",
+    "etf_comm",
+    "etf_slip",
+]
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def source(folder, name):
+    manifest = (folder / "SHA256SUMS").read_text(encoding="utf-8").splitlines()
+    path = folder / name
+    require(path.resolve().is_relative_to(folder.resolve()), "unexpected source path")
+    data = path.read_bytes()
+    require(
+        data and manifest.count(f"{digest(data)}  {name}") == 1,
+        f"checksum mismatch: {name}",
+    )
+    return data
+
+
+def save(folder, name, content):
+    data = json.dumps(
+        content, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode()
+    (folder / name).write_bytes(data)
+    return digest(data)
+
+
+def csv_rows(folder, name):
+    data = source(folder, "results/" + name + ".csv")
+    return csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
+
+
+def check_path(row, days):
+    model = row["model"]
+    require(row["etf"] + row["stocks"] + row["reserve"] == 300000, model)
+    require(
+        abs(
+            row["gross"]
+            - row["frictions"]
+            - row["overhead"]
+            - row["time_cost"]
+            - row["net"]
+        )
+        < 0.01,
+        "costs: " + model,
+    )
+    dates = [d for d, _, _ in days]
+    require(len(days) == row["n"] and dates == sorted(set(dates)), "calendar: " + model)
+    require(dates[0] == row["start"] and dates[-1] == row["end"], "period: " + model)
+    require(abs(days[-1][1] - 300000 - row["net"]) < 0.001, "net: " + model)
+    for index, metric, drop in [(1, "dd", "drop"), (2, "account_dd", "account_drop")]:
+        peak = 300000
+        worst, amount = 0, 0
+        for point in days:
+            value = point[index]
+            peak = max(peak, value)
+            if 1 - value / peak > worst:
+                worst, amount = 1 - value / peak, peak - value
+        require(math.isclose(worst, row[metric], abs_tol=1e-10), metric + ": " + model)
+        require(math.isclose(amount, row[drop], abs_tol=0.001), drop + ": " + model)
+
+
+def portfolio(folder):
+    rows = json.loads(source(folder, "results/full.json"))
+    models = {(r["band"], r["model"]): r for r in rows}
+    require(len(rows) == len(models) == len(BANDS) * len(MODELS), "scenario count")
+    paths = {k: [] for k in models}
+    for r in csv_rows(folder, "daily"):
+        paths[r["band"], r["model"]].append(
+            (r["day"], float(r["economic"]), float(r["wealth"]))
+        )
+    windows = list(csv_rows(folder, "windows"))
+    require(len(windows) == sum(BANDS.values()), "window count")
+    output = {}
+    for band, count in BANDS.items():
+        trials = [r for r in windows if r["band"] == band]
+        require(
+            len(trials) == len({r["start"] for r in trials}) == count,
+            "duplicate windows",
+        )
+        gaps = [float(r["gap"]) for r in trials]
+        require(
+            all(
+                abs(float(r["paid"]) + g - 360000) < 0.01
+                for r, g in zip(trials, gaps, strict=True)
+            ),
+            "withdrawal reconciliation",
+        )
+        dates = [x[0] for x in paths[band, "core"]]
+        scenarios = []
+        for name in MODELS:
+            row, days = models[band, name], paths[band, name]
+            check_path(row, days)
+            require([x[0] for x in days] == dates, "unaligned calendar")
+            item = {key: row[key] for key in FIELDS}
+            item["curve"] = [round(x[1], 4) for x in days]
+            scenarios.append(item)
+        output[band] = {
+            "dates": dates,
+            "scenarios": scenarios,
+            "count": count,
+            "covered": sum(x < 0.005 for x in gaps),
+            "gap": statistics.median(gaps),
+        }
+    return output
+
+
+def copy_docs(folder, slug, dest):
+    for suffix, magic in [("pdf", b"%PDF-"), ("xlsx", b"PK\x03\x04")]:
+        (path,) = folder.glob("*." + suffix)
+        data = source(folder, path.name)
+        require(data.startswith(magic), path.name)
+        (dest / f"{slug}.{suffix}").write_bytes(data)
+
+
+def build(config, dest):
+    stages = []
+    for slug, item in zip(STAGES, config["stages"], strict=True):
+        require(item["slug"] == slug, "stage order")
+        folder = Path(item["folder"])
+        require(
+            digest((folder / "SHA256SUMS").read_bytes()) == item["manifest"],
+            "unreviewed study",
+        )
+        sha = item["sha256"]
+        data = source(folder, f"{slug}-{sha}.json.gz")
+        require(digest(data) == sha and len(data) <= 32000000, "unreviewed archive")
+        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+            raw = stream.read(96000001)
+        require(len(raw) <= 96000000, "oversized study")
+        require(json.loads(raw)["format"] == f"qp.{slug}.v1", "study format")
+        (dest / (slug + ".json.gz")).write_bytes(data)
+        copy_docs(folder, slug, dest)
+        stages.append(
+            {
+                k: item[k]
+                for k in ("slug", "title", "value", "metric", "finding", "sha256")
+            }
+        )
+    folder = Path(config["combined"])
+    require(
+        digest((folder / "SHA256SUMS").read_bytes()) == config["combinedSha256"],
+        "unreviewed combined plan",
+    )
+    copy_docs(folder, "combined", dest)
+    results = portfolio(folder)
+    sha = save(dest, "combined.json", results)
+    highlights = []
+    for key, period in results.items():
+        core = period["scenarios"][0]
+        highlights.append(
+            {
+                "band": key,
+                "start": core["start"],
+                "end": core["end"],
+                "net": core["net"],
+                "dd": core["dd"],
+                "drop": core["drop"],
+            }
+        )
+    save(
+        dest,
+        "catalog.json",
+        {
+            "version": 1,
+            "stages": stages,
+            "combined": sha,
+            "highlights": highlights,
+            "conclusion": config["conclusion"],
+            "assumptions": config["assumptions"],
+            "mechanics": config["mechanics"],
+        },
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    require(not args.output.exists(), "use a fresh target")
+    with tempfile.TemporaryDirectory(dir=args.output.parent) as tmp:
+        dest = Path(tmp) / "reports"
+        dest.mkdir()
+        build(json.loads(args.config.read_text(encoding="utf-8")), dest)
+        dest.rename(args.output)
+
+
+if __name__ == "__main__":
+    main()

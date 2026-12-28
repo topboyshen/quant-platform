@@ -2,6 +2,8 @@
   <n-space vertical size="large">
     <n-h2 style="margin: 0">研究</n-h2>
     <n-tabs type="line" :value="active" @update:value="go">
+      <n-tab name="results">成果总览</n-tab>
+      <n-tab name="combined">30 万元组合</n-tab>
       <n-tab name="backtests">回测</n-tab>
       <n-tab name="account">个人月结</n-tab>
       <n-tab name="sources">收益来源</n-tab>
@@ -23,16 +25,28 @@
       <n-tab name="projects">研究项目</n-tab>
       <n-tab name="etf-score">ETF 评分</n-tab>
     </n-tabs>
-    <router-view :key="route.fullPath" />
+    <router-view v-slot="{ Component }" :key="route.fullPath">
+      <ResearchPublication v-if="published" :name="active">
+        <template #default="{ bindings }"><component :is="Component" v-bind="bindings" /></template>
+      </ResearchPublication>
+      <template v-else>
+        <router-link v-if="stages.includes(active)" :to="route.path">← 返回站点报告</router-link>
+        <component :is="Component" />
+      </template>
+    </router-view>
   </n-space>
 </template>
 <script setup lang="ts">
 import { computed } from 'vue'
+import ResearchPublication from './ResearchPublication.vue'
+import { stages } from './resultLibrary'
 import { useRoute, useRouter } from 'vue-router'
 import { NH2, NSpace, NTab, NTabs } from 'naive-ui'
 
 const route = useRoute()
 const router = useRouter()
 const active = computed(() => String(route.name || 'research-backtests').replace('research-', ''))
+const published = computed(() => ['results', 'combined'].includes(active.value)
+  || (stages.includes(active.value) && route.query.local !== '1'))
 function go(name: string) { router.push({ name: `research-${name}` }) }
 </script>
