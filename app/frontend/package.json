@@ -21,6 +21,7 @@
     "export:capture": "node scripts/export-research.mjs capture",
     "export:rebound": "node scripts/export-research.mjs rebound",
     "export:patience": "node scripts/export-research.mjs patience",
+    "export:competition": "node scripts/export-research.mjs competition",
     "preview": "vite preview",
     "smoke": "node e2e/smoke.mjs",
     "acceptance": "node e2e/acceptance.mjs",

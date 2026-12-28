@@ -207,7 +207,7 @@ def test_gates_never_authorize(profit, spread, matched, stopped):
     assert v["status"] == ("stop" if stopped else "insufficient")
 
 
-def test_ten_generations_of_cash_and_rejected_corruption(tmp_path, monkeypatch):
+def rebound_fixture(tmp_path, monkeypatch):
     for module, key, n in (
         (inference, "RANDOM_BOOKS", 7),
         (inference, "DRAWS", 110),
@@ -255,7 +255,12 @@ def test_ten_generations_of_cash_and_rejected_corruption(tmp_path, monkeypatch):
     parent = rebound_dir / write_rebound(
         build_rebound(tape, {}, root, parent, sha(parent), sha(sdir / "trades.csv")), rebound_dir, True
     )
-    sdir = rebound_dir
+    return tape, root, parent, pin
+
+
+def test_ten_generations_of_cash_and_rejected_corruption(tmp_path, monkeypatch):
+    tape, root, parent, pin = rebound_fixture(tmp_path, monkeypatch)
+    sdir = parent.parent
     with pytest.raises(ValueError, match="changed parent"):
         build(tape, {}, root, parent, "0" * 64, sha(sdir / "trades.csv"))
     with pytest.raises(ValueError, match="trade archive"):
