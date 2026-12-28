@@ -17,6 +17,7 @@
     "export:restart": "node scripts/export-research.mjs restart",
     "export:precursor": "node scripts/export-research.mjs precursor",
     "export:relay": "node scripts/export-research.mjs relay",
+    "export:horizon": "node scripts/export-research.mjs horizon",
     "preview": "vite preview",
     "smoke": "node e2e/smoke.mjs",
     "acceptance": "node e2e/acceptance.mjs",

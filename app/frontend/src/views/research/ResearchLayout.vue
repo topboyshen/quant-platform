@@ -14,6 +14,7 @@
       <n-tab name="restart">二次启动</n-tab>
       <n-tab name="precursor">启动前兆</n-tab>
       <n-tab name="relay">领涨接力</n-tab>
+      <n-tab name="horizon">持有与退出</n-tab>
       <n-tab name="ai">AI 分析</n-tab>
       <n-tab name="projects">研究项目</n-tab>
       <n-tab name="etf-score">ETF 评分</n-tab>
