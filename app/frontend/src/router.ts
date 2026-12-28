@@ -49,6 +49,7 @@ export const router = createRouter({
             { path: 'relay', name: 'research-relay', component: () => import('./views/research/RelayStudy.vue') },
             { path: 'horizon', name: 'research-horizon', component: () => import('./views/research/HorizonStudy.vue') },
             { path: 'capture', name: 'research-capture', component: () => import('./views/research/CaptureStudy.vue') },
+            { path: 'rebound', name: 'research-rebound', component: () => import('./views/research/ReboundStudy.vue') },
             { path: 'ai', name: 'research-ai', component: () => import('./views/research/Ai.vue') },
             { path: 'projects', name: 'research-projects', component: () => import('./views/research/Projects.vue') },
             { path: 'etf-score', name: 'research-etf-score',
