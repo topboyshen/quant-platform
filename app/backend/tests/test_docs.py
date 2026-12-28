@@ -93,6 +93,8 @@ GUIDES = (
     "research/RELAY-GUIDE.md",
     "research/HORIZON.md",
     "research/HORIZON-GUIDE.md",
+    "research/CAPTURE.md",
+    "research/CAPTURE-GUIDE.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
 )
