@@ -15,6 +15,7 @@
 | 排查任务或告警 | [同日上游检查](JOB-GATES.md) · [告警规则](ALERT-RULES.md) · [已知限制](KNOWN-LIMITATIONS.md) | 从 `ops.job_run` 找到任务及上游运行，再核对实际消费的文件和数据日期。 |
 | 排查行情、信号或结算 | [Qlib 交接](QLIB-INCREMENTAL-VERIFICATION.md) · [记录链与影子结算](CHAIN-SHADOW-RUNBOOK.md) · [收益解释](OUTCOME-EXPLAINABILITY-2026-12-06.md) | 核对行情来源、交易日、决策归属及生效修订。 |
 | 核对报告与通知 | [投递状态](NOTIFY-DELIVERY-STATES-2026-12-06.md) · [真实通知开关](M4-LIVE-RUNBOOK.md) · [Telegram 出口](TELEGRAM-EGRESS-HA.md) | 区分任务完成、消息入队与送达。测试环境也可能启用真实投递。 |
+| 查看次日信号与研究报告 | [个人研究网页与会话核验](RESEARCH-LIBRARY.md) | 核对收盘记录、信号去重、模拟账与私有附件。 |
 | 评估策略 | [轮动影子](C13-ROTATION-SHADOW-RUNBOOK.md) · [归因显著性](ATTRIBUTION-SIGNIFICANCE.md) · [策略上线门禁](SIGNAL-GO-LIVE-GATE.md) | 区分信号覆盖与成熟样本。门禁只读，测试发布、通知送达、影子命中或门禁通过均不授予实盘权限。 |
 
 ### 配置与实现

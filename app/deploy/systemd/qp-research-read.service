@@ -1,0 +1,35 @@
+[Unit]
+Description=Quant research web view of scheduled evidence (read only)
+After=postgresql.service
+
+[Service]
+Type=simple
+User=qp
+Group=www-data
+WorkingDirectory=/opt/qp/current/backend
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment="PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=8000"
+Environment=QP_DATABASE_URL=postgresql+psycopg:///qp
+RuntimeDirectory=qp-research-read
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/opt/qp/current/venv/bin/python -B -m uvicorn qp_research_read:app --app-dir /opt/qp-research-web/published/reader --uds /run/qp-research-read/session.sock --workers 1 --no-proxy-headers --no-access-log --no-server-header
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+MemoryMax=300M
+
+[Install]
+WantedBy=multi-user.target
