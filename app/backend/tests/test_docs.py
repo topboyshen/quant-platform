@@ -97,6 +97,8 @@ GUIDES = (
     "research/CAPTURE-GUIDE.md",
     "research/REBOUND.md",
     "research/REBOUND-GUIDE.md",
+    "research/PATIENCE.md",
+    "research/PATIENCE-GUIDE.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
 )

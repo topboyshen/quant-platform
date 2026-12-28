@@ -20,6 +20,7 @@
     "export:horizon": "node scripts/export-research.mjs horizon",
     "export:capture": "node scripts/export-research.mjs capture",
     "export:rebound": "node scripts/export-research.mjs rebound",
+    "export:patience": "node scripts/export-research.mjs patience",
     "preview": "vite preview",
     "smoke": "node e2e/smoke.mjs",
     "acceptance": "node e2e/acceptance.mjs",
