@@ -30,3 +30,22 @@ it('does not treat a missing calendar or waiting run as an empty list of verifie
     expect(verifyBrief({ ...sample(), state }).state).toBe(state)
   }
 })
+
+it('expires old observations at the exchange close and checks the local timestamp', () => {
+  const b = sample()
+  expect(verifyBrief({ ...b, as_of: '2025-01-07T14:59:59+08:00' }).state).toBe('checked')
+  for (const as_of of ['2025-01-07T15:00:00+08:00', '2025-01-06T14:59:59+08:00', '2025-01-07T02:00:00Z']) {
+    expect(() => verifyBrief({ ...b, as_of })).toThrow()
+  }
+  expect(() => verifyBrief({ ...b, for_day: '2025-02-29' })).toThrow()
+})
+it('allows two different triggers in one decision but rejects a duplicated trigger or a false zero', () => {
+  const b = sample(), s = b.watch[0]
+  const two = { ...b, decisions: 1, watch: [s, { ...s, kind: 'trend' }] }
+  expect(verifyBrief(two).state).toBe('checked')
+  expect(() => verifyBrief({ ...two, watch: [s, s] })).toThrow()
+  expect(() => verifyBrief({ ...b, mean_excess: 0 })).toThrow()
+  expect(() => verifyBrief({ ...b, mature: 2, gate: 'PASS', blocked: [] })).toThrow()
+  expect(verifyBrief({ ...b, mature: 2, mean_excess: 0.01, median_excess: 0.01, win_rate: 0.5,
+    gate: 'PASS', blocked: [] }).state).toBe('checked')
+})

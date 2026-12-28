@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../../api/client'
 import { setAuthed } from '../../router'
 import { briefCounts, briefSummary, verifyBrief, type Brief } from './nextSession'
+import TradeCosts from './TradeCosts.vue'
 import { base, pct } from './resultLibrary'
 
 const route = useRoute(), router = useRouter()
@@ -75,14 +76,15 @@ onBeforeUnmount(() => {
             <span class="check-tag">只读 · 不下单</span>
           </div>
           <h2 data-testid="next-decision">{{ briefSummary(checked) }}</h2>
-          <p v-if="!counts.fresh && counts.repeats">这次没有新信号。下面 {{ counts.repeats }} 条此前已经出现，不要因重复提醒再买一次。</p>
-          <p v-else-if="counts.fresh">新增 {{ counts.fresh }} 条观察记录。先记下时间和条件，等后续交易日核对结果。新信号本身不能证明能赚钱。</p>
+          <p v-if="!counts.fresh && counts.repeats">这次没有新信号。下面 {{ counts.repeats }} 条此前已出现，不因重复提醒追买或加仓。</p>
+          <p v-else-if="counts.fresh">本次新增 {{ counts.fresh }} 条，系统会继续模拟跟踪。新信号本身不能证明能赚钱。</p>
           <p v-else>这次没有通过当天筛选的信号，不需要为凑交易次数下单。</p>
+          <p v-if="checked.gate === 'FAIL'">按这套信号，新增实盘投入 <b>0 元</b>。已有持仓按原计划单独管理。</p>
           <div class="pub-summary">
             <div>检查标的<strong>{{ checked.scanned }} 只</strong></div>
             <div>新信号<strong>{{ counts.fresh }} 条</strong></div>
             <div>重复提醒<strong>{{ counts.repeats }} 条</strong></div>
-            <div>已有结果 / 至少需要<strong>{{ checked.mature }} / {{ checked.required }}</strong></div>
+            <div>{{ checked.horizon }} 日结果 / 至少需要<strong>{{ checked.mature }} / {{ checked.required }}</strong></div>
           </div>
         </section>
         <section v-if="checked.watch.length" class="pub-panel watch-list">
@@ -97,26 +99,28 @@ onBeforeUnmount(() => {
         </section>
         <div class="pub-split">
           <section class="pub-panel action-list">
-            <h2>接下来做三件事</h2>
-            <p><b>开盘前</b> 先看有没有新增。没有新增，就不因这套信号开新仓。已有持仓仍按原计划单独管理。</p>
-            <p><b>有新信号时</b> 先留一份模拟记录。记下当时看到的信号、下一交易日能否成交、费用和滑点。无法成交就记未成交。</p>
+            <h2>接下来怎么做</h2>
+            <p><b>开盘前</b> 看日期和上方判断。没有新增，就不用为这套信号盯盘。</p>
+            <p><b>有新信号时</b> 先看模拟。系统会自动记录，用下一交易日的开盘数据核对模拟成交，扣除模拟佣金和滑点。无需手抄或补填。</p>
             <p><b>{{ checked.for_day }} 17:50 后</b> 回来刷新，查看收盘检查。收盘后这份名单失效。若新数据不完整，等正常更新。</p>
             <div class="pub-links">
               <a :href="base + 'guide.pdf'" target="_blank" rel="noopener">一页说明</a>
-              <a :href="base + 'practice.xlsx'" download>下载空白模拟记录表</a>
+              <a :href="base + 'practice.xlsx'" download>选填个人开支和模拟记录</a>
               <router-link :to="{ path: '/signals', query: { run: checked.run_id } }">核对本次信号 →</router-link>
+              <router-link to="/signals/outcomes">查看模拟成交 →</router-link>
             </div>
           </section>
           <section class="pub-panel">
-            <h2>凭什么判断能不能赚钱</h2>
-            <p>累计 {{ checked.decisions }} 次放行，去重后 {{ checked.events }} 个事件。其中 {{ checked.mature }} 个已有 {{ checked.horizon }} 个交易日的完整结果。至少要有 {{ checked.required }} 个，才能满足样本数量要求。</p>
+            <h2>什么时候才值得再评估？</h2>
+            <p>{{ checked.decisions }} 次提醒，合并重复提醒后剩 {{ checked.events }} 条。走完 {{ checked.horizon }} 个交易日并已核实结果的有 {{ checked.mature }} 次，至少需 {{ checked.required }} 次。短期涨跌不提前算。</p>
             <p v-if="checked.overdue" class="pub-loss">已有 {{ checked.overdue }} 个结果逾期，先核对数据。</p>
             <p v-if="checked.next_due && checked.next_due > checked.close_day">全部记录中，最近一笔预计 <b>{{ checked.next_due }}</b> 可以复核。</p>
             <p v-if="checked.mean_excess !== null && checked.median_excess !== null && checked.win_rate !== null">
-              扣费后相对基准，平均收益差 {{ pct(checked.mean_excess) }}，中位数 {{ pct(checked.median_excess) }}，盈利比例 {{ pct(checked.win_rate) }}。
+              扣除模拟交易成本后，与基准的平均收益差为 {{ pct(checked.mean_excess) }}，中位差 {{ pct(checked.median_excess) }}。自身盈利的比例为 {{ pct(checked.win_rate) }}。
             </p>
-            <p v-else>目前还不能判断扣费后能否跑赢基准。达到样本数后，还要核对平均表现、中位数、盈利比例和数据质量。</p>
-            <p>上面是单独的 ETF 信号策略。30 万元组合没有实盘授权，不能拿这批信号替它下单。</p>
+            <p v-else>还不能判断扣除模拟交易成本后能否持续跑赢基准。</p>
+            <p>按当前规则，与基准相比，扣费后收益差的平均数和中位数都要大于零，至少一半的模拟交易盈利，数据检查也要通过。</p>
+            <p>达到条件后再核对个人实际开支和能承担的亏损。30 万元组合单独验证，不能用这些信号替它交易。</p>
           </section>
         </div>
       </template>
@@ -129,6 +133,7 @@ onBeforeUnmount(() => {
       </section>
       <p class="pub-caption">上海时间 {{ result.as_of.slice(0, 19).replace('T',' ') }} 查询 · 仅评估系统的新信号，不掌握你的券商持仓和可交易余额。</p>
     </template>
+    <TradeCosts v-show="checked" />
     <div class="pub-links">
       <router-link to="/research/results">十三阶段简明结论 →</router-link>
       <router-link to="/research/combined">30 万元组合测算 →</router-link>
