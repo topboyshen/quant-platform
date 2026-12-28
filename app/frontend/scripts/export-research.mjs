@@ -7,7 +7,7 @@ import { build } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
 const [kind, input, output, evidence] = process.argv.slice(2)
-const pages = { personal: ['PersonalAccount', '个人账户月结'], sources: ['ReturnSources', '收益来源验证'], costs: ['FullCost', '个人账户全成本'], trend: ['TrendStudy', '市场趋势与择时'], industry: ['IndustryStudy', '行业趋势与市场主线'], leaders: ['LeadersStudy', '个股相对强度与收益集中度'], persistence: ['PersistenceStudy', '强势股持续性与衰竭风险'], rotation: ['RotationStudy', '主线退潮与强势股回调'], restart: ['RestartStudy', '主线分歧与二次启动'], precursor: ['PrecursorStudy', '主线修复的早期识别与启动前兆'], relay: ['RelayStudy', '主线内部的资金接力与领涨股切换'], horizon: ['HorizonStudy', '主线趋势的持有周期、动态退出与资金机会成本'], capture: ['CaptureStudy', '主线趋势的收益集中度、关键持有日与大行情捕获能力'], rebound: ['ReboundStudy', '主线潜伏、震荡蓄势与二次加速'] }
+const pages = { personal: ['PersonalAccount', '个人账户月结'], sources: ['ReturnSources', '收益来源验证'], costs: ['FullCost', '个人账户全成本'], trend: ['TrendStudy', '市场趋势与择时'], industry: ['IndustryStudy', '行业趋势与市场主线'], leaders: ['LeadersStudy', '个股相对强度与收益集中度'], persistence: ['PersistenceStudy', '强势股持续性与衰竭风险'], rotation: ['RotationStudy', '主线退潮与强势股回调'], restart: ['RestartStudy', '主线分歧与二次启动'], precursor: ['PrecursorStudy', '主线修复的早期识别与启动前兆'], relay: ['RelayStudy', '主线内部的资金接力与领涨股切换'], horizon: ['HorizonStudy', '主线趋势的持有周期、动态退出与资金机会成本'], capture: ['CaptureStudy', '主线趋势的收益集中度、关键持有日与大行情捕获能力'], rebound: ['ReboundStudy', '主线潜伏、震荡蓄势与二次加速'], patience: ['PatienceStudy', '主线等待时间、时间止损与资金效率'] }
 if (!Object.hasOwn(pages, kind)) throw new Error('Unknown research report')
 const [component, title] = pages[kind]
 let supplement = ''

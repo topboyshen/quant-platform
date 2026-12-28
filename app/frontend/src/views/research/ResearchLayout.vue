@@ -17,6 +17,7 @@
       <n-tab name="horizon">持有与退出</n-tab>
       <n-tab name="capture">大行情捕获</n-tab>
       <n-tab name="rebound">蓄势与加速</n-tab>
+      <n-tab name="patience">等待与时间止损</n-tab>
       <n-tab name="ai">AI 分析</n-tab>
       <n-tab name="projects">研究项目</n-tab>
       <n-tab name="etf-score">ETF 评分</n-tab>
