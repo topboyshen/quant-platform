@@ -1,47 +1,47 @@
-"""Reports, overview and gate must agree on the evidence available at the cutoff."""
+"""Reports, overview and data checks must agree on the evidence available at the cutoff."""
 
 import datetime as dt
 
 import pytest
 import test_acceptance_integration_p1 as ac
-import test_go_live_gate as gl
+import test_signal_data_quality as gl
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from test_acceptance_integration_p1 import conn as conn
-from test_go_live_gate import db as db
+from test_signal_data_quality import db as db
 
 import qp.api.main  # noqa: F401
 from qp.api.overview import _signals_module
 from qp.models.chain import ChainOutcome
 from qp.models.market import TradingDay
-from qp.signals import acceptance, go_live_gate
+from qp.signals import acceptance, data_quality
 from qp.signals.chain_writer import append_outcome_revision
-from qp.signals.watchdog import validity_card
+from qp.signals.watchdog import outcome_summary
 
 
 def test_card_requires_visible_collection_after_exit(db):
     run = gl._batch(db, count=30)
     gl._revise(db, run, collected=gl._at(gl.EXIT + gl.ONE))
     for day in (gl.DAY, gl.EXIT):
-        card = validity_card(db, as_of=day)
+        card = outcome_summary(db, as_of=day)
         assert card["sample_size"] == 0 and card["metrics"] is None
-    assert validity_card(db, as_of=gl.EXIT + gl.ONE)["sample_size"] == 30
+    assert outcome_summary(db, as_of=gl.EXIT + gl.ONE)["sample_size"] == 30
 
 
 def test_card_honors_corrections_without_rewriting_history(db):
     run = gl._batch(db, count=30)
     gl._revise(db, run)
     gl._revise(db, run, revision=3, negative=True, collected=gl._at(gl.EXIT + gl.ONE))
-    assert validity_card(db, as_of=gl.EXIT)["metrics"]["mean_net"] > 0
-    assert validity_card(db, as_of=gl.EXIT + gl.ONE)["metrics"]["mean_net"] < 0
+    assert outcome_summary(db, as_of=gl.EXIT)["metrics"]["mean_net"] > 0
+    assert outcome_summary(db, as_of=gl.EXIT + gl.ONE)["metrics"]["mean_net"] < 0
 
 
 def test_card_does_not_resurrect_withdrawn_results(db):
     run = gl._batch(db, count=30)
     gl._revise(db, run)
     gl._revise(db, run, revision=3, invalid=True, collected=gl._at(gl.EXIT + gl.ONE))
-    assert validity_card(db, as_of=gl.EXIT)["sample_size"] == 30
-    card = validity_card(db, as_of=gl.EXIT + gl.ONE)
+    assert outcome_summary(db, as_of=gl.EXIT)["sample_size"] == 30
+    card = outcome_summary(db, as_of=gl.EXIT + gl.ONE)
     assert card["sample_size"] == 0 and card["metrics"] is None
 
 
@@ -63,7 +63,7 @@ def test_overview_timer_blocked_without_date_cannot_be_replaced_by_manual_pass(c
         manual.result = {**result, "ok": True}
         _pass_window(s)
         s.flush()
-        assert "G2_acceptance" in go_live_gate.evaluate(s, as_of=ac.DAY)["blocking"]
+        assert "acceptance" in data_quality.review(s, as_of=ac.DAY)["issues"]
         mod = _signals_module(s, ac.DAY, True)
         assert mod["status"] == "failed"
         assert mod["evidence"]["acceptance_job_run_id"] == timer.id
@@ -82,7 +82,7 @@ def test_overview_pass_must_belong_to_selected_timer_attempt(conn):
         assert _signals_module(s, ac.DAY, True)["metrics"]["natural_pass"]
     second = ac._attempt(conn, 2)
     with Session(conn) as s:
-        assert "G2_acceptance" in go_live_gate.evaluate(s, as_of=ac.DAY)["blocking"]
+        assert "acceptance" in data_quality.review(s, as_of=ac.DAY)["issues"]
         mod = _signals_module(s, ac.DAY, True)
         assert mod["metrics"]["run_id"] == second
         assert not mod["metrics"]["natural_pass"]
@@ -119,9 +119,7 @@ def test_twenty_calendar_days_do_not_prove_twenty_trading_sessions(db, claimed):
                 "excess_return": 0.01,
             },
         )
-    gate = gl._gate(db, early)
-    assert gate["verdict"] == "FAIL"
-    assert gate["sample"]["matured_t20_events"] == 0
+    assert gl._review(db, early)["events"]["matured_t20_events"] == 0
 
 
 @pytest.mark.parametrize("change", ["unbound", "off_slot", "different_job", "unfinished"])
@@ -153,7 +151,7 @@ def test_card_intraday_cutoff_excludes_later_collection_and_withdrawal(db):
     gl._revise(db, run, collected=gl._at(gl.EXIT, 16))
     gl._revise(db, run, revision=3, invalid=True, collected=gl._at(gl.EXIT, 18))
     assert [
-        validity_card(db, as_of=gl.EXIT, cutoff_at=gl._at(gl.EXIT, hour))["sample_size"] for hour in (15, 17, 19)
+        outcome_summary(db, as_of=gl.EXIT, cutoff_at=gl._at(gl.EXIT, hour))["sample_size"] for hour in (15, 17, 19)
     ] == [0, 1, 0]
 
 
@@ -179,14 +177,14 @@ def test_unchained_card_separates_blocked_samples_and_requires_collection_eviden
     blocked.decision_state = blocked.risk_action = "blocked"
     counterfactual.net_return = -0.05
     db.flush()
-    before = validity_card(db, as_of=gl.EXIT, cutoff_at=gl._at(gl.EXIT, 15))
+    before = outcome_summary(db, as_of=gl.EXIT, cutoff_at=gl._at(gl.EXIT, 15))
     assert before["sample_size"] == before["risk_counterfactual"]["sample_size"] == 0
-    after = validity_card(db, as_of=gl.EXIT)
+    after = outcome_summary(db, as_of=gl.EXIT)
     assert after["sample_size"] == after["risk_counterfactual"]["sample_size"] == 1
     assert after["risk_counterfactual"]["prevented_loss"] == 0.05
 
 
-def test_card_and_gate_reject_late_entry_even_if_claimed_exit_is_exact(db):
+def test_daily_and_weekly_summaries_reject_late_entry_even_if_claimed_exit_is_exact(db):
     from qp.signals import attribution
 
     run = gl._batch(db)
@@ -210,8 +208,8 @@ def test_card_and_gate_reject_late_entry_even_if_claimed_exit_is_exact(db):
         },
     )
     db.flush()
-    assert gl._gate(db)["sample"]["unverified_events"] == 1
-    assert validity_card(db, as_of=gl.EXIT)["sample_size"] == 0
+    assert gl._review(db)["events"]["unverified_events"] == 1
+    assert outcome_summary(db, as_of=gl.EXIT)["sample_size"] == 0
     assert attribution.report(db, as_of=gl.EXIT)["overall"]["n"] == 0
 
 
@@ -247,7 +245,7 @@ def test_overview_requires_a_completed_scheduled_window_and_acceptance(conn, cha
             assert mod["evidence"]["chain_window_job_run_id"] == window.id
             assert "chain_window_fail" in mod["gaps"]
         else:
-            assert "G2_acceptance" in go_live_gate.evaluate(s, as_of=ac.DAY)["blocking"]
+            assert "acceptance" in data_quality.review(s, as_of=ac.DAY)["issues"]
             assert not mod["metrics"]["natural_pass"]
 
 
@@ -288,7 +286,7 @@ def test_later_calendar_edit_cannot_rewrite_verified_return(db, available_at_dec
         )
     gl._batch(db, day=gl.EXIT, state="no_trigger")
     original = chain.build_snapshot(db, business_date=gl.EXIT, now=gl._at(gl.EXIT, 17))
-    assert original["body"]["progress"]["matured"] == 1
+    assert original["body"]["collection"]["matured"] == 1
     db.add(
         TradingDay(
             origin="qp",
@@ -301,5 +299,5 @@ def test_later_calendar_edit_cannot_rewrite_verified_return(db, available_at_dec
     db.flush()
     replay = chain.build_snapshot(db, business_date=gl.EXIT, now=gl._at(gl.EXIT + gl.ONE, 17))
     assert replay["snapshot_id"] == original["snapshot_id"]
-    assert gl._gate(db)["sample"]["matured_t20_events"] == 1
-    assert validity_card(db, as_of=gl.EXIT)["sample_size"] == 1
+    assert gl._review(db)["events"]["matured_t20_events"] == 1
+    assert outcome_summary(db, as_of=gl.EXIT)["sample_size"] == 1

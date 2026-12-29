@@ -19,6 +19,7 @@ from qp.models.signals import (
     TargetDecision,
     TrendSignal,
 )
+from qp.notify.render import render_outbox
 from qp.signals.eod import CST
 from qp.signals.watchdog import build_daily_report, run_watchdog, summarize_attempts
 
@@ -197,7 +198,7 @@ def test_running_is_deferred_before_1548_and_reported_at_1550(engine):
         assert body["report_type"] == "eod_daily_report"
         assert body["terminal_ok"] is False
         assert body["terminal_reason"] == "running_timeout"
-        assert "不支持推荐" in body["conclusion"]
+        assert "未正常完成" in body["conclusion"]
     finally:
         cleanup(engine)
 
@@ -382,7 +383,7 @@ def test_daily_report_structured_fields(engine):
             result = run_watchdog(session, now=at(15, 50))
             session.commit()
         body = json.loads(outbox_rows(engine)[0].body)
-        assert body["schema_version"] == 2
+        assert body["schema_version"] == 3
         assert body["report_type"] == "eod_daily_report"
         assert body["terminal_ok"] is True and body["terminal_reason"] == "success"
         assert body["attempts"]["first"]["status"] == "success"
@@ -390,14 +391,24 @@ def test_daily_report_structured_fields(engine):
         assert (counts["targets"], counts["allowed"], counts["blocked"], counts["no_trigger"]) == (3, 1, 1, 1)
         assert (counts["signals"], counts["allowed_signals"], counts["blocked_signals"]) == (2, 1, 1)
         assert body["today_trend_signals"] == 1
+        assert [(r["code"], r["state"]) for r in body["triggered_targets"]] == [
+            ("510300", "allowed"),
+            ("512890", "blocked"),
+        ]
+        text = render_outbox(outbox_rows(engine)[0])
+        assert "原始触发（风控放行）：510300" in text
+        assert "原始触发（风控拦截）：512890" in text
+        assert "门槛" not in text and "研究资格" not in text
         assert body["macro"]["date"] == DAY.isoformat()
         assert body["macro"]["total_amount"] is None
         assert any(item.startswith("total_amount") for item in body["reading"]["macro_missing"])
-        assert body["research"]["qualified"]["label"] == "样本不足"
-        assert body["research"]["qualified"]["sample_size"] == 0
+        assert "research_eligibility" not in body["reading"]
+        assert "门槛" not in body["reading"]["outcome_summary"]
+        assert body["outcomes"]["sample_size"] == 0
+        assert body["outcomes"]["metrics"] is None
         assert body["execution_digest"]["status"] == "stub"
         assert "510300" in body["fee_basis"]
-        assert "不支持推荐" in body["conclusion"]
+        assert "放行 1 条信号，拦截 1 条" in body["conclusion"]
         assert result["daily_report"]["conclusion"] == body["conclusion"]
     finally:
         cleanup(engine)
@@ -419,7 +430,7 @@ def test_attempt_summary_and_daily_builder_are_exposed(engine):
                 now=at(15, 50),
             )
             assert payload["terminal_ok"] is False
-            assert "不支持推荐" in payload["conclusion"]
+            assert "未正常完成" in payload["conclusion"]
     finally:
         cleanup(engine)
 

@@ -2,8 +2,8 @@
 
 import pytest
 from sqlalchemy import select
-from test_go_live_gate import DAY, ENTRY, EXIT, ONE, _at, _batch, _gate, _revise
-from test_go_live_gate import db as db
+from test_signal_data_quality import DAY, ENTRY, EXIT, ONE, _at, _batch, _review, _revise
+from test_signal_data_quality import db as db
 
 import qp.api.main  # noqa: F401
 from qp.api.chain import chain_decisions
@@ -59,12 +59,12 @@ def test_import_mirror_does_not_create_new_samples(db, source, expected):
     run.details = {"batch_source": source}
     _revise(db, run)
     cutoff = _at(AFTER_IMPORT, 15)
-    before = chain_snapshot._cumulative_progress(db, cutoff)
+    before = chain_snapshot.collection_counts(db, cutoff)
     original = attribution.report(db, as_of=AFTER_IMPORT)
     assert before["matured"] == expected
     assert chain_import.import_history(db, since=DAY, apply=True, now=_at(EXIT, 18))["new_decisions"] == 15
     db.flush()
-    after = chain_snapshot._cumulative_progress(db, cutoff)
+    after = chain_snapshot.collection_counts(db, cutoff)
     revised = attribution.report(db, as_of=AFTER_IMPORT)
     assert after["matured"] == expected
     assert after == before
@@ -83,12 +83,12 @@ def test_later_import_does_not_erase_unchained_timer_report(db):
             "calendar_ref": f"market.trading_day:qp:20:{ENTRY}:{EXIT}",
         }
     db.flush()
-    before = watchdog.validity_card(db, as_of=EXIT)
+    before = watchdog.outcome_summary(db, as_of=EXIT)
     assert before["sample_size"] == 30
     assert chain_import.import_history(db, since=DAY, apply=True, now=_at(EXIT + ONE, 17))["new_decisions"] == 30
     db.flush()
-    assert watchdog.validity_card(db, as_of=EXIT) == before
-    assert watchdog.validity_card(db, as_of=EXIT + ONE)["sample_size"] == 30
+    assert watchdog.outcome_summary(db, as_of=EXIT) == before
+    assert watchdog.outcome_summary(db, as_of=EXIT + ONE)["sample_size"] == 30
     # A real correction appended *after* import must still shadow the old fill,
     # without suppressing the other 29 independent targets of this same run.
     attempt = db.scalars(select(ChainAttempt).where(ChainAttempt.run_id == run.run_id)).first()
@@ -102,8 +102,8 @@ def test_later_import_does_not_erase_unchained_timer_report(db):
         now=_at(EXIT + 2 * ONE, 17),
         row={"fill_status": "unfilled", "fill_reason": "price_basis_conflict"},
     )
-    assert watchdog.validity_card(db, as_of=EXIT + ONE)["sample_size"] == 30
-    assert watchdog.validity_card(db, as_of=EXIT + 2 * ONE)["sample_size"] == 29
+    assert watchdog.outcome_summary(db, as_of=EXIT + ONE)["sample_size"] == 30
+    assert watchdog.outcome_summary(db, as_of=EXIT + 2 * ONE)["sample_size"] == 29
 
 
 def test_import_mirror_cannot_resurrect_withdrawn_fills(db):
@@ -130,11 +130,11 @@ def test_import_mirror_cannot_resurrect_withdrawn_fills(db):
             now=_at(EXIT, 18),
             row={"fill_status": "unfilled", "fill_reason": "price_basis_conflict"},
         )
-    progress = chain_snapshot._cumulative_progress(db, _at(AFTER_IMPORT, 16))
+    collection = chain_snapshot.collection_counts(db, _at(AFTER_IMPORT, 16))
     report = attribution.report(db, as_of=AFTER_IMPORT)
-    assert _gate(db, AFTER_IMPORT)["sample"]["matured_t20_events"] == 0
-    assert watchdog.validity_card(db, as_of=AFTER_IMPORT)["sample_size"] == 0
-    assert progress["matured"] == 0 and progress["invalid"] == 30
+    assert _review(db, AFTER_IMPORT)["events"]["matured_t20_events"] == 0
+    assert watchdog.outcome_summary(db, as_of=AFTER_IMPORT)["sample_size"] == 0
+    assert collection["matured"] == 0 and collection["invalid"] == 30
     assert report["eligible"]["n"] == report["executable"]["n"] == 0
 
 
@@ -169,20 +169,20 @@ def test_legacy_snapshot_stays_on_published_attempt_after_later_retry(db, monkey
 
 
 @pytest.mark.parametrize("source,expected", [("legacy", 1), ("manual", 0)])
-def test_progress_keeps_real_history_but_excludes_unchained_manual_imports(db, source, expected):
+def test_collection_keeps_real_history_but_excludes_unchained_manual_imports(db, source, expected):
     # A manual run with recording disabled has no native mirror to deduplicate.
     run = _batch(db, source="legacy" if source == "legacy" else "unchained")
     if source == "manual":
         run.details = {"batch_source": "manual"}
     _revise(db, run)
     chain_import.import_history(db, since=DAY, apply=True, now=_at(EXIT, 17))
-    assert chain_snapshot._cumulative_progress(db, _at(AFTER_IMPORT))["matured"] == expected
+    assert chain_snapshot.collection_counts(db, _at(AFTER_IMPORT))["matured"] == expected
     assert attribution.report(db, as_of=AFTER_IMPORT)["sample"]["legacy_matured"] == 1
 
 
 def test_manual_job_cannot_displace_earlier_timer_in_natural_replay(db):
     from qp.models.ops import JobRun
-    from qp.signals import chain_read, go_live_gate
+    from qp.signals import chain_read, data_quality
 
     timer = _batch(db)
     old_manual = _batch(db, attempt=2)
@@ -199,7 +199,7 @@ def test_manual_job_cannot_displace_earlier_timer_in_natural_replay(db):
     db.flush()
     rows = chain_read.decision_rows(db, horizon=20, as_of=DAY, natural_only=True)
     assert [row["run_id"] for row in rows] == [timer.run_id]
-    assert go_live_gate._latest_run(db, DAY, chain_read.day_end(DAY)).run_id == timer.run_id
+    assert data_quality.latest_run(db, DAY, chain_read.day_end(DAY)).run_id == timer.run_id
     # The terminal job artifact was not yet visible before 17:00.
     rows = chain_read.decision_rows(db, horizon=20, cutoff_at=_at(DAY, 17), natural_only=True)
     assert [row["run_id"] for row in rows] == [old_manual.run_id]
@@ -239,7 +239,7 @@ def test_import_retry_does_not_relabel_an_earlier_sources_fill(db, source):
     chain_import.import_history(db, since=DAY, apply=True, now=_at(EXIT, 18))
     db.flush()
     expected = int(source == "timer")
-    assert chain_snapshot._cumulative_progress(db, _at(AFTER_IMPORT))["matured"] == expected
+    assert chain_snapshot.collection_counts(db, _at(AFTER_IMPORT))["matured"] == expected
     assert attribution.report(db, as_of=AFTER_IMPORT)["sample"]["legacy_matured"] == 0
 
 
@@ -260,8 +260,8 @@ def test_imported_retry_keeps_its_own_states_and_return(db, first_filled):
     (row,) = chain_decisions(date=DAY, limit=10, offset=0, db=db)["rows"]
     assert (row["data_state"], row["signal_state"], row["risk_state"]) == ("complete", "triggered", "allowed")
     assert row["verdict"] == "eligible"
-    assert chain_snapshot._cumulative_progress(db, _at(AFTER_IMPORT))["matured"] == 1
+    assert chain_snapshot.collection_counts(db, _at(AFTER_IMPORT))["matured"] == 1
     returns = attribution.report(db, as_of=AFTER_IMPORT)["eligible"]
     assert returns["n"] == 1 and returns["avg_net_return"] < 0
-    before = chain_snapshot._cumulative_progress(db, _at(EXIT, 18))
+    before = chain_snapshot.collection_counts(db, _at(EXIT, 18))
     assert before["matured"] == int(first_filled)

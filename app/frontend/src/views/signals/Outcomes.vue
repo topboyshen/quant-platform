@@ -3,7 +3,7 @@
     <n-pagination v-if="total > PAGE_SIZE" :page="page" :item-count="total" :page-size="PAGE_SIZE"
                   :page-slot="5" @update:page="loadPage" />
     <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !rows.length" emptyText="暂无结果记录">
-      <n-text depth="3">共 {{ total }} 条。获准交易不是确认成交；撮合校验未完成，确认成交收益不参与汇总。</n-text>
+      <n-text depth="3">共 {{ total }} 条。放行记录按模拟成交估算。尚未核对真实成交，汇总不计入实盘收益。</n-text>
       <div data-testid="outcomes-table">
         <n-data-table :columns="columns" :data="rows" :loading="loading" :row-props="rowProps" size="small" :scroll-x="1360" />
       </div>
@@ -63,7 +63,7 @@ const columns = [
   { title: '持有', key: 'horizon_sessions', width: 70 },
   { title: '收益角色', key: 'return_role_label', width: 120, render: (r: Outcome) => r.return_role_label || '无依据' },
   { title: '记录净收益', key: 'net_return', width: 110, render: (r: Outcome) => pct(r.net_return) },
-  { title: '获准记录收益', key: 'executable_net_return', width: 130, render: (r: Outcome) => r.approval_status === 'approved' ? pct(r.executable_net_return ?? null) : '—' },
+  { title: '放行记录收益', key: 'executable_net_return', width: 130, render: (r: Outcome) => r.approval_status === 'approved' ? pct(r.executable_net_return ?? null) : '—' },
   { title: '确认成交收益', key: 'confirmed_net_return', width: 130, render: () => '未校验' },
   { title: '基准', key: 'benchmark_return', width: 100, render: (r: Outcome) => pct(r.benchmark_return) },
   { title: '超额', key: 'excess_return', width: 100, render: (r: Outcome) => pct(r.excess_return) },

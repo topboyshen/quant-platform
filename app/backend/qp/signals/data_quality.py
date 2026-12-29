@@ -1,11 +1,7 @@
-"""Formal, read-only go-live gate for the swing signal strategy.
+"""Read-only signal collection diagnostics for historical and weekly reports.
 
-Only verified timer attempts and eligible decisions may supply a live event.
-The shared chain reader resolves corrections at the requested cutoff.
-Daily repetitions of one weekly signal are collapsed to one event keyed by
-``(code, signal_type, signal detail.data_date)``; the earliest allowed decision
-for the event supplies its T+20 outcome. Passing the gate does not enable live
-trading by itself; it is evidence for a separate, manual execution decision.
+Count repeated daily decisions for (code, signal_type, data_date) once, using
+the earliest usable T+20 fill. All observations respect the reporting cutoff.
 """
 
 from __future__ import annotations
@@ -29,15 +25,6 @@ from qp.signals.chain_read import day_end, decision_rows, unverified_native_fill
 EventKey = tuple[str, str, str]
 MACRO_FIELDS = frozenset({"vix", "us_10y", "crude_oil"})
 HORIZON = 20
-MIN_MATURED_T20_EVENTS = 30
-MIN_T20_AVG_EXCESS = 0.0
-MIN_T20_MEDIAN_EXCESS = 0.0
-MIN_T20_WIN_RATE = 0.5
-MAX_OUTCOME_STALE_DAYS = 14
-
-
-def _check(check_id: str, status: str, detail: str, **metrics: Any) -> dict[str, Any]:
-    return {"id": check_id, "status": status, "detail": detail, "metrics": metrics}
 
 
 def _event_keys(row: Mapping[str, Any]) -> set[EventKey]:
@@ -84,7 +71,7 @@ def _stats(event_rows: Mapping[EventKey, dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _eligible(row: Mapping[str, Any]) -> bool:
+def _allowed_decision(row: Mapping[str, Any]) -> bool:
     return (
         row["batch_key"] == natural_batch_key(row["trade_date"])
         and row["run_status"] == "success"
@@ -140,8 +127,8 @@ def _complete_runs(rows: list[dict[str, Any]]) -> set[int]:
     return complete
 
 
-def _sample(rows: list[dict[str, Any]], today: dt.date, complete: set[int]) -> dict[str, Any]:
-    live = [row for row in rows if row["run_id"] in complete and _eligible(row)]
+def _event_summary(rows: list[dict[str, Any]], today: dt.date, complete: set[int]) -> dict[str, Any]:
+    live = [row for row in rows if row["run_id"] in complete and _allowed_decision(row)]
     # Rows are ordered by decision date and id. Keep the earliest usable fill
     # per event. If there is none, surface outstanding collection before a
     # terminal unfilled result from another repetition of the same signal.
@@ -151,7 +138,7 @@ def _sample(rows: list[dict[str, Any]], today: dt.date, complete: set[int]) -> d
         status = _outcome_status(row)
         keys = _event_keys(row)
         if not keys:
-            # Preserve the gap in G4 without inventing a usable event.
+            # Preserve the gap without inventing a usable event.
             events[row["code"], "unverified", row["attempt_id"]] = ("unverified", row)
         for key in keys:
             if key not in events or rank[status] < rank[events[key][0]]:
@@ -200,7 +187,7 @@ def _sample(rows: list[dict[str, Any]], today: dt.date, complete: set[int]) -> d
     }
 
 
-def _latest_run(session: Session, today: dt.date, cutoff: dt.datetime) -> EodRun | None:
+def latest_run(session: Session, today: dt.date, cutoff: dt.datetime) -> EodRun | None:
     # Never let an untracked run silently fall back to an older healthy one.
     result = session.scalar(
         select(EodRun)
@@ -218,7 +205,7 @@ def _latest_run(session: Session, today: dt.date, cutoff: dt.datetime) -> EodRun
     return result
 
 
-def _missing_macro(snapshot: RiskSnapshot | None, cutoff: dt.datetime) -> list[str]:
+def missing_macro(snapshot: RiskSnapshot | None, cutoff: dt.datetime) -> list[str]:
     if snapshot is None:
         return sorted(MACRO_FIELDS)
     missing = set(snapshot.missing_fields or [])
@@ -243,31 +230,16 @@ def _missing_macro(snapshot: RiskSnapshot | None, cutoff: dt.datetime) -> list[s
     return sorted(missing)
 
 
-def evaluate(session: Session, *, as_of: dt.date | None = None) -> dict[str, Any]:
-    """Evaluate completed evidence through the requested Shanghai date."""
-    today = as_of or dt.datetime.now(CST).date()
-    cutoff = day_end(today)
-    checks: list[dict[str, Any]] = []
-    rows = decision_rows(session, horizon=HORIZON, as_of=today, natural_only=True)
+def review(session: Session, *, as_of: dt.date) -> dict[str, Any]:
+    """Report EOD, timer, input and collection issues independently of performance."""
+    cutoff = day_end(as_of)
+    rows = decision_rows(session, horizon=HORIZON, as_of=as_of, natural_only=True)
     complete = _complete_runs(rows)
-    live_run = _latest_run(session, today, cutoff)
+    live_run = latest_run(session, as_of, cutoff)
     verified = live_run is not None and live_run.run_id in complete
-    if live_run is None:
-        checks.append(_check("G1_eod_healthy", "FAIL", "截至复盘日没有可确认已完成的最新自然 EOD"))
-    else:
-        ok = verified and live_run.status == "success" and int(live_run.failed_count or 0) == 0
-        checks.append(
-            _check(
-                "G1_eod_healthy",
-                "PASS" if ok else "FAIL",
-                f"最新 live EOD {live_run.decision_date} attempt {live_run.attempt_no}: "
-                f"status={live_run.status}, failed={live_run.failed_count}, 自然批次已核实={verified}",
-                verified=verified,
-                decision_date=live_run.decision_date.isoformat(),
-                run_status=live_run.status,
-                failed_count=int(live_run.failed_count or 0),
-            )
-        )
+    issues = []
+    if not verified or live_run is None or live_run.status != "success" or live_run.failed_count:
+        issues.append("eod")
 
     acceptance = session.scalars(
         select(JobRun)
@@ -282,18 +254,8 @@ def evaluate(session: Session, *, as_of: dt.date | None = None) -> dict[str, Any
     ).first()
     if acceptance and (acceptance.finished_at is None or acceptance.finished_at >= cutoff):
         acceptance = None
-    acceptance_ok = verified and accepted_timer_run(live_run, acceptance)
-    checks.append(
-        _check(
-            "G2_acceptance",
-            "PASS" if acceptance_ok else "FAIL",
-            "定时验收已确认同一自然 EOD 尝试"
-            if acceptance_ok
-            else f"定时验收未能确认同一自然 EOD 尝试，作业状态 {getattr(acceptance, 'status', 'missing')}",
-            run_id=getattr(acceptance, "id", None),
-            acceptance_status=getattr(acceptance, "status", None),
-        )
-    )
+    if not verified or not accepted_timer_run(live_run, acceptance):
+        issues.append("acceptance")
 
     snapshot = (
         session.scalars(
@@ -305,132 +267,12 @@ def evaluate(session: Session, *, as_of: dt.date | None = None) -> dict[str, Any
         if live_run is not None and verified
         else None
     )
-    macro_missing = _missing_macro(snapshot, cutoff)
-    macro_ok = snapshot is not None and not (MACRO_FIELDS <= set(macro_missing))
-    checks.append(
-        _check(
-            "G3_macro_data",
-            "PASS" if macro_ok else "FAIL",
-            "最新自然批次有可用宏观字段" if macro_ok else f"最新风控快照缺失: {','.join(macro_missing)}",
-            level=getattr(snapshot, "level", None),
-            missing_fields=macro_missing,
-        )
-    )
+    missing = missing_macro(snapshot, cutoff)
+    if MACRO_FIELDS <= set(missing):
+        issues.append("macro")
 
-    stats = _sample(rows, today, complete)
-    latest_exit = stats["latest_exit_date"]
-    stale_days = (today - dt.date.fromisoformat(latest_exit)).days if latest_exit else None
-    freshness_ok = (
-        stale_days is not None
-        and 0 <= stale_days <= MAX_OUTCOME_STALE_DAYS
-        and not stats["overdue_events"]
-        and not stats["unverified_events"]
-        and not stats["unresolved_maturity_events"]
-    )
-    freshness_detail = (
-        f"最近 T+20 退出 {latest_exit or '—'}（阈值 {MAX_OUTCOME_STALE_DAYS} 天），"
-        f"已到期 {stats['due_events']}，逾期未采集 {stats['overdue_events']}，"
-        f"未核实 {stats['unverified_events']}，到期日未知 {stats['unknown_maturity_events']}"
-        f"（其中可能已到期 {stats['unresolved_maturity_events']}）"
-    )
-    checks.append(
-        _check(
-            "G4_outcome_freshness",
-            "PASS" if freshness_ok else "FAIL",
-            freshness_detail,
-            stale_days=stale_days,
-            latest_entry_date=stats["latest_entry_date"],
-            latest_exit_date=latest_exit,
-            latest_collected_at=stats["latest_collected_at"],
-            due_events=stats["due_events"],
-            overdue_events=stats["overdue_events"],
-            unverified_events=stats["unverified_events"],
-            unknown_maturity_events=stats["unknown_maturity_events"],
-            unresolved_maturity_events=stats["unresolved_maturity_events"],
-        )
-    )
-
-    checks.append(
-        _check(
-            "G5_matured_t20_events",
-            "PASS" if stats["matured_t20_events"] >= MIN_MATURED_T20_EVENTS else "FAIL",
-            f"成熟 T+20 唯一事件 {stats['matured_t20_events']} / 阈值 {MIN_MATURED_T20_EVENTS}",
-            actual=stats["matured_t20_events"],
-            required=MIN_MATURED_T20_EVENTS,
-        )
-    )
-
-    for check_id, label, actual, required in (
-        ("G6_t20_avg_excess", "T+20 平均超额", stats["avg_excess_return"], MIN_T20_AVG_EXCESS),
-        ("G7_t20_median_excess", "T+20 中位超额", stats["median_excess_return"], MIN_T20_MEDIAN_EXCESS),
-        ("G8_t20_win_rate", "T+20 胜率", stats["win_rate"], MIN_T20_WIN_RATE),
-    ):
-        ok = (
-            actual is not None and actual > required
-            if check_id != "G8_t20_win_rate"
-            else (actual is not None and actual >= required)
-        )
-        checks.append(
-            _check(
-                check_id,
-                "PASS" if ok else "FAIL",
-                f"{label} {actual if actual is not None else '—'} / 阈值 {required}",
-                actual=actual,
-                required=required,
-            )
-        )
-
-    blocking = [check["id"] for check in checks if check["status"] != "PASS"]
     return {
-        "verdict": "PASS" if not blocking else "FAIL",
-        "as_of": today.isoformat(),
-        "horizon": HORIZON,
-        "thresholds": {
-            "min_matured_t20_events": MIN_MATURED_T20_EVENTS,
-            "min_t20_avg_excess": MIN_T20_AVG_EXCESS,
-            "min_t20_median_excess": MIN_T20_MEDIAN_EXCESS,
-            "min_t20_win_rate": MIN_T20_WIN_RATE,
-            "max_outcome_stale_days": MAX_OUTCOME_STALE_DAYS,
-        },
-        "definitions": {
-            "scope": "仅已核实自然批次的成功尝试，须有资格、触发且获准",
-            "event": "同一 (code, signal_type, detail.data_date) 的多次日度决策合并为一个事件；取该事件最早一笔已成交的 T+20 结果",
-            "outcome": "截至上海当日结束的最新可见 T+20 修订，须绑定同一尝试、已成交、已成熟、净收益及超额非空",
-            "pass": "所有检查 PASS 才为 PASS；PASS 不等于自动开启实盘",
-        },
-        "sample": stats,
-        "checks": checks,
-        "blocking": blocking,
+        "issues": issues,
+        "missing_fields": missing,
+        "events": _event_summary(rows, as_of, complete),
     }
-
-
-def _pct(value: Any) -> str:
-    return "—" if value is None else f"{float(value) * 100:.2f}%"
-
-
-def markdown(data: Mapping[str, Any]) -> str:
-    """Operator-facing rendering of the gate result."""
-    sample = data["sample"]
-    lines = [
-        f"# 信号策略上线门禁（{data['horizon']} 日）",
-        "",
-        f"- 截至：{data['as_of']}",
-        f"- 结论：**{data['verdict']}**",
-        f"- 样本：live allowed 决策 {sample['live_allowed_decisions']}，"
-        f"唯一事件 {sample['live_allowed_events']}，成熟 T+20 {sample['matured_t20_events']}，"
-        f"待采集 {sample['pending_events']}，无效 {sample['invalid_events']}，未核实 {sample['unverified_events']}",
-        f"- 绩效：平均净收益 {_pct(sample['avg_net_return'])}，"
-        f"中位净收益 {_pct(sample['median_net_return'])}，"
-        f"平均超额 {_pct(sample['avg_excess_return'])}，"
-        f"中位超额 {_pct(sample['median_excess_return'])}，"
-        f"胜率 {_pct(sample['win_rate'])}",
-        f"- 最近 allowed：{sample['latest_allowed_date'] or '—'}；最近 T+20 入场：{sample['latest_entry_date'] or '—'}",
-        f"- 最近有效退出 {sample['latest_exit_date'] or '—'}，最近采集 {sample['latest_collected_at'] or '—'}",
-        "",
-        "| 检查 | 状态 | 说明 |",
-        "|---|---|---|",
-    ]
-    for check in data["checks"]:
-        lines.append(f"| {check['id']} | {check['status']} | {check['detail']} |")
-    lines.extend(["", "只读门禁；PASS 不等于自动开启实盘。"])
-    return "\n".join(lines) + "\n"

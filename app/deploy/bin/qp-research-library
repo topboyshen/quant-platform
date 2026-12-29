@@ -217,14 +217,6 @@ def copy_docs(folder, slug, dest):
 
 
 def build(config, dest):
-    for name, magic in [("guide.pdf", b"%PDF-"), ("practice.xlsx", b"PK\x03\x04")]:
-        src = config["handouts"][name]
-        data = Path(src["path"]).read_bytes()
-        require(
-            digest(data) == src["sha256"] and data.startswith(magic),
-            "unreviewed handout",
-        )
-        (dest / name).write_bytes(data)
     stages = []
     for slug, item in zip(STAGES, config["stages"], strict=True):
         require(item["slug"] == slug, "stage order")

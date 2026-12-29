@@ -101,7 +101,10 @@ def test_render_daily_includes_market_risk_and_funnel():
             "macro_text": "宏观：成交额 14,845 亿；涨停 32 / 跌停 62",
             "risk_text": "风险闸门：critical（VIX=19.30 > 17.5）；VIX 19.30",
             "funnel": "信号漏斗：评估 40/40 · 触发 0 · allowed 0 · 数据失败 0",
-            "reading": {"market_data": "标的行情：40/40 合格", "research_eligibility": "研究资格：批次成功"},
+            "reading": {
+                "market_data": "标的行情：40/40 合格",
+                "research_eligibility": "研究资格：批次成功（门槛 30 条）",
+            },
             "today_trend_signals": 0,
             "conclusion": "今日无 allowed 信号；描述性结果，不支持推荐。",
         },
@@ -120,7 +123,7 @@ def test_render_daily_includes_market_risk_and_funnel():
     assert "宏观：成交额 14,845 亿" in text
     assert "风险闸门：critical" in text
     assert "信号漏斗：评估 40/40" in text
-    assert "研究资格：批次成功" in text
+    assert "研究资格" not in text and "门槛" not in text
 
 
 def test_daily_builder_exposes_market_risk_and_funnel(engine):
@@ -188,7 +191,7 @@ def test_daily_builder_exposes_market_risk_and_funnel(engine):
     assert "VIX 19.30" in out["risk_text"]
     assert "成交额 14,845 亿" in out["macro_text"]
     assert "评估 40/40" in out["funnel"]
-    assert "今日无 allowed 信号" in out["conclusion"]
+    assert "放行 0 条信号" in out["conclusion"]
 
 
 def test_combined_renderer_contains_both_sections():

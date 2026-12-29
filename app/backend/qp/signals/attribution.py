@@ -22,7 +22,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from qp.signals.chain import HORIZONS, SAMPLE_THRESHOLD
+from qp.signals.chain import HORIZONS
 from qp.signals.chain_read import decision_rows, display_risk_action, unverified_native_fill
 from qp.signals.return_roles import (
     COUNTERFACTUAL_UNGATED,
@@ -44,8 +44,7 @@ DIMENSION_LABELS = {
     "risk_state": "风控状态",
 }
 STATUS_LABELS = {
-    "sufficient": "样本达标",
-    "insufficient": "样本不足",
+    "observed": "有观测",
     "baseline_only": "仅基线",
     "empty": "无样本",
 }
@@ -54,6 +53,8 @@ STATUS_LABELS = {
 # new result, long enough that a healthy collector with sparse signals should
 # still have produced one for at least one horizon.
 OUTCOME_STALE_DAYS = 14
+# Statistical context only. These counts never hide results or signals.
+SIGNIFICANCE_MIN_SAMPLES = 30
 SIGNIFICANCE_MIN_CLUSTERS = 5
 # Two-sided 97.5% Student-t quantiles. Values for df between table rows use the
 # next lower (more conservative) row; df > 120 uses the normal 1.96.
@@ -136,10 +137,8 @@ def _stats(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
         status = "empty"
     elif eligible_n == 0:
         status = "baseline_only"
-    elif eligible_n < SAMPLE_THRESHOLD:
-        status = "insufficient"
     else:
-        status = "sufficient"
+        status = "observed"
     return {
         "n": len(returns),
         "eligible_n": eligible_n,
@@ -209,7 +208,7 @@ def _metric_significance(values: Sequence[tuple[float, str]]) -> dict[str, Any]:
         "ci_low": ci_low,
         "ci_high": ci_high,
         "crosses_zero": ci_low is not None and ci_high is not None and ci_low <= 0 <= ci_high,
-        "insufficient": n < SAMPLE_THRESHOLD or groups < SIGNIFICANCE_MIN_CLUSTERS,
+        "insufficient": n < SIGNIFICANCE_MIN_SAMPLES or groups < SIGNIFICANCE_MIN_CLUSTERS,
     }
 
 
@@ -229,6 +228,7 @@ def _significance(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return {
         "cluster": "entry_date",
         "method": "cluster-robust 95% t",
+        "min_samples": SIGNIFICANCE_MIN_SAMPLES,
         "min_clusters": SIGNIFICANCE_MIN_CLUSTERS,
         "n": net_result["n"],
         "clusters": net_result["clusters"],
@@ -392,13 +392,6 @@ def _warnings(report: dict[str, Any]) -> list[dict[str, str]]:
         )
     if sample["matured_filled"] == 0:
         warnings.append({"code": "no_matured_outcomes", "message": "没有成熟且成交的结果，暂不能做绩效归因。"})
-    if sample["eligible_matured"] < SAMPLE_THRESHOLD:
-        warnings.append(
-            {
-                "code": "eligible_sample_below_threshold",
-                "message": f"合格样本 {sample['eligible_matured']} < {SAMPLE_THRESHOLD}，只能作描述性参考。",
-            }
-        )
     if sample["matured_filled"] and sample["signal_type_known"] == 0:
         warnings.append(
             {
@@ -443,8 +436,7 @@ def _warnings(report: dict[str, Any]) -> list[dict[str, str]]:
                     "code": "executable_significance_insufficient",
                     "message": (
                         f"可执行样本 {executable_sig.get('n')} 条、"
-                        f"{executable_sig.get('clusters')} 个入场日，显著性不足"
-                        f"（阈值 {SAMPLE_THRESHOLD} 条 / {SIGNIFICANCE_MIN_CLUSTERS} 个入场日）。"
+                        f"{executable_sig.get('clusters')} 个入场日，统计结果容易波动。"
                     ),
                 }
             )
@@ -541,7 +533,6 @@ def build_report(
     report: dict[str, Any] = {
         "as_of": report_as_of.isoformat(),
         "horizon": horizon,
-        "threshold": SAMPLE_THRESHOLD,
         "freshness": _freshness(enriched, matured, as_of=report_as_of),
         "group_by": list(dimensions),
         "dimension_labels": {dimension: DIMENSION_LABELS[dimension] for dimension in dimensions},
@@ -555,7 +546,7 @@ def build_report(
             "eligible": "当前资格判定为 eligible 的成熟结果",
             "triggered": "当前信号状态为 triggered 的成熟结果",
             "significance": "按 entry_date 聚类的稳健 95% 置信区间；clusters 是入场日数，不是行数",
-            "sample_status": "eligible_n 达到阈值才为 sufficient",
+            "sample_status": "有观测、仅基线或无样本，仅描述分组内容",
         },
         "fill_validation": "incomplete",
         "overall": _stats(matured),
@@ -672,8 +663,7 @@ def markdown(data: dict[str, Any]) -> str:
         "",
         f"- 截至：{data['as_of']}；范围：{data.get('start') or '全部'} → {data.get('end') or '全部'}",
         f"- 数据新鲜度：{freshness_text(data.get('freshness') or {})}",
-        f"- 成熟且成交：{data['sample']['matured_filled']}；合格：{data['sample']['eligible_matured']}"
-        f"；阈值：{data['threshold']}",
+        f"- 成熟且成交：{data['sample']['matured_filled']}；合格：{data['sample']['eligible_matured']}",
         f"- 总体（含研究/未过闸，不是可执行收益）：胜率 {_pct(data['overall']['win_rate'])}，"
         f"平均净收益 {_pct(data['overall']['avg_net_return'])}，"
         f"平均超额 {_pct(data['overall']['avg_excess_return'])}",

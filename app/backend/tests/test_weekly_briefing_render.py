@@ -19,6 +19,7 @@ def payload():
         "confirmed": {"status": "unvalidated"},
         "text": "旧版详细统计",
         "briefing": {
+            "issues": [],
             "activity": {
                 "start": "2026-12-14",
                 "end": "2026-12-20",
@@ -48,18 +49,12 @@ def payload():
                 "missing_days": 0,
                 "unknown_calendar_days": 0,
                 "latest_success_date": "2026-12-18",
-            },
-            "validation": {
-                "verdict": "FAIL",
-                "matured": 0,
-                "threshold": 30,
                 "due": 0,
                 "overdue": 0,
                 "pending": 0,
                 "unverified": 0,
                 "unresolved": 0,
                 "latest_exit_date": None,
-                "blocking": ["G4_outcome_freshness", "G5_matured_t20_events"],
             },
         },
     }
@@ -72,11 +67,11 @@ def _render(payload: dict) -> str:
 def test_briefing_reports_healthy_collection_with_no_due_samples_and_shadow_returns(payload):
     message = _render(payload)
     assert message.startswith("【qp】信号策略周报 2026-W52")
-    assert "样本不足，继续观察" in message
+    assert "样本不足" not in message
     assert "2026-12-14 至 2026-12-20，检查 200 次，触发 7 次，风控拦截 7 次，放行 0 次" in message
     assert "计划 5 天，成功 5 天" in message
     assert "暂无已确认到期的获准样本" in message
-    assert "实盘评估样本 0/30" in message
+    assert "实盘评估" not in message and "/30" not in message
     assert "实际成交收益待核实" in message
     assert "历史归因结果截至 2026-11-13" in message
     assert "本期到期的 3 条拦截信号" in message
@@ -90,12 +85,12 @@ def test_briefing_reports_healthy_collection_with_no_due_samples_and_shadow_retu
 def test_briefing_prioritizes_overdue_results_and_exposes_incomplete_simulations(payload):
     briefing = payload["briefing"]
     briefing["collection"].update(succeeded_days=3, failed_days=1, missing_days=1)
-    briefing["validation"].update(due=2, overdue=2, pending=3)
+    briefing["collection"].update(due=2, overdue=2, pending=3)
     briefing["activity"]["shadow"].update(
         filled=0, unfilled=0, uncertain=1, missing=2, avg_net_return=None, avg_excess_return=None
     )
     message = _render(payload)
-    assert "先排查结果采集" in message
+    assert "处理采集缺口" in message
     assert "失败 1 天，缺运行记录 1 天" in message
     assert "有 2 条逾期未收集，另有 1 条等待结果" in message
     assert "1 条结果待核对。2 条缺结果" in message
@@ -117,20 +112,31 @@ def test_missing_signal_checks_surface_even_when_collection_succeeds(payload):
 
 
 def test_failed_operational_check_has_an_actionable_label(payload):
-    payload["briefing"]["validation"]["blocking"].append("G3_macro_data")
+    payload["briefing"]["issues"].append("macro")
     message = _render(payload)
     assert "运行检查有待处理" in message
-    assert "先核对宏观数据" in message
+    assert "请核对宏观数据" in message
 
 
-def test_stale_validated_result_is_reported_instead_of_historical_attribution_date(payload):
-    payload["briefing"]["validation"].update(matured=30, due=30, latest_exit_date="2026-11-30")
+def test_single_negative_event_is_reported_without_a_verdict(payload):
+    payload["briefing"]["collection"].update(due=1, latest_exit_date="2026-11-30")
+    payload["briefing"]["outcomes"] = {"events": 1, "avg_net_return": -0.01, "avg_excess_return": -0.02, "win_rate": 0}
     message = _render(payload)
-    assert "近期缺少可用结果" in message
-    assert "实盘评估样本 30/30" in message
+    assert "1 条模拟结果，平均净收益 -1.00%，平均超额 -2.00%" in message
     assert "最近一条有效样本的退出日期为 2026-11-30" in message
-    assert "该结果已超出上线评估的更新时限" in message
+    assert "实盘评估" not in message and "门槛" not in message
     assert "历史归因结果截至 2026-11-13" not in message
+
+
+def test_old_queued_briefing_never_renders_a_retired_verdict(payload):
+    briefing = payload["briefing"]
+    del briefing["issues"]
+    fields = ("due", "overdue", "pending", "unverified", "unresolved", "latest_exit_date")
+    briefing["validation"] = {key: briefing["collection"].pop(key) for key in fields}
+    briefing["validation"].update(verdict="PASS", matured=30, threshold=30, blocking=[])
+    message = _render(payload)
+    assert "触发 7 次" in message and "计划 5 天，成功 5 天" in message
+    assert "实盘评估" not in message and "30/30" not in message
 
 
 def test_briefing_names_verified_block_reasons_and_cautions_about_one_simulation(payload):
@@ -142,4 +148,3 @@ def test_briefing_names_verified_block_reasons_and_cautions_about_one_simulation
     assert "成长类标的" not in message
     assert "模拟盈利 0 条，模拟亏损 1 条" in message
     assert "目前只有 1 条可用样本，暂时无法评价整体风控效果" in message
-    assert "继续跟踪获准和被拦截的信号" in message

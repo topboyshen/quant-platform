@@ -1,4 +1,4 @@
-"""Replay the formal gate from observations available at the Shanghai cutoff."""
+"""Check weekly signal diagnostics from observations available at the Shanghai cutoff."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from qp.models.chain import ChainAttempt, ChainDecision, ChainOutcome
 from qp.models.market import TradingDay
 from qp.models.ops import JobRun
 from qp.models.signals import DecisionOutcome, EodRun, RiskSnapshot, TargetDecision
-from qp.signals import attribution, chain, go_live_gate
+from qp.signals import attribution, chain, data_quality
 from qp.signals.outcome_core import evaluate_decision
 from qp.signals.outcomes import evaluate_pending, reconcile_recorded
 
@@ -23,7 +23,6 @@ DAY = dt.date(2026, 11, 13)
 ENTRY = dt.date(2026, 11, 16)
 EXIT = dt.date(2026, 12, 11)
 ONE = dt.timedelta(days=1)
-G4 = "G4_outcome_freshness"
 
 
 def _at(day, hour=16):
@@ -109,7 +108,7 @@ def _batch(
             decision_at=started,
             level="critical" if macro_missing else "ok",
             values={} if macro_missing else {"vix": 17.0},
-            missing_fields=sorted(go_live_gate.MACRO_FIELDS) if macro_missing else [],
+            missing_fields=sorted(data_quality.MACRO_FIELDS) if macro_missing else [],
         )
     )
     rows = []
@@ -196,29 +195,27 @@ def _revise(
     db.flush()
 
 
-def _gate(db, day=EXIT):
+def _review(db, day=EXIT):
     db.flush()
-    return go_live_gate.evaluate(db, as_of=day)
+    return data_quality.review(db, as_of=day)
 
 
-def test_gate_passes_with_mature_positive_sample(db):
+def test_recorded_returns_and_exit_dates_are_descriptive(db):
     run = _batch(db, count=30)
     _acceptance(db, run=run)
     _revise(db, run)
-    result = _gate(db)
-    assert result["blocking"] == []
-    assert result["verdict"] == "PASS"
-    sample = result["sample"]
+    result = _review(db)
+    assert set(result) == {"issues", "events", "missing_fields"}
+    assert result["issues"] == []
+    sample = result["events"]
     assert sample["live_allowed_decisions"] == sample["live_allowed_events"] == sample["matured_t20_events"] == 30
     assert sample["avg_excess_return"] > 0
     assert sample["latest_entry_date"] == ENTRY.isoformat()
     assert sample["latest_exit_date"] == EXIT.isoformat()
-    assert G4 not in _gate(db, EXIT + 14 * ONE)["blocking"]
-    assert G4 in _gate(db, EXIT + 15 * ONE)["blocking"]
-    assert EXIT.isoformat() in go_live_gate.markdown(result)
+    assert _review(db, EXIT + 15 * ONE)["events"] == sample
 
 
-def test_collector_and_price_correction_flow_through_to_gate(db, monkeypatch):
+def test_collector_and_price_correction_flow_through_to_summary(db, monkeypatch):
     _batch(db)
     days = [DAY + k * ONE for k in range(1, 29) if (DAY + k * ONE).weekday() < 5]
     stock = [DailyBar(d, 1, 1.1, 1, 1.05, 1000) for d in days]
@@ -232,45 +229,45 @@ def test_collector_and_price_correction_flow_through_to_gate(db, monkeypatch):
         return fn(db, fetcher=fetcher, as_of=EXIT, decision_date=DAY)
 
     assert collect(evaluate_pending, 1, _at(EXIT))["inserted"] == 5
-    before = _gate(db)
-    assert before["sample"]["matured_t20_events"] == 1
+    before = _review(db)
+    assert before["events"]["matured_t20_events"] == 1
     assert collect(reconcile_recorded, 1.2, _at(EXIT + ONE))["revised"] == 5
-    assert _gate(db) == before
-    after = _gate(db, EXIT + ONE)["sample"]
+    assert _review(db) == before
+    after = _review(db, EXIT + ONE)["events"]
     assert after["matured_t20_events"] == 0 and after["invalid_events"] == 1
     assert db.scalar(select(DecisionOutcome.fill_status).where(DecisionOutcome.horizon_sessions == 20)) == "filled"
 
 
-def test_no_old_pass_while_a_newer_run_is_unfinished(db):
+def test_no_stale_run_while_a_newer_run_is_unfinished(db):
     _acceptance(db, run=_batch(db))
     _batch(db, day=ENTRY, finish=_at(ENTRY + ONE))
     _acceptance(db, day=ENTRY, finish=_at(ENTRY + ONE))
-    result = _gate(db, ENTRY)
-    assert {"G1_eod_healthy", "G2_acceptance", "G3_macro_data"} <= set(result["blocking"])
-    assert result["sample"]["live_allowed_decisions"] == 1
+    result = _review(db, ENTRY)
+    assert {"eod", "acceptance", "macro"} <= set(result["issues"])
+    assert result["events"]["live_allowed_decisions"] == 1
 
 
 def test_unknown_due_date_does_not_disguise_missing_collection(db):
     _revise(db, _batch(db))
     db.execute(delete(TradingDay).where(TradingDay.date >= EXIT - ONE))
     _batch(db, day=DAY - ONE)
-    current = _gate(db)
-    sample = current["sample"]
+    current = _review(db)
+    sample = current["events"]
     assert sample["unknown_maturity_events"] == 1
     assert sample["pending_events"] == 1
-    assert G4 in current["blocking"]
+    assert sample["unresolved_maturity_events"] == 1
 
 
-def test_no_silent_pass_after_retry_without_its_own_pending_revision(db):
+def test_retry_without_its_own_pending_revision_surfaces_missing_collection(db):
     _revise(db, _batch(db))
     _batch(db, day=DAY - ONE)
     _batch(db, day=DAY - ONE, attempt=2)
-    assert G4 in _gate(db)["blocking"]
+    assert _review(db)["events"]["overdue_events"] == 1
 
 
-def test_unbound_native_result_is_unverified_in_attribution_and_gate(db):
+def test_unbound_native_result_is_unverified_in_attribution_and_collection(db):
     _revise(db, _batch(db), unbound=True)
-    assert _gate(db)["sample"]["unverified_events"] == 1
+    assert _review(db)["events"]["unverified_events"] == 1
     data = attribution.report(db, as_of=EXIT)
     assert data["overall"]["n"] == data["eligible"]["n"] == 0
     assert data["sample"]["unverified_native_fills"] == 1
@@ -287,100 +284,116 @@ def test_acceptance_requires_proof_of_the_natural_attempt(db, reason):
         trigger="manual" if reason == "manual_job" else "timer",
         quality=reason if reason.endswith("_recovered") else "natural",
     )
-    assert ("G2_acceptance" in _gate(db)["blocking"]) == (reason != "retry_recovered")
+    assert ("acceptance" in _review(db)["issues"]) == (reason != "retry_recovered")
 
 
 def test_newer_failed_acceptance_cannot_be_hidden_by_late_insertion(db):
     _acceptance(db, ENTRY, status="failed")
     _acceptance(db, DAY)
-    assert "G2_acceptance" in _gate(db)["blocking"]
+    assert "acceptance" in _review(db)["issues"]
 
 
-def test_gate_collapses_daily_repetition_to_one_event(db):
+def test_collection_collapses_daily_repetition_to_one_event(db):
     for offset in range(5):
         _revise(db, _batch(db, day=DAY - offset * ONE, signal_day=DAY - 4 * ONE), negative=offset == 4)
-    result = _gate(db)
-    sample = result["sample"]
+    result = _review(db)
+    sample = result["events"]
     assert sample["live_allowed_decisions"] == 5
     assert sample["live_allowed_events"] == sample["matured_t20_events"] == 1
     assert sample["avg_net_return"] < 0
-    assert "G5_matured_t20_events" in result["blocking"]
 
 
 @pytest.mark.parametrize("source", ["legacy", "manual", "untracked"])
 def test_non_live_rows_cannot_supply_evidence(db, source):
     _revise(db, _batch(db, source=source))
-    result = _gate(db)
-    assert result["sample"]["live_allowed_decisions"] == result["sample"]["matured_t20_events"] == 0
-    assert {"G1_eod_healthy", "G3_macro_data", G4} <= set(result["blocking"])
+    result = _review(db)
+    assert result["events"]["live_allowed_decisions"] == result["events"]["matured_t20_events"] == 0
+    assert {"eod", "macro"} <= set(result["issues"])
 
 
-def test_gate_rejects_ineligible_or_non_triggering_rows(db):
+def test_collection_rejects_ineligible_or_non_triggering_rows(db):
     _revise(db, _batch(db, split="in_sample"))
     _batch(db, day=ENTRY, state="no_trigger")
-    assert _gate(db)["sample"]["live_allowed_decisions"] == 0
+    assert _review(db)["events"]["live_allowed_decisions"] == 0
 
 
-def test_gate_fails_on_negative_outcomes(db):
-    _revise(db, _batch(db, count=30), negative=True)
-    result = _gate(db)
-    assert {"G6_t20_avg_excess", "G7_t20_median_excess", "G8_t20_win_rate"} <= set(result["blocking"])
+@pytest.mark.parametrize("negative", [False, True])
+def test_single_outcome_is_visible_and_has_no_effect_on_data_checks(db, negative):
+    from qp.signals.watchdog import outcome_summary
+
+    run = _batch(db)
+    _acceptance(db, run=run)
+    before = _review(db)
+    assert before["issues"] == []
+    assert before["events"]["live_allowed_events"] == 1
+    assert before["events"]["matured_t20_events"] == 0
+    assert outcome_summary(db, as_of=EXIT)["metrics"] is None
+    _revise(db, run, negative=negative)
+    result = _review(db)
+    assert result["issues"] == before["issues"]
+    assert result["events"]["matured_t20_events"] == 1
+    assert (result["events"]["avg_net_return"] < 0) is negative
+    observed = outcome_summary(db, as_of=EXIT)
+    assert "minimum_samples" not in observed and "label" not in observed
+    assert observed["sample_size"] == 1
+    assert (observed["metrics"]["mean_net"] < 0) is negative
+    assert observed["metrics"]["win_rate"] == (0 if negative else 1)
 
 
-def test_gate_fails_on_macro_gap_and_acceptance_failure(db):
+def test_reports_macro_gap_and_acceptance_failure(db):
     _acceptance(db, status="failed")
     _batch(db, macro_missing=True)
-    assert {"G2_acceptance", "G3_macro_data"} <= set(_gate(db)["blocking"])
+    assert {"acceptance", "macro"} <= set(_review(db)["issues"])
 
 
 def test_append_future_observations_cannot_rewrite_history(db):
-    before = _gate(db, DAY - ONE)
+    before = _review(db, DAY - ONE)
     _acceptance(db, EXIT)
     _revise(db, _batch(db, count=30))
-    assert _gate(db, DAY - ONE) == before
-    at_entry = _gate(db, ENTRY)
-    assert at_entry["sample"]["pending_events"] == 30
-    assert at_entry["sample"]["matured_t20_events"] == 0
-    assert {"G2_acceptance", G4} <= set(at_entry["blocking"])
+    assert _review(db, DAY - ONE) == before
+    at_entry = _review(db, ENTRY)
+    assert at_entry["events"]["pending_events"] == 30
+    assert at_entry["events"]["matured_t20_events"] == 0
+    assert {"acceptance"} <= set(at_entry["issues"])
 
 
 def test_day_end_uses_shanghai_clock_and_completion_time(db):
     midnight = _at(DAY + ONE, 0).astimezone(dt.UTC)
     _acceptance(db, finish=midnight, run=_batch(db, finish=midnight))
-    result = _gate(db, DAY)
-    assert {"G1_eod_healthy", "G2_acceptance", "G3_macro_data"} <= set(result["blocking"])
-    assert result["sample"]["live_allowed_decisions"] == 0
-    assert set(_gate(db, DAY + ONE)["blocking"]).isdisjoint({"G1_eod_healthy", "G2_acceptance", "G3_macro_data"})
+    result = _review(db, DAY)
+    assert {"eod", "acceptance", "macro"} <= set(result["issues"])
+    assert result["events"]["live_allowed_decisions"] == 0
+    assert set(_review(db, DAY + ONE)["issues"]).isdisjoint({"eod", "acceptance", "macro"})
 
 
 def test_newer_manual_and_future_runs_cannot_mask_natural_failure(db):
     _acceptance(db, status="failed")
     _batch(db, macro_missing=True)
-    before = _gate(db, DAY)
+    before = _review(db, DAY)
     _batch(db, attempt=2, source="manual")
     _batch(db, day=ENTRY)
     _acceptance(db, ENTRY)
-    assert _gate(db, DAY) == before
+    assert _review(db, DAY) == before
 
 
-def test_weekly_attribution_uses_same_observation_cutoff_as_gate(db):
+def test_weekly_attribution_uses_same_observation_cutoff_as_collection(db):
     run = _batch(db)
     _revise(db, run)
     _revise(db, run, collected=_at(EXIT + ONE), revision=3, invalid=True)
     for day, expected in [(ENTRY, 0), (EXIT, 1), (EXIT + ONE, 0)]:
         report = attribution.report(db, end=day, as_of=day)
         assert report["overall"]["n"] == expected
-        assert _gate(db, day)["sample"]["matured_t20_events"] == expected
+        assert _review(db, day)["events"]["matured_t20_events"] == expected
 
 
 def test_latest_visible_revision_wins_even_when_invalid(db):
     run = _batch(db)
     _revise(db, run)
-    before = _gate(db)
-    assert before["sample"]["matured_t20_events"] == 1
+    before = _review(db)
+    assert before["events"]["matured_t20_events"] == 1
     _revise(db, run, collected=_at(EXIT + ONE, 0).astimezone(dt.UTC), revision=3, invalid=True)
-    assert _gate(db) == before
-    after = _gate(db, EXIT + ONE)["sample"]
+    assert _review(db) == before
+    after = _review(db, EXIT + ONE)["events"]
     assert after["matured_t20_events"] == 0
     assert after["invalid_events"] == 1 and after["pending_events"] == 0
 
@@ -395,26 +408,26 @@ def test_invisible_or_unbound_result_cannot_be_admitted(db, reason):
         as_of=EXIT + ONE if reason == "evaluated_later" else EXIT,
         unbound=reason == "unbound",
     )
-    sample = _gate(db, EXIT - ONE if reason == "exit_later" else EXIT)["sample"]
+    sample = _review(db, EXIT - ONE if reason == "exit_later" else EXIT)["events"]
     assert sample["matured_t20_events"] == 0
     if reason != "unbound":
-        assert _gate(db, EXIT + ONE)["sample"]["matured_t20_events"] == 1
+        assert _review(db, EXIT + ONE)["events"]["matured_t20_events"] == 1
 
 
-def test_future_macro_availability_does_not_clear_g3(db):
+def test_future_macro_availability_is_flagged(db):
     run = _batch(db)
     snapshot = db.scalars(select(RiskSnapshot).where(RiskSnapshot.run_id == run.run_id)).one()
-    snapshot.available_at = dict.fromkeys(go_live_gate.MACRO_FIELDS, _at(DAY + ONE, 0).timestamp())
-    assert "G3_macro_data" in _gate(db, DAY)["blocking"]
+    snapshot.available_at = dict.fromkeys(data_quality.MACRO_FIELDS, _at(DAY + ONE, 0).timestamp())
+    assert "macro" in _review(db, DAY)["issues"]
 
 
 def test_retry_qualifies_once_and_uses_its_own_outcome(db):
     _revise(db, _batch(db))
     retry = _batch(db, attempt=2)
-    assert _gate(db)["sample"]["matured_t20_events"] == 0
+    assert _review(db)["events"]["matured_t20_events"] == 0
     # The retry appends its own pending revision after the first fill.
     _revise(db, retry, revision=4, negative=True)
-    result = _gate(db)["sample"]
+    result = _review(db)["events"]
     assert result["live_allowed_decisions"] == result["matured_t20_events"] == 1
     assert result["avg_net_return"] < 0
 
@@ -424,34 +437,32 @@ def test_long_closure_moves_maturity_and_late_collection_does_not_refresh_exit(d
     run = _batch(db)
     exit_day = EXIT + 7 * ONE
     _revise(db, run, collected=_at(exit_day + 15 * ONE))
-    assert _gate(db, EXIT)["sample"]["matured_t20_events"] == 0
-    assert _gate(db, exit_day)["sample"]["matured_t20_events"] == 0
-    result = _gate(db, exit_day + 15 * ONE)
-    assert result["sample"]["latest_exit_date"] == exit_day.isoformat()
-    assert result["sample"]["latest_collected_at"] == _at(exit_day + 15 * ONE).isoformat()
-    assert G4 in result["blocking"]
+    assert _review(db, EXIT)["events"]["matured_t20_events"] == 0
+    assert _review(db, exit_day)["events"]["matured_t20_events"] == 0
+    result = _review(db, exit_day + 15 * ONE)
+    assert result["events"]["latest_exit_date"] == exit_day.isoformat()
+    assert result["events"]["latest_collected_at"] == _at(exit_day + 15 * ONE).isoformat()
 
 
 def test_overdue_collection_is_distinct_from_fresh_exit(db):
     _batch(db, day=DAY - ONE)  # due yesterday, still pending
     _revise(db, _batch(db))
     _batch(db, day=ENTRY)  # not due yet
-    result = _gate(db)
-    assert result["sample"]["due_events"] == 2
-    assert result["sample"]["overdue_events"] == 1
-    assert result["sample"]["pending_events"] == 2
-    assert G4 in result["blocking"]
+    result = _review(db)
+    assert result["events"]["due_events"] == 2
+    assert result["events"]["overdue_events"] == 1
+    assert result["events"]["pending_events"] == 2
 
 
-def test_go_live_gate_cli_is_registered():
+def test_retired_cli_is_not_registered():
     from qp.cli import main
 
     with pytest.raises(SystemExit) as out:
         main(["signals", "go-live-gate", "--help"])
-    assert out.value.code == 0
+    assert out.value.code == 2
 
 
-def test_risk_level_override_without_observations_cannot_clear_macro_gate(db, tmp_path):
+def test_risk_level_override_without_observations_cannot_replace_macro_inputs(db, tmp_path):
     from qp.signals.eod import load_risk_override, persist_risk_snapshot
 
     run = _batch(db)
@@ -460,25 +471,25 @@ def test_risk_level_override_without_observations_cannot_clear_macro_gate(db, tm
     path.write_text('{"level":"ok"}')
     risk = load_risk_override(path)
     persist_risk_snapshot(db, run.run_id, risk, decision_at=run.started_at)
-    assert "G3_macro_data" in _gate(db)["blocking"]
+    assert "macro" in _review(db)["issues"]
 
 
 @pytest.mark.parametrize("timestamp", ["observed_at", "available_at"])
-def test_data_first_known_after_decision_cannot_clear_macro_gate_on_later_replay(db, timestamp):
+def test_data_first_known_after_decision_cannot_replace_macro_inputs_on_later_replay(db, timestamp):
     run = _batch(db)
     snapshot = db.scalars(select(RiskSnapshot).where(RiskSnapshot.run_id == run.run_id)).one()
     snapshot.values = {"vix": 19}
     setattr(snapshot, timestamp, {"vix": run.started_at.timestamp() + 60})
-    assert "G3_macro_data" in _gate(db)["blocking"]
+    assert "macro" in _review(db)["issues"]
 
 
 def test_failed_later_attempt_does_not_reclassify_prior_canonical_success(db):
     _revise(db, _batch(db))
     retry = _batch(db, attempt=2, state="no_trigger")
     retry.status = "failed"
-    result = _gate(db)
-    assert "G1_eod_healthy" in result["blocking"]
-    assert result["sample"]["matured_t20_events"] == 1
+    result = _review(db)
+    assert "eod" in result["issues"]
+    assert result["events"]["matured_t20_events"] == 1
     assert attribution.report(db, as_of=EXIT)["eligible"]["n"] == 1
 
 
@@ -490,10 +501,10 @@ def test_unproven_events_are_not_mature_live_evidence(db, reason):
         db.scalars(select(TargetDecision).where(TargetDecision.run_id == run.run_id)).one().raw_signals = []
     elif reason == "incomplete_run":
         run.target_count += 1
-    result = _gate(db)
-    assert result["sample"]["matured_t20_events"] == 0
+    result = _review(db)
+    assert result["events"]["matured_t20_events"] == 0
     if reason == "incomplete_run":
-        assert "G1_eod_healthy" in result["blocking"]
+        assert "eod" in result["issues"]
     if reason == "premature_exit":
         assert attribution.report(db, as_of=EXIT)["overall"]["n"] == 0
 
@@ -509,22 +520,22 @@ def test_formal_evidence_must_belong_to_the_original_job_and_time(db, issue):
         "bad_clock": {"generated_at": "not a timestamp"},
     }
     job.result = {**job.result, **updates[issue]}
-    assert "G2_acceptance" in _gate(db)["blocking"]
+    assert "acceptance" in _review(db)["issues"]
 
 
 def test_incomplete_attempt_cannot_be_verified_by_one_remaining_target(db):
     run = _batch(db, count=2)
     _revise(db, run)
     db.execute(delete(TargetDecision).where(TargetDecision.run_id == run.run_id, TargetDecision.code == "C001"))
-    result = _gate(db)
-    assert "G1_eod_healthy" in result["blocking"]
-    assert result["sample"]["matured_t20_events"] == 0
+    result = _review(db)
+    assert "eod" in result["issues"]
+    assert result["events"]["matured_t20_events"] == 0
 
 
 def test_untracked_explicit_manual_run_does_not_mask_a_scheduled_run(db):
     _batch(db)
     _batch(db, attempt=2, source="untracked").details = {"batch_source": "manual"}
-    assert "G1_eod_healthy" not in _gate(db)["blocking"]
+    assert "eod" not in _review(db)["issues"]
 
 
 def test_eod_refresh_completed_before_risk_decision_counts_as_available(db, monkeypatch, tmp_path):
@@ -559,5 +570,5 @@ def test_eod_refresh_completed_before_risk_decision_counts_as_available(db, monk
     )
     snapshot = db.scalars(select(RiskSnapshot).where(RiskSnapshot.run_id == out["run_id"])).one()
     assert snapshot.level == "ok" and set(snapshot.available_at.values()) == {start + 1.25}
-    assert go_live_gate._missing_macro(snapshot, _at(DAY + ONE, 0)) == []
+    assert data_quality.missing_macro(snapshot, _at(DAY + ONE, 0)) == []
     assert snapshot.decision_at.timestamp() == start + 1.25

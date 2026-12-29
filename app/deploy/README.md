@@ -16,7 +16,7 @@
 | 排查行情、信号或结算 | [Qlib 交接](QLIB-INCREMENTAL-VERIFICATION.md) · [记录链与影子结算](CHAIN-SHADOW-RUNBOOK.md) · [收益解释](OUTCOME-EXPLAINABILITY-2026-12-06.md) | 核对行情来源、交易日、决策归属及生效修订。 |
 | 核对报告与通知 | [投递状态](NOTIFY-DELIVERY-STATES-2026-12-06.md) · [真实通知开关](M4-LIVE-RUNBOOK.md) · [Telegram 出口](TELEGRAM-EGRESS-HA.md) | 区分任务完成、消息入队与送达。测试环境也可能启用真实投递。 |
 | 查看次日信号与研究报告 | [个人研究网页与会话核验](RESEARCH-LIBRARY.md) | 核对收盘记录、信号去重、模拟账与私有附件。 |
-| 评估策略 | [轮动影子](C13-ROTATION-SHADOW-RUNBOOK.md) · [归因显著性](ATTRIBUTION-SIGNIFICANCE.md) · [策略上线门禁](SIGNAL-GO-LIVE-GATE.md) | 区分信号覆盖与成熟样本。门禁只读，测试发布、通知送达、影子命中或门禁通过均不授予实盘权限。 |
+| 查看信号与归因 | [下一交易日](RESEARCH-LIBRARY.md) · [轮动影子](C13-ROTATION-SHADOW-RUNBOOK.md) · [归因显著性](ATTRIBUTION-SIGNIFICANCE.md) | 定时收盘批次完整且数据可用时显示新信号和重复提醒。17:50 独立验收数据与投递质量。信号与归因均不授权交易。 |
 
 ### 配置与实现
 
@@ -41,6 +41,8 @@
 下列材料保留当时的版本、开关和执行范围。复盘时按日期取证。涉及旧组件时，先查[退役路线与组件清单](DECOMMISSION-ROADMAP.md)，草案和历史操作记录不构成停服授权。
 
 ### 工程评审与阶段手册
+
+- [旧版信号评估退役说明](SIGNAL-GO-LIVE-GATE.md)保留早期记录的查阅入口。
 
 - 评审与冻结记录包括[第三轮复评](REVIEW-2026-12-23.md)、[P1 源码冻结](P1-FREEZE-2026-12-11.md)、[PR 166 回归](P1-PR166-2026-12-11.md)、[工程评分](PLATFORM-SCORECARD-2026-11-25.md)、[类型检查基线](TYPE-CHECK-BASELINE.md)和[功能冻结基线](FREEZE-BASELINE-2026-11-24.md)。
 - 模块验收按阶段查阅 [M4 信号自检](M4-SHADOW-RUNBOOK.md)、[M5 研究导入](M5-SHADOW-RUNBOOK.md)、[M6 旧报告链](M6-SHADOW-RUNBOOK.md)、[M7 前端](M7-FRONTEND-RUNBOOK.md)和 [M8 旧早报链](M8-SHADOW-RUNBOOK.md)。

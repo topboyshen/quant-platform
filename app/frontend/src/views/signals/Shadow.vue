@@ -1,7 +1,7 @@
 <template>
   <n-space vertical>
     <n-text depth="3">
-      共 {{ total }} 条趋势触发后被风控拦截的信号，仅用于验证策略，不进入实盘决策、通知或记录链。
+      共 {{ total }} 条趋势触发后被风控拦截的信号，仅展示模拟结果，不进入实盘决策、通知或记录链。
       各期限显示模拟净收益。“20 日相对基准”显示 20 日模拟净收益与同期基准收益的差值。
     </n-text>
     <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !rows.length" emptyText="暂无影子样本（风控放行或未触发时不会产生）">

@@ -214,16 +214,24 @@ def test_group_by_sector_and_signal_type_marks_overlap():
     assert data["overlap"]["signal_type"] is True
 
 
-def test_sample_status_uses_eligible_count():
-    sufficient = attribution.build_report([_row(net_return=0.01) for _ in range(30)], horizon=20, as_of=DAY)
-    insufficient = attribution.build_report([_row(net_return=0.01) for _ in range(29)], horizon=20, as_of=DAY)
+@pytest.mark.parametrize("count", [1, 29, 30])
+def test_observed_groups_report_losses_without_any_sample_grade(count):
+    report = attribution.build_report([_row(net_return=-0.01) for _ in range(count)], horizon=20, as_of=DAY)
+    assert "threshold" not in report
+    assert report["overall"]["sample_status"] == "observed"
+    assert report["overall"]["avg_net_return"] == pytest.approx(-0.01)
+    assert report["overall"]["win_rate"] == 0
+    assert report["significance"]["overall"]["min_samples"] == 30
+    assert report["significance"]["overall"]["min_clusters"] == 5
+    assert "样本达标" not in attribution.markdown(report)
+
+
+def test_baseline_remains_separate_from_observed_returns():
     baseline = attribution.build_report(
         [_row(verdict="excluded", reason_code="no_trigger", net_return=0.01) for _ in range(5)],
         horizon=20,
         as_of=DAY,
     )
-    assert sufficient["overall"]["sample_status"] == "sufficient"
-    assert insufficient["overall"]["sample_status"] == "insufficient"
     assert baseline["overall"]["sample_status"] == "baseline_only"
 
 
@@ -455,7 +463,7 @@ def test_report_uses_latest_revision_and_chain_joins(conn, monkeypatch):
     sectors = {item["bucket"]: item for item in data["groups"]["sector"]}
     assert sectors["宽基"]["n"] == 1
     assert data["groups"]["signal_type"][0]["bucket"] == "weekly_macd_golden_cross"
-    assert data["sample"]["eligible_matured"] < data["threshold"]
+    assert data["eligible"]["sample_status"] == "observed"
 
     with Session(conn) as session:
         uid = chain.decision_uid_for(session, DAY, "510300")

@@ -24,15 +24,10 @@
           <n-space size="small" style="margin-bottom: 8px">
             <n-tag size="small">成熟 {{ attr.sample.matured_filled }}</n-tag>
             <n-tag size="small">触发 {{ attr.sample.triggered }}</n-tag>
-            <n-tag size="small" :type="attr.sample.eligible_matured >= attr.threshold ? 'success' : 'warning'">
-              合格 {{ attr.sample.eligible_matured }}
-            </n-tag>
-            <n-tag size="small">合格胜率 {{ pct(attr.eligible.win_rate) }}</n-tag>
-            <n-tag size="small">合格净收益 {{ pct(attr.eligible.avg_net_return) }}</n-tag>
-            <n-tag size="small">合格超额 {{ pct(attr.eligible.avg_excess_return) }}</n-tag>
-            <n-tag size="small" :type="attrStatusType(attr.overall.sample_status)">
-              {{ ATTR_STATUS[attr.overall.sample_status] || attr.overall.sample_status }}
-            </n-tag>
+            <n-tag size="small">计入归因 {{ attr.sample.eligible_matured }}</n-tag>
+            <n-tag size="small">归因胜率 {{ pct(attr.eligible.win_rate) }}</n-tag>
+            <n-tag size="small">归因净收益 {{ pct(attr.eligible.avg_net_return) }}</n-tag>
+            <n-tag size="small">归因超额 {{ pct(attr.eligible.avg_excess_return) }}</n-tag>
           </n-space>
           <n-text depth="3" style="display: block; margin-bottom: 8px">
             全部成熟平均净收益 {{ pct(attr.overall.avg_net_return) }}（含未触发基线）
@@ -40,7 +35,7 @@
           </n-text>
           <n-alert v-for="warning in attr.warnings" :key="warning.code" type="warning" :show-icon="true"
                    style="margin-bottom: 8px">
-            {{ warning.message }}
+            {{ attributionMessage(warning) }}
           </n-alert>
           <n-space align="center" style="margin-bottom: 8px">
             <n-select v-model:value="attrDim" size="small" :options="attrDimensionOptions" style="width: 150px" />
@@ -72,26 +67,16 @@
         </n-grid>
         <n-grid :cols="2" :x-gap="16" responsive="screen" item-responsive>
           <n-gi span="2 m:1">
-            <n-card title="样本与进度" size="small">
+            <n-card title="样本与采集" size="small">
               <n-space size="small" style="margin-bottom: 8px">
                 <n-tag v-for="(value, key) in snap.body.sample" :key="key" size="small"
                        :type="key === 'qualified_matured' ? 'success' : key === 'invalid' || key === 'expired_uncollected' ? 'error' : 'default'">
                   {{ SAMPLE[key] || key }} {{ value }}
                 </n-tag>
               </n-space>
-              <n-text depth="3" style="display: block">
-                验证进度（累计）{{ snap.body.progress.matured }}/{{ snap.body.progress.threshold }}
-                · 等待成熟 {{ snap.body.progress.waiting }}
-                · 到期未采集 {{ snap.body.progress.expired_uncollected }}
-                · 历史合格 {{ snap.body.progress.legacy_eligible }}
-              </n-text>
-              <n-text depth="3" style="display: block">
-                最近新增合格日 {{ snap.body.progress.last_new_eligible_date || '—' }}
-                · 下一预计成熟 {{ snap.body.progress.next_expected_maturity || '—' }}
-                （主周期 {{ snap.body.progress.primary_horizon_sessions }} 日）
-              </n-text>
-              <n-text depth="3" type="warning" style="display: block">
-                当前停滞原因：{{ STALL[snap.body.progress.stall_code] || snap.body.progress.stall_code }}
+              <n-text v-if="collection" depth="3" style="display: block">
+                累计已采集 {{ collection.matured }} 条 · 等待到期 {{ collection.waiting }} 条
+                · 到期未采集 {{ collection.expired_uncollected }} 条
               </n-text>
             </n-card>
           </n-gi>
@@ -114,7 +99,7 @@
               <span>决策明细</span>
               <n-select v-model:value="stateFilter" size="small" clearable placeholder="全部状态" style="width: 190px"
                         :options="stateOptions" />
-              <n-select v-model:value="eligibilityFilter" size="small" clearable placeholder="全部资格" style="width: 160px"
+              <n-select v-model:value="eligibilityFilter" size="small" clearable placeholder="样本归属" style="width: 160px"
                         :options="eligibilityOptions" />
               <n-text depth="3">共 {{ total }} 条</n-text>
             </n-space>
@@ -147,7 +132,7 @@
             缺证：所选尝试的主周期结果缺少有效记录
           </n-text>
           <n-data-table size="small" :bordered="false" :data="detail.outcomes" :columns="outcomeCols" :pagination="false" />
-          <n-h4>资格</n-h4>
+          <n-h4>样本归属</n-h4>
           <n-data-table size="small" :bordered="false" :data="detail.eligibility" :columns="eligCols" :pagination="false" />
           <n-h4>证据链接（{{ detail.evidence.length }}）</n-h4>
           <n-text v-if="!detail.evidence.length" depth="3" style="display: block; margin-bottom: 8px">
@@ -188,24 +173,19 @@ import { NAlert, NButton, NCard, NDataTable, NDatePicker, NDescriptions, NDescri
 import AsyncState from '../../components/AsyncState.vue'
 import { api, ApiError } from '../../api/client'
 import { fmt } from '../../util'
+import { attributionMessage } from './strategyModel'
 
 const FUNNEL: Record<string, string> = { checked: '检查', triggered: '触发', risk_blocked: '风控拦截',
   risk_allowed: '风控放行', admitted: '进入样本' }
-const SAMPLE: Record<string, string> = { waiting_maturity: '待成熟', qualified_matured: '合格且成熟',
+const SAMPLE: Record<string, string> = { waiting_maturity: '待成熟', qualified_matured: '结果有效',
   historical_excluded: '历史排除', other_excluded: '其他排除', attribution_pending: '归属待定',
   expired_uncollected: '到期未采集', invalid: '结果无效' }
 const LOSS: Record<string, string> = { universe_members_without_decision: '成员无决策',
-  signal_decisions_without_eligibility: '触发缺资格', matured_without_result: '成熟无结果' }
-const STALL: Record<string, string> = { threshold_met: '验证样本已达标',
-  expired_uncollected: '有到期未采集，需检查结果采集',
-  waiting_maturity: '样本等待成熟', no_admitted: '没有新的合格决策进入成熟队列' }
-
+  signal_decisions_without_eligibility: '触发缺归属', matured_without_result: '成熟无结果' }
+interface Collection { matured: number; waiting: number; expired_uncollected: number }
 interface Snap { snapshot_id: string; digest: string; business_date: string; status: string; generated_at: string;
   body: { funnel: Record<string, number>; sample: Record<string, number>;
-    progress: { scope: string; matured: number; waiting: number; expired_uncollected: number;
-      invalid: number; eligible_total: number; legacy_eligible: number; threshold: number;
-      primary_horizon_sessions: number; last_new_eligible_date: string | null;
-      next_expected_maturity: string | null; stall_code: string };
+    collection?: Collection; progress?: Collection
     loss: Record<string, number> } }
 interface Row { decision_uid: string; snapshot_id?: string | null; attempt_id?: string;
   code: string; name: string | null; data_state: string | null;
@@ -247,9 +227,9 @@ interface WindowData { verdict: string; verdict_label?: string; days_total: numb
 interface AttrStats { n: number; eligible_n: number; win_rate: number | null;
   avg_net_return: number | null; median_net_return: number | null;
   avg_excess_return: number | null; median_excess_return: number | null;
-  sample_status: string; sample_status_label: string }
+}
 interface AttrGroup extends AttrStats { bucket: string }
-interface AttrReport { as_of: string; horizon: number; threshold: number; start: string | null; end: string | null;
+interface AttrReport { as_of: string; horizon: number; start: string | null; end: string | null;
   group_by: string[]; overall: AttrStats; eligible: AttrStats; triggered: AttrStats;
   sample: { decisions: number; triggered: number; matured_filled: number; eligible_matured: number;
     native_matured: number; legacy_matured: number; signal_type_known: number; signal_type_unknown: number };
@@ -280,6 +260,7 @@ const windowCols = [
 
 const ts = ref<number | null>(null)
 const snap = ref<Snap | null>(null)
+const collection = computed(() => snap.value?.body.collection ?? snap.value?.body.progress)
 const rows = ref<Row[]>([])
 const total = ref(0)
 const loading = ref(false), error = ref(''), rowsLoading = ref(false), rowsError = ref('')
@@ -289,9 +270,7 @@ let snapshotRequest = 0, rowsRequest = 0, detailRequest = 0
 const emptyText = '还没有记录链快照（15:55 任务运行后生成；历史导入日没有 native 批次）'
 const lossTotal = computed(() => snap.value ? Object.values(snap.value.body.loss).reduce((a, b) => a + b, 0) : 0)
 
-const ATTR_STATUS: Record<string, string> = { sufficient: '样本达标', insufficient: '样本不足',
-  baseline_only: '仅基线', empty: '无样本' }
-const ATTR_DIMENSIONS: Record<string, string> = { eligibility: '资格', sector: '板块',
+const ATTR_DIMENSIONS: Record<string, string> = { eligibility: '样本归属', sector: '板块',
   signal_type: '信号类型', origin: '数据来源', signal_state: '信号状态', risk_state: '风控状态' }
 const attrDimensionOptions = Object.entries(ATTR_DIMENSIONS).map(([value, label]) => ({ value, label }))
 const attr = ref<AttrReport | null>(null)
@@ -301,22 +280,16 @@ const attrLoading = ref(false), attrError = ref('')
 function pct(value: number | null | undefined) {
   return value === null || value === undefined ? '—' : `${(value * 100).toFixed(2)}%`
 }
-function attrStatusType(status: string): 'success' | 'warning' | 'default' {
-  return status === 'sufficient' ? 'success' : status === 'insufficient' ? 'warning' : 'default'
-}
 const attrCols = [
   { title: '分组', key: 'bucket', minWidth: 120 },
   { title: '样本', key: 'n', width: 70 },
-  { title: '合格', key: 'eligible_n', width: 70 },
+  { title: '计入归因', key: 'eligible_n', width: 90 },
   { title: '胜率', key: 'win_rate', width: 90,
     render: (r: AttrGroup) => pct(r.win_rate) },
   { title: '平均净收益', key: 'avg_net_return', width: 110,
     render: (r: AttrGroup) => pct(r.avg_net_return) },
   { title: '平均超额', key: 'avg_excess_return', width: 110,
     render: (r: AttrGroup) => pct(r.avg_excess_return) },
-  { title: '状态', key: 'sample_status', width: 100,
-    render: (r: AttrGroup) => h(NTag, { size: 'small', type: attrStatusType(r.sample_status) },
-      { default: () => (ATTR_STATUS[r.sample_status] || r.sample_status) }) },
 ]
 
 const stateOptions = [
@@ -325,7 +298,7 @@ const stateOptions = [
   { label: '数据完整', value: 'complete' }, { label: '采集失败', value: 'collection_failed' },
 ]
 const eligibilityOptions = [
-  { label: '合格', value: 'eligible' }, { label: '排除', value: 'excluded' }, { label: '未知', value: 'unknown' },
+  { label: '计入', value: 'eligible' }, { label: '排除', value: 'excluded' }, { label: '未知', value: 'unknown' },
 ]
 // Older snapshots store a binary risk flag even when the risk gate never ran.
 function riskLabel(row: Row) {
@@ -352,7 +325,7 @@ const columns = [
   { title: '数据', key: 'data_state', width: 120 },
   { title: '信号', key: 'signal_state', width: 110 },
   { title: '风控', key: 'risk_state', width: 90, render: riskLabel },
-  { title: '资格', key: 'verdict', width: 100 },
+  { title: '样本归属', key: 'verdict', width: 100 },
   { title: '原因', key: 'eligibility_reason', width: 150 },
   { title: '结果', key: 'result_state', width: 130,
     render: (r: Row) => missingOutcome(r)

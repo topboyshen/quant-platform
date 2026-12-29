@@ -12,9 +12,9 @@ from qp.models.notify import Outbox
 
 MAX_TEXT = 3900  # Telegram hard limit is 4096; leave room for the header.
 _WEEKLY_RUN_CHECKS = {
-    "G1_eod_healthy": "收盘任务",
-    "G2_acceptance": "日终验收",
-    "G3_macro_data": "宏观数据",
+    "eod": "收盘任务",
+    "acceptance": "日终验收",
+    "macro": "宏观数据",
 }
 _WEEKLY_BLOCK_REASONS = {
     "vix": "波动指数（VIX）高于上限",
@@ -97,8 +97,16 @@ def _daily(payload: dict, subject: str | None) -> str:
             value = reading.get(key)
             if value:
                 lines.append(str(value))
-    if reading.get("research_eligibility"):
-        lines.append(str(reading["research_eligibility"]))
+    triggered = payload.get("triggered_targets") or []
+    if triggered:
+        groups: dict[str, list[str]] = {}
+        for target in triggered:
+            label = {"allowed": "风控放行", "blocked": "风控拦截"}.get(target["state"], "待核对")
+            name = f"{target['code']} {target.get('name', '')}".rstrip()
+            groups.setdefault(label, []).append(name)
+        lines.extend(f"原始触发（{label}）：{'、'.join(names)}" for label, names in groups.items())
+    if outcomes := reading.get("outcome_summary"):
+        lines.append(str(outcomes))
     signals = payload.get("today_trend_signals")
     if signals is not None:
         lines.append(f"当日趋势信号：{signals} 条")
@@ -199,7 +207,7 @@ def _etf_shadow(payload: dict, subject: str | None) -> str:
     return "\n".join(lines)
 
 
-def _weekly_collection(collection: dict, validation: dict) -> tuple[str, str | None]:
+def _weekly_collection(collection: dict) -> tuple[str, str | None]:
     expected = collection["expected_days"]
     succeeded = collection["succeeded_days"]
     failed = collection["failed_days"]
@@ -218,15 +226,15 @@ def _weekly_collection(collection: dict, validation: dict) -> tuple[str, str | N
     if collection["latest_success_date"]:
         status += f"。最近一次成功在 {collection['latest_success_date']}"
 
-    overdue = validation["overdue"]
-    needs_verification = validation["unverified"] or validation["unresolved"]
+    overdue = collection.get("overdue", 0)
+    needs_verification = collection.get("unverified") or collection.get("unresolved")
     if overdue:
         status += f"。获准样本有 {overdue} 条逾期未收集"
-    elif validation["due"]:
+    elif collection.get("due"):
         status += "。获准样本无逾期未收集"
-    else:
+    elif "due" in collection:
         status += "。暂无已确认到期的获准样本"
-    awaiting = validation["pending"] - overdue
+    awaiting = collection.get("pending", 0) - overdue
     if awaiting > 0:
         status += f"，另有 {awaiting} 条等待结果"
     if needs_verification:
@@ -265,39 +273,11 @@ def _weekly_risk_review(shadow: dict) -> str:
 def _weekly_briefing(payload: dict, briefing: dict) -> str:
     activity = briefing["activity"]
     collection = briefing["collection"]
-    validation = briefing["validation"]
     shadow = activity["shadow"]
-    collection_status, attention = _weekly_collection(collection, validation)
-    matured, threshold = validation["matured"], validation["threshold"]
-    blocking = validation["blocking"]
-    run_checks = [label for key, label in _WEEKLY_RUN_CHECKS.items() if key in blocking]
+    collection_status, attention = _weekly_collection(collection)
+    run_checks = [label for key, label in _WEEKLY_RUN_CHECKS.items() if key in briefing.get("issues", [])]
     session_days, expected_days = activity["session_days"], collection["expected_days"]
     incomplete_activity = session_days < expected_days
-    if attention:
-        conclusion = "先排查结果采集，继续观察。"
-        next_step = attention
-    elif incomplete_activity:
-        conclusion = "部分交易日缺少信号检查记录，继续观察。"
-        next_step = "先核对缺少记录的交易日及收盘任务。"
-    elif run_checks and session_days:
-        conclusion = "运行检查有待处理，继续观察。"
-        next_step = f"先核对{'、'.join(run_checks)}。"
-    elif activity["data_failed"]:
-        conclusion = "先核对行情数据，继续观察。"
-        next_step = "检查数据不全的标的及对应的运行记录。"
-    elif validation["verdict"] == "PASS":
-        conclusion = "已达到实盘评估门槛，可进入单独评审。"
-        next_step = "复核成交验证和最新策略表现。"
-    elif matured < threshold:
-        conclusion = "样本不足，继续观察，暂不上实盘。"
-        next_step = "继续跟踪获准和被拦截的信号，满 20 个交易日后复核结果。"
-    elif "G4_outcome_freshness" in blocking:
-        conclusion = "近期缺少可用结果，继续观察。"
-        next_step = "积累新的 20 个交易日结果，再复核实盘评估。"
-    else:
-        conclusion = "实盘评估条件尚未全部满足，继续观察。"
-        next_step = "复核上线评估中未通过的项目。"
-
     counts = (
         f"检查 {activity['decisions']} 次，触发 {activity['triggered']} 次，"
         f"风控拦截 {activity['blocked']} 次，放行 {activity['allowed']} 次"
@@ -309,28 +289,35 @@ def _weekly_briefing(payload: dict, briefing: dict) -> str:
     lines = [
         f"【qp】信号策略周报 {payload.get('week') or ''}".rstrip(),
         "",
-        conclusion,
         f"{activity['start']} 至 {activity['end']}，{counts}。",
     ]
     reasons = activity.get("blocked_reasons", {})
     blocked_reasons = [f"{label} {reasons[key]} 次" for key, label in _WEEKLY_BLOCK_REASONS.items() if reasons.get(key)]
     if blocked_reasons:
         lines.append("拦截原因包括" + "、".join(blocked_reasons) + "。")
-    lines.extend(
-        [
-            collection_status,
-            f"实盘评估样本 {matured}/{threshold}。每条须完成 20 个交易日的追踪。",
-        ]
-    )
+    if incomplete_activity:
+        lines.append("部分交易日缺少信号检查记录，请核对收盘任务。")
+    if run_checks and session_days:
+        lines.append(f"运行检查有待处理，请核对{'、'.join(run_checks)}。")
+    if activity["data_failed"]:
+        lines.append("请核对数据不全的标的及对应的运行记录。")
+    lines.append(collection_status)
+    if attention:
+        lines.append(attention)
+    outcomes = briefing.get("outcomes")
+    if outcomes and outcomes["events"]:
+        lines.append(
+            f"历史 T+20 放行信号去重后有 {outcomes['events']} 条模拟结果，"
+            f"平均净收益 {_pct(outcomes['avg_net_return'])}，平均超额 {_pct(outcomes['avg_excess_return'])}，"
+            f"胜率 {outcomes['win_rate']:.2%}。"
+        )
     if (payload.get("confirmed") or {}).get("status") == "unvalidated":
         lines.append("实际成交收益待核实。")
-    if validation["latest_exit_date"]:
-        lines.append(f"最近一条有效样本的退出日期为 {validation['latest_exit_date']}。")
-        if "G4_outcome_freshness" in blocking and not attention:
-            lines.append("该结果已超出上线评估的更新时限。")
+    if collection.get("latest_exit_date"):
+        lines.append(f"最近一条有效样本的退出日期为 {collection['latest_exit_date']}。")
     elif older_date := (payload.get("freshness") or {}).get("data_through"):
         lines.append(f"历史归因结果截至 {older_date}。")
-    lines.extend([_weekly_risk_review(shadow), next_step])
+    lines.append(_weekly_risk_review(shadow))
     if shadow["missing"] or shadow["uncertain"] or shadow.get("unknown_calendar"):
         lines.append("核对风控复盘中缺失或待确认的影子样本。")
     lines.append("网页明细在「信号」下的「策略对比」和「影子样本」。")

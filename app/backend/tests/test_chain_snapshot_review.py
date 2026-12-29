@@ -7,12 +7,12 @@ from sqlalchemy.orm import Session
 from test_eod_retry_gate_p1 import CODE, _job, _recovery
 from test_eod_retry_gate_p1 import DAY as RETRY_DAY
 from test_eod_retry_gate_p1 import ctx as ctx
-from test_go_live_gate import DAY, EXIT, ONE, _at, _batch, _revise
-from test_go_live_gate import db as db
 from test_m4_eod import FakeFetcher, macro_ok, result, risk
+from test_signal_data_quality import DAY, EXIT, ONE, _at, _batch, _revise
+from test_signal_data_quality import db as db
 
 import qp.api.main  # noqa: F401
-from qp.api.chain import chain_decisions
+from qp.api.chain import chain_decisions, chain_snapshot
 from qp.api.signals import _pool_from_chain
 from qp.jobs import signals
 from qp.models.chain import ChainEligibility, ChainSnapshot
@@ -91,7 +91,7 @@ def test_later_outcome_cannot_supply_missing_decision_day_calendar(db):
     db.execute(delete(TradingDay).where(TradingDay.date > DAY))
     run = _batch(db)
     snap = chain.build_snapshot(db, business_date=DAY, now=_at(DAY, 17))
-    assert snap["body"]["progress"]["next_expected_maturity"] is None
+    assert snap["body"]["collection"]["next_expected_maturity"] is None
     db.add_all(
         TradingDay(origin="qp", date=d, is_open=True, source="test")
         for d in (DAY + k * ONE for k in range(1, 29))
@@ -143,6 +143,29 @@ def test_unverifiable_snapshot_identity_cannot_pass_comparison(db, change):
     db.flush()
     assert not chain_compare.compare(db, DAY)["ok"]
     assert chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 18))["verdict"] == "FAIL"
+
+
+def test_legacy_v2_snapshot_remains_readable_without_rewriting_its_digest(db):
+    run = _batch(db)
+    chain.build_snapshot(db, business_date=DAY, now=run.finished_at)
+    values = dict(db.execute(select(ChainSnapshot.__table__)).mappings().one())
+    body = dict(values["body"])
+    body["progress"] = {**body.pop("collection"), "threshold": 30, "stall_code": "waiting_maturity"}
+    digest = chain.sha256_hex(chain.canonical_json(body))
+    values.update(
+        snapshot_id="snp_" + digest[:32],
+        body=body,
+        digest=digest,
+        generated_at=_at(DAY, 17),
+        generator_version="qp-chain.snapshot.v2",
+    )
+    db.add(ChainSnapshot(**values))
+    db.flush()
+    historic = chain_snapshot(date=DAY, db=db)
+    assert historic["snapshot_id"] == values["snapshot_id"]
+    assert historic["body"] == body and historic["digest"] == digest
+    assert chain_compare.compare(db, DAY)["ok"]
+    assert _pool_from_chain(db, DAY)["counts"] == {"allowed": 1}
 
 
 def test_api_retains_published_attempt_until_replacement_snapshot(db):
@@ -342,7 +365,7 @@ def test_window_does_not_replace_prior_evidence_with_a_future_rerun(db):
     assert during["rows"][0]["run_finished"] is None
 
 
-def test_early_snapshot_progress_uses_only_collections_already_visible(db):
+def test_early_snapshot_collection_uses_only_collections_already_visible(db):
     import datetime as dt
 
     from test_m12_chain_window import _seed_day
@@ -351,9 +374,9 @@ def test_early_snapshot_progress_uses_only_collections_already_visible(db):
     _revise(db, prior, collected=_at(EXIT, 15) + dt.timedelta(minutes=45))
     _seed_day(db.connection(), EXIT, snapshot=False)  # EOD finished at 15:33
     early = chain.build_snapshot(db, business_date=EXIT, now=_at(EXIT, 15) + dt.timedelta(minutes=36))
-    assert early["body"]["progress"]["matured"] == 0
+    assert early["body"]["collection"]["matured"] == 0
     on_time = chain.build_snapshot(db, business_date=EXIT, now=_at(EXIT, 16))
-    assert on_time["body"]["progress"]["matured"] == 1
+    assert on_time["body"]["collection"]["matured"] == 1
 
 
 def test_window_excludes_future_shadow_samples_and_returns(db):

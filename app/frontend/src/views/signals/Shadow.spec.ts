@@ -19,7 +19,7 @@ it('shows the reported 20-day excess independently of the simulated net return',
   const wrapper = mount(Shadow)
   try {
     await flushPromises()
-    expect(wrapper.text()).toContain('仅用于验证策略')
+    expect(wrapper.text()).toContain('仅展示模拟结果')
     expect(wrapper.findAll('thead th').slice(-2).map(th => th.text())).toEqual(['20日', '20 日相对基准'])
     expect(wrapper.findAll('tbody tr').map(tr => tr.findAll('td').slice(-2).map(td => td.text()))).toEqual([
       ['反事实 3.10%', '反事实 -1.20%'],
