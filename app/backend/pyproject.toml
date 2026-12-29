@@ -25,6 +25,8 @@ build-backend = "setuptools.build_meta"
 include = ["qp*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Release large replay artifacts as each test passes, retaining failed cases for inspection.
+tmp_path_retention_policy = "failed"
 markers = [
   "assets: needs repo-level docs, lockfiles, deploy units or frontend source; run with --run-assets",
 ]

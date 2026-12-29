@@ -1,4 +1,5 @@
 import os
+import stat
 import uuid
 
 import pytest
@@ -63,6 +64,33 @@ def pytest_collection_modifyitems(config, items):
 def _runtime_env_defaults(monkeypatch):
     for key, value in RUNTIME_ENV_DEFAULTS.items():
         monkeypatch.setenv(key, value)
+
+
+def _unlock_frozen_dirs(root):
+    # Research builders freeze directories at 0555. Only restore owner write
+    # access on directories opened inside pytest's tree, never on link targets.
+    if os.name != "posix" or root.is_symlink() or not root.is_dir():
+        return
+    for _, _, _, fd in os.fwalk(root, follow_symlinks=False):
+        if stat.S_IMODE(os.fstat(fd).st_mode) == 0o555:
+            os.fchmod(fd, 0o755)
+
+
+@pytest.fixture
+def tmp_path(tmp_path):
+    yield tmp_path
+    # Run before pytest's own tmp_path teardown applies the retention policy.
+    _unlock_frozen_dirs(tmp_path)
+
+
+@pytest.fixture(scope="session")
+def tmp_path_factory(tmp_path_factory):
+    yield tmp_path_factory
+    # Shared fixtures also create directories directly with factory.mktemp().
+    # Calling getbasetemp() here could initialize and empty an unused --basetemp.
+    root = getattr(tmp_path_factory, "_basetemp", None)
+    if root is not None:
+        _unlock_frozen_dirs(root)
 
 
 @pytest.fixture(scope="session")
