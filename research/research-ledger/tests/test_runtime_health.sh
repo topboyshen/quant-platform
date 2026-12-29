@@ -93,20 +93,30 @@ run_health() {
   RUNTIME_HEALTH_PHASE2_BACKUP_ROOT="$PHASE2_ROOT" \
   RUNTIME_HEALTH_MAX_BACKUP_AGE_SECONDS=9000 \
   RUNTIME_HEALTH_ROOT_DISK_PATH="$TEST_TMP" \
-  RUNTIME_HEALTH_MAX_ROOT_DISK_USED_PERCENT=85 \
   bash "$SUBJECT"
 }
 
+unset RUNTIME_HEALTH_MAX_ROOT_DISK_USED_PERCENT
 write_state "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 healthy_output="$(run_health)"
 [[ "$healthy_output" == *'RUNTIME_HEALTH=ok'* ]]
 [[ "$healthy_output" == *'business_mode=FROZEN'* ]]
 [[ "$healthy_output" == *'root_disk_used_percent=50'* ]]
-[[ "$healthy_output" == *'root_disk_max_percent=85'* ]]
+[[ "$healthy_output" == *'root_disk_max_percent=95'* ]]
 [[ "$healthy_output" == *"phase2_backup_file=$ARCHIVE_NAME"* ]]
 
-if FAKE_ROOT_DISK_USED_PERCENT=86 run_health >/dev/null 2>&1; then
-  printf 'high root disk usage unexpectedly passed runtime health\n' >&2
+for usage in 85 86 94; do
+  FAKE_ROOT_DISK_USED_PERCENT="$usage" run_health >/dev/null
+done
+for usage in 95 96 100; do
+  if failure="$(FAKE_ROOT_DISK_USED_PERCENT="$usage" run_health 2>&1)"; then
+    printf 'root disk usage %s%% unexpectedly passed runtime health\n' "$usage" >&2
+    exit 1
+  fi
+  [[ "$failure" == *"root_disk_usage_high used_percent=$usage max_percent=95"* ]]
+done
+if RUNTIME_HEALTH_MAX_ROOT_DISK_USED_PERCENT=90 FAKE_ROOT_DISK_USED_PERCENT=90 run_health >/dev/null 2>&1; then
+  printf 'configured root disk threshold was ignored\n' >&2
   exit 1
 fi
 

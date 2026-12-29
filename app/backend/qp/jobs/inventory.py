@@ -14,6 +14,7 @@ from sqlalchemy import delete, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
+from qp.disk import ROOT_DISK_ALERT_PERCENT
 from qp.jobs.builtin import enqueue
 from qp.jobs.registry import JobContext, job
 from qp.jobs.telegram_egress import KEY as TELEGRAM_KEY
@@ -26,7 +27,6 @@ INBOX = Path(os.getenv("QP_INBOX_FILE", "/var/lib/qp-inbox/legacy.json"))
 RETIRED_UNIT_ALERT_KEYS = frozenset(f"unit:{unit}" for unit in RETIRED_UNITS)
 STALE_MIN = 30
 CERT_WARN_HOURS = 48
-DISK_FREE_MIN_GB = 5.0
 HOST_MEM_MIN_MB = 600
 LOG_ERROR_MIN = 50
 OS_UNIT = re.compile(
@@ -125,6 +125,12 @@ def pg_stats(s: Session) -> dict:
     return {"databases": {r[0]: r[1] for r in rows}, "connections": conns, "max_connections": int(maxc)}
 
 
+def _disk_percent(host: dict) -> int | None:
+    # Older snapshots only contain rounded GiB, with no reserved-block count.
+    value = (host.get("disk_root") or {}).get("used_percent")
+    return value if type(value) is int and 0 <= value <= 100 else None
+
+
 def evaluate(snap: dict, unit_rows: list[dict], age_min: float) -> list[tuple[str, str, str, dict]]:
     """Return list of (key, severity, summary, detail) currently firing."""
     f: list[tuple[str, str, str, dict]] = []
@@ -177,9 +183,11 @@ def evaluate(snap: dict, unit_rows: list[dict], age_min: float) -> list[tuple[st
         if e.get("via_proxy") and not e.get("ok"):
             f.append((f"egress:{e['target']}", "warning", f"egress {e['target']} unreachable via proxy", {}))
     hostd = snap.get("host") or {}
-    free = (hostd.get("disk_root") or {}).get("free_gb")
-    if free is not None and free < DISK_FREE_MIN_GB:
-        f.append(("host:disk", "critical" if free < 2 else "warning", f"root disk free {free} GB", {}))
+    used = _disk_percent(hostd)
+    if used is not None and used >= ROOT_DISK_ALERT_PERCENT:
+        free = hostd["disk_root"].get("free_gb")
+        severity = "critical" if free is not None and free < 2 else "warning"
+        f.append(("host:disk", severity, f"root disk {used}% used", {"used_percent": used, "free_gb": free}))
     avail = (hostd.get("mem_mb") or {}).get("MemAvailable")
     if avail is not None and avail < HOST_MEM_MIN_MB:
         f.append(("host:mem", "warning", f"MemAvailable {avail} MB", {}))
@@ -252,8 +260,8 @@ def recovery_evidence(snap: dict, unit_rows: list[dict], age_min: float, open_ke
             if e and not (e.get("via_proxy") and not e.get("ok")):
                 recovered.add(key)
         elif key == "host:disk":
-            free = (host.get("disk_root") or {}).get("free_gb")
-            if free is not None and free >= DISK_FREE_MIN_GB:
+            used = _disk_percent(host)
+            if used is not None and used < ROOT_DISK_ALERT_PERCENT:
                 recovered.add(key)
         elif key == "host:mem":
             avail = (host.get("mem_mb") or {}).get("MemAvailable")

@@ -9,7 +9,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import socket
 import ssl
 import subprocess
@@ -20,6 +19,8 @@ import urllib.request
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
+
+from qp.disk import root_disk
 
 PROXY = os.getenv("QP_EGRESS_PROXY", "http://127.0.0.1:7890")
 CERT_TARGETS = [("443", "127.0.0.1", 443, "150.158.46.28"), ("8443", "127.0.0.1", 8443, "150.158.46.28")]
@@ -280,14 +281,13 @@ def log_errors(minutes: int = 15) -> dict:
 
 
 def host() -> dict:
-    du = shutil.disk_usage("/")
     mem = {}
     for line in Path("/proc/meminfo").read_text().splitlines():
         k, v = line.split(":", 1)
         if k in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
             mem[k] = int(v.split()[0]) // 1024
     return {
-        "disk_root": {"total_gb": round(du.total / 1024**3, 1), "free_gb": round(du.free / 1024**3, 2)},
+        "disk_root": root_disk(),
         "mem_mb": mem,
         "load": os.getloadavg(),
     }

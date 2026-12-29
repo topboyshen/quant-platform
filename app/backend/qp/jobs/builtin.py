@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import os
-import shutil
 import subprocess
 import tempfile
 import time
@@ -16,6 +15,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from qp.config import get_settings
+from qp.disk import ROOT_DISK_ALERT_PERCENT, root_disk
 from qp.jobs.registry import JobContext, job
 from qp.models.base import utcnow
 from qp.models.notify import DeliveryAttempt, Outbox
@@ -139,9 +139,16 @@ def healthcheck(ctx: JobContext) -> dict:
         checks.append(("db", True, None, {}))
     except Exception as e:
         checks.append(("db", False, None, {"error": type(e).__name__}))
-    du = shutil.disk_usage("/")
-    free_gb = du.free / 1024**3
-    checks.append(("disk_root_free_gb", free_gb >= 5, round(free_gb, 2), {}))
+    disk = root_disk()
+    # Preserve the historical free-space metric. Only Use% determines health.
+    checks.append(
+        (
+            "disk_root_free_gb",
+            disk["used_percent"] < ROOT_DISK_ALERT_PERCENT,
+            disk["free_gb"],
+            {"used_percent": disk["used_percent"], "alert_percent": ROOT_DISK_ALERT_PERCENT},
+        )
+    )
     mem = _mem_available_mb()
     checks.append(("mem_available_mb", mem is None or mem >= 600, round(mem, 1) if mem else None, {}))
     api_ok, api_detail = _probe_api(st.api_health_url)

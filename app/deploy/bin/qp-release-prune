@@ -1,7 +1,7 @@
 #!/bin/bash
 # Keep only the newest N qp releases (default 5) plus whatever /opt/qp/current
 # points at. Every release carries its own venv (~90MB), so unbounded growth
-# eventually trips the 85% root-disk health check.
+# eventually trips the 95% root-disk health check.
 #
 # Usage: qp-release-prune [--dry-run]
 # Env:   QP_RELEASE_KEEP (default 5), QP_RELEASE_ROOT (default /opt/qp/releases)
