@@ -193,7 +193,10 @@ def test_superseded_timer_only_explains_the_same_signal_identity(conn, field):
     before, _ = _assess(conn)
     assert "A6_signals" not in before["failed"]
     with Session(conn) as session:
-        stored = session.scalars(select(TrendSignal).where(TrendSignal.code == TARGETS[0].code)).one()
+        # Other scheduled days may also carry this code. Mutate only this fixture's record.
+        stored = session.scalars(
+            select(TrendSignal).where(TrendSignal.code == TARGETS[0].code, TrendSignal.decision_date == ACCEPTANCE_DAY)
+        ).one()
         setattr(
             stored,
             field,
