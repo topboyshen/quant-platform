@@ -1,11 +1,58 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import { api } from '../api/client'
+import { fmt } from '../util'
 import Overview from './Overview.vue'
 
 const push = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 vi.mock('../api/client', () => ({ api: vi.fn() }))
+
+it('groups repeated failures by job and recovery run and keeps all run details available', async () => {
+  const latest = Date.parse('2026-12-28T08:35:00+08:00')
+  const repeated = Array.from({ length: 104 }, (_, index) => ({
+    job_name: 'ops.healthcheck', run_id: 77029 - index, status: 'failed',
+    started_at: new Date(latest - index * 300_000).toISOString(),
+    recovered_by_run_id: 77037,
+  }))
+  const overview = {
+    generated_at: new Date().toISOString(), modules: {}, recent_quality: [],
+    pending: [{ id: 'disk', scope: 'ops', severity: 'warning', summary: '仍待处理' }],
+    same_day_failures: [
+      ...repeated,
+      { ...repeated[0], run_id: 76000, recovered_by_run_id: 76001, status: 'blocked' },
+      { ...repeated[0], job_name: 'research.compare', run_id: 75000, status: 'succeeded', result_failed: true },
+    ],
+  }
+  vi.mocked(api).mockResolvedValueOnce(overview)
+  const wrapper = mount(Overview)
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('.n-alert')).toHaveLength(1)
+    expect(wrapper.text()).toMatch(/仍待处理.*当日已恢复的任务/)
+    expect(wrapper.text().match(/ops\.healthcheck/g)).toHaveLength(2)
+    expect(wrapper.text()).toContain(`最近一次异常 ${fmt(repeated[0].started_at)}`)
+    expect(wrapper.text().match(/后续成功 run 77037/g)).toHaveLength(2)
+    expect(wrapper.text()).toContain('后续成功 run 76001')
+    expect(wrapper.text()).toContain('run 76000')
+    expect(wrapper.text()).toContain('已阻断')
+    expect(wrapper.text()).toContain('research.compare')
+    expect(wrapper.text()).toContain('检查未通过')
+    const details = wrapper.get('details')
+    expect(details.element.open).toBe(false)
+    expect(details.get('summary').text()).toContain('104 次异常')
+    await details.get('summary').trigger('click')
+    expect(details.element.open).toBe(true)
+    expect(details.findAll('li').map(row => row.text())).toEqual(
+      repeated.map(run => `run ${run.run_id} · ${fmt(run.started_at)} · 执行失败`),
+    )
+    vi.mocked(api).mockResolvedValueOnce({ ...overview, same_day_failures: [] })
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('当日已恢复的任务')
+    expect(wrapper.text()).toContain('仍待处理')
+  } finally { wrapper.unmount() }
+})
 
 it.each([
   { status: 'failed', gap: 'research_compare_fail', show: true },

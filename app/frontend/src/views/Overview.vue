@@ -21,20 +21,6 @@
           </n-space>
         </n-card>
 
-        <n-card v-if="data.same_day_failures.length" title="同日曾失败（已由后续运行恢复）" size="small">
-          <n-space vertical size="small">
-            <n-alert v-for="item in data.same_day_failures" :key="`${item.job_name}:${item.run_id}`"
-                     type="warning" :show-icon="true">
-              <n-space align="center" size="small" :wrap="true">
-                <n-tag size="small" type="warning">{{ item.result_failed ? '检查未通过' : item.status }}</n-tag>
-                <n-text strong>{{ item.job_name }}</n-text>
-                <n-text depth="3">run {{ item.run_id }} · {{ fmt(item.started_at) }}</n-text>
-                <n-text depth="3">后续成功 run {{ item.recovered_by_run_id }}</n-text>
-              </n-space>
-            </n-alert>
-          </n-space>
-        </n-card>
-
         <n-card title="当前待处理" size="small">
           <n-empty v-if="!data.pending.length" description="没有待处理异常" />
           <n-space v-else vertical size="small">
@@ -52,6 +38,25 @@
                 证据：{{ evidenceText(issue.evidence) }}
               </n-text>
             </n-alert>
+          </n-space>
+        </n-card>
+
+        <n-card v-if="recoveryGroups.length" title="当日已恢复的任务" size="small">
+          <n-space vertical size="small">
+            <div v-for="{ key, latest, runs } in recoveryGroups" :key="key">
+              <n-space align="center" size="small" :wrap="true">
+                <n-text strong>{{ latest.job_name }}</n-text>
+                <n-text v-if="runs.length === 1" depth="2">{{ failureText(latest) }}</n-text>
+                <n-text v-else depth="2">最近一次异常 {{ fmt(latest.started_at) }}</n-text>
+                <n-tag size="small" type="success">后续成功 run {{ latest.recovered_by_run_id }}</n-tag>
+              </n-space>
+              <details v-if="runs.length > 1" class="recovery-details">
+                <summary>查看 {{ runs.length }} 次异常的运行明细</summary>
+                <ul>
+                  <li v-for="run in runs" :key="run.run_id">{{ failureText(run) }}</li>
+                </ul>
+              </details>
+            </div>
           </n-space>
         </n-card>
 
@@ -188,6 +193,14 @@ interface QualityRow {
   chain_window: string | null
   notification: string
 }
+interface SameDayFailure {
+  job_name: string
+  run_id: number
+  status: string
+  result_failed?: boolean
+  started_at: string | null
+  recovered_by_run_id: number
+}
 interface Overview {
   generated_at: string
   version: string
@@ -199,8 +212,7 @@ interface Overview {
   access: { kind: string; name: string; scopes: string[] }
   modules: Record<string, ModuleData>
   pending: Issue[]
-  same_day_failures: { job_name: string; run_id: number; status: string; result_failed?: boolean;
-    started_at: string | null; recovered_by_run_id: number }[]
+  same_day_failures: SameDayFailure[]
   recent_quality: QualityRow[]
 }
 
@@ -243,6 +255,23 @@ const now = ref(Date.now())
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 let clockTimer: ReturnType<typeof setInterval> | undefined
 const router = useRouter()
+
+const recoveryGroups = computed(() => {
+  // The API returns unacknowledged runs newest first, with their first valid recovery.
+  const groups = new Map<string, SameDayFailure[]>()
+  for (const run of data.value?.same_day_failures ?? []) {
+    const key = `${run.job_name}:${run.recovered_by_run_id}`
+    const group = groups.get(key)
+    if (group) group.push(run)
+    else groups.set(key, [run])
+  }
+  return Array.from(groups, ([key, runs]) => ({ key, latest: runs[0], runs }))
+})
+
+function failureText(run: SameDayFailure) {
+  const status = run.result_failed ? '检查未通过' : run.status === 'blocked' ? '已阻断' : '执行失败'
+  return `run ${run.run_id} · ${fmt(run.started_at)} · ${status}`
+}
 
 const refreshLabel = computed(() => {
   const at = data.value?.generated_at
@@ -359,3 +388,16 @@ onUnmounted(() => {
   if (refreshTimer) clearInterval(refreshTimer)
 })
 </script>
+
+<style scoped>
+.recovery-details { margin-top: 4px; }
+.recovery-details summary { cursor: pointer; }
+.recovery-details ul {
+  max-height: 16rem;
+  overflow-y: auto;
+  margin: 4px 0 0;
+  padding-left: 1.5rem;
+  line-height: 2;
+  font-variant-numeric: tabular-nums;
+}
+</style>
