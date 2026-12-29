@@ -51,13 +51,22 @@ done
 [ -x "$RELEASE/venv/bin/qp" ] || { echo "release venv missing: $RELEASE/venv/bin/qp" >&2; exit 2; }
 [ -x "$PREVIOUS/venv/bin/qp" ] || { echo "previous venv missing: $PREVIOUS/venv/bin/qp" >&2; exit 2; }
 
-current_target=$(readlink -f "$CURRENT" 2>/dev/null || true)
-if [ "$current_target" != "$(readlink -f "$PREVIOUS")" ]; then
-  echo "current release is not the declared previous: ${current_target:-<missing>} != $(readlink -f "$PREVIOUS")" >&2
-  exit 2
-fi
+RELEASE=$(readlink -f -- "$RELEASE")
+PREVIOUS=$(readlink -f -- "$PREVIOUS")
+CURRENT_DIR=$(dirname -- "$CURRENT")
+RESEARCH_REVIEW_HOOK="$CURRENT_DIR/research-review-hook"
+
+check_current() {
+  local current_target
+  current_target=$(readlink -f -- "$CURRENT" 2>/dev/null || true)
+  if [ "$current_target" != "$PREVIOUS" ]; then
+    echo "current release is not the declared previous: ${current_target:-<missing>} != $PREVIOUS" >&2
+    exit 2
+  fi
+}
 
 if [ "$DRY_RUN" = 1 ]; then
+  check_current
   echo "DRY_RUN OK release=$RELEASE previous=$PREVIOUS current=$CURRENT service=$SERVICE health=$HEALTH_URL"
   exit 0
 fi
@@ -65,7 +74,33 @@ fi
 [ "$(id -u)" = 0 ] || { echo "activation must run as root" >&2; exit 2; }
 command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
 command -v systemctl >/dev/null || { echo "systemctl is required" >&2; exit 2; }
-"$RELEASE/venv/bin/qp" --help >/dev/null
+command -v flock >/dev/null || { echo "flock is required" >&2; exit 2; }
+
+# The scheduled observer takes a shared lock on the same file before reading
+# current or the version binding. Keep the inode stable across activations.
+ACTIVATION_LOCK="$CURRENT_DIR/.release-activation.lock"
+if [ -L "$ACTIVATION_LOCK" ] || { [ -e "$ACTIVATION_LOCK" ] && [ ! -f "$ACTIVATION_LOCK" ]; }; then
+  echo "invalid activation lock: $ACTIVATION_LOCK" >&2
+  exit 2
+fi
+saved_umask=$(umask)
+umask 022
+exec 9>>"$ACTIVATION_LOCK"
+umask "$saved_umask"
+flock -x 9
+check_current
+
+review_enabled=0
+if [ -e "$RESEARCH_REVIEW_HOOK" ] || [ -L "$RESEARCH_REVIEW_HOOK" ]; then
+  if [ -L "$RESEARCH_REVIEW_HOOK" ] || [ ! -f "$RESEARCH_REVIEW_HOOK" ] || [ ! -x "$RESEARCH_REVIEW_HOOK" ] ||
+     [ "$(stat -c %u -- "$RESEARCH_REVIEW_HOOK")" != "$EUID" ] ||
+     (( 8#$(stat -c %a -- "$RESEARCH_REVIEW_HOOK") & 022 )); then
+    echo "RESEARCH_REVIEW_HOOK_INVALID path=$RESEARCH_REVIEW_HOOK" >&2
+    exit 2
+  fi
+  review_enabled=1
+fi
+"$RELEASE/venv/bin/qp" --help 9>&- >/dev/null
 
 # DB release check: the database must already be at this release's migration
 # head before the symlink moves.  Production runs the release's qp CLI as the
@@ -79,15 +114,14 @@ if [ -z "$DB_CHECK_CMD" ]; then
   fi
 fi
 echo "DB_CHECK_START command=$DB_CHECK_CMD"
-if ! bash -lc "$DB_CHECK_CMD"; then
+if ! bash -lc "$DB_CHECK_CMD" 9>&-; then
   echo "DB_CHECK_FAILED release=$RELEASE command=$DB_CHECK_CMD" >&2
   exit 2
 fi
 echo "DB_CHECK_OK release=$RELEASE"
 
 switch_to() {
-  ln -sfn "$1" "$CURRENT.tmp"
-  mv -T "$CURRENT.tmp" "$CURRENT"
+  ln -sfnT -- "$1" "$CURRENT.tmp" && mv -T -- "$CURRENT.tmp" "$CURRENT"
 }
 
 health_ok() {
@@ -104,13 +138,7 @@ health_ok() {
 rollback() {
   local reason=${1:-activation_failed}
   echo "ROLLBACK_START reason=$reason previous=$PREVIOUS"
-  set +e
-  switch_to "$PREVIOUS"
-  systemctl restart "$SERVICE"
-  health_ok
-  local rc=$?
-  set -e
-  if [ "$rc" -eq 0 ]; then
+  if switch_to "$PREVIOUS" && systemctl restart "$SERVICE" && health_ok; then
     echo "ROLLBACK_OK previous=$PREVIOUS"
   else
     echo "ROLLBACK_HEALTH_FAILED previous=$PREVIOUS" >&2
@@ -119,10 +147,15 @@ rollback() {
 }
 
 echo "ACTIVATE_START release=$RELEASE previous=$PREVIOUS"
-switch_to "$RELEASE"
+switch_to "$RELEASE" || rollback "switch_failed"
 systemctl restart "$SERVICE" || rollback "restart_failed"
 health_ok || rollback "health_failed"
 if [ -n "$SMOKE_CMD" ]; then
-  bash -lc "$SMOKE_CMD" || rollback "smoke_failed"
+  bash -lc "$SMOKE_CMD" 9>&- || rollback "smoke_failed"
+fi
+if [ "$review_enabled" = 1 ]; then
+  echo "RESEARCH_REVIEW_START release=$RELEASE"
+  "$RESEARCH_REVIEW_HOOK" "$RELEASE" "$HEALTH_URL" 9>&- || rollback "research_review_failed"
+  echo "RESEARCH_REVIEW_OK release=$RELEASE"
 fi
 echo "ACTIVATE_OK release=$RELEASE health=$HEALTH_URL"
