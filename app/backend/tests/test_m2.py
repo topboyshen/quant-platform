@@ -97,7 +97,7 @@ def snap(now=None, **over):
             "system": {"ok": True, "window_min": 15, "counts": {"ssh.service": 3, "noisy.service": 80}, "total": 83},
             "user": {"ok": True, "window_min": 15, "counts": {}, "total": 0},
         },
-        "host": {"disk_root": {"free_gb": 11.2}, "mem_mb": {"MemAvailable": 2000}},
+        "host": {"disk_root": {"free_gb": 11.2, "used_percent": 80}, "mem_mb": {"MemAvailable": 2000}},
     }
     s.update(over)
     return s

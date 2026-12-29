@@ -10,7 +10,7 @@ readonly PHASE2_BACKUP_STATE="${RUNTIME_HEALTH_PHASE2_BACKUP_STATE:-/var/lib/res
 readonly PHASE2_BACKUP_ROOT="${RUNTIME_HEALTH_PHASE2_BACKUP_ROOT:-/var/backups/research-system-phase2}"
 readonly MAX_BACKUP_AGE_SECONDS="${RUNTIME_HEALTH_MAX_BACKUP_AGE_SECONDS:-9000}"
 readonly ROOT_DISK_PATH="${RUNTIME_HEALTH_ROOT_DISK_PATH:-/}"
-readonly MAX_ROOT_DISK_USED_PERCENT="${RUNTIME_HEALTH_MAX_ROOT_DISK_USED_PERCENT:-85}"
+readonly MAX_ROOT_DISK_USED_PERCENT="${RUNTIME_HEALTH_MAX_ROOT_DISK_USED_PERCENT:-95}"
 
 readonly BUSINESS_TIMERS=(
   research-system-phase2-producer.timer
@@ -60,7 +60,8 @@ root_disk_used_raw="$(LC_ALL=C df -P -- "$ROOT_DISK_PATH" | awk 'NR == 2 { print
 root_disk_used_percent="${root_disk_used_raw%\%}"
 [[ "$root_disk_used_raw" == "${root_disk_used_percent}%" && "$root_disk_used_percent" =~ ^[0-9]+$ ]] \
   || fail "root_disk_usage_invalid"
-(( root_disk_used_percent <= MAX_ROOT_DISK_USED_PERCENT )) \
+# The configured percentage is the first value that raises an alert.
+(( root_disk_used_percent < MAX_ROOT_DISK_USED_PERCENT )) \
   || fail "root_disk_usage_high used_percent=$root_disk_used_percent max_percent=$MAX_ROOT_DISK_USED_PERCENT"
 
 health_payload="$(curl --fail --silent --show-error --max-time 5 http://127.0.0.1:18769/health)" \
