@@ -1,8 +1,8 @@
 # Release activation health gate (P1)
 
 `app/deploy/bin/qp-release-activate` is the final switch step for a qp release.
-It does **not** migrate the DB, run jobs, send notifications or touch business
-data. The caller must take the DB backup and run `qp db upgrade` first.
+The switch leaves DB migrations, scheduled jobs, notifications and business
+data unchanged. Back up the DB and run `qp db upgrade` before switching.
 
 ## Preconditions
 
@@ -10,30 +10,32 @@ data. The caller must take the DB backup and run `qp db upgrade` first.
 - Previous release is the current `/opt/qp/current` target.
 - DB is already at the target migration and backed up.
 - New release's runtime lock was installed with `qp-release-venv`.
-- The database is at the release's Alembic head; activation checks this before
+- The database is at the release's Alembic head. Activation checks this before
   switching and exits `DB_CHECK_FAILED` without moving `current` if it is not.
 
 ## Command
 
 ```bash
-sudo app/deploy/bin/qp-release-activate \
+sudo /usr/local/sbin/qp-release-activate \
   --release /opt/qp/releases/<new> \
   --previous /opt/qp/releases/<prev> \
   --health-url http://127.0.0.1:18800/api/health \
   --smoke 'cd /opt/qp/releases/<new>/frontend && npm run smoke'
 ```
 
-The script:
+## Switch sequence
 
-1. validates both releases and the current symlink;
-2. runs `qp db check` as the `qp` user (or `--db-check-cmd`) and refuses to
-   switch on a revision mismatch;
-3. atomically switches `current` with `ln -sfn ... current.tmp` + `mv -T`;
-4. restarts `qp-api`;
-5. polls `/api/health` up to 30 times;
-6. optionally runs the smoke command;
-7. on any failure switches `current` back to the previous release, restarts and
-   re-checks health, then exits nonzero.
+1. Resolve both releases and take an exclusive lock next to `current`.
+2. Recheck the current symlink **after** taking the lock, then validate any
+   installed review hook and check the candidate CLI.
+3. Run `qp db check` as the `qp` user (or `--db-check-cmd`). A revision
+   mismatch leaves the previous release active.
+4. Switch `current` atomically with `ln -sfnT ... current.tmp` and `mv -T`.
+5. Restart `qp-api` and poll `/api/health` up to 30 times.
+6. Run the optional smoke command, then the configured research review hook.
+7. On a switch, restart, health, smoke or review failure, attempt to restore
+   `current`, restart the previous release and check its health under the same
+   lock. The activation exits nonzero even if the rollback succeeds.
 
 `--dry-run` validates the two release paths and current symlink without switching,
 checking the DB, or restarting anything.  `--db-check-cmd` overrides the default
@@ -41,12 +43,71 @@ checking the DB, or restarting anything.  `--db-check-cmd` overrides the default
 for staging or nonstandard database names.  The explicit `QP_APP_DIR` keeps the
 check on the new release's migrations even when the caller's cwd is the old release.
 
+## Research review on nnG8
+
+Use the installed `/usr/local/sbin/qp-release-activate` for upgrades and manual
+rollbacks, including those involving older release directories. Its source is
+[qp-release-activate](bin/qp-release-activate). Keep the copy installed outside
+the release tree so switching versions also works when the previous release
+predates the research review hook.
+
+The activator takes an exclusive lock on `.release-activation.lock` next to
+`current` and runs the optional `research-review-hook` from that same directory.
+The hook must be a regular executable owned by root, with no group or other
+write permission. A missing hook preserves the original activation sequence.
+A broken symlink or unsafe hook stops activation before the switch.
+It receives the resolved candidate directory and the health URL. Failed review
+uses the standard rollback path and emits `research_review_failed`.
+
+On nnG8 the [host hook](observation/research-review-hook) runs as the observation
+service owner. [The release reviewer](bin/qp-research-review-on-release) checks
+the API version and database health, verifies the candidate's content manifest with
+`qp-verify-release`, then runs the existing read-only observation checks.
+Before 18:50 Beijing time, it uses trading days through the previous calendar
+day. It uses the established observation calendar and stops at the window's
+last date, 2027-01-06. On a closed day it checks through the most recent
+trading session. Each due session needs a verified archive and one matching
+scheduled comparison. The final window requires all ten distinct sessions.
+No release runs a missed job or advances the observation count.
+The original [evening reviewer](observation/review.py)
+continues to validate the daily schedule. The
+[timer drop-in](observation/activation-lock.conf) holds a shared lock while it
+reads the version and runs the checks. It waits up to 600 seconds for an
+activation or rollback. A lock timeout fails the service and requires review.
+
+The reviewer records release checks separately in `observe/records/release-review-*.json`.
+Once all checks pass and the API still serves the verified release, it
+atomically replaces `observe/release-sha256`. When a check fails, the reviewer
+leaves the existing binding alone. If the
+final API check or binding replacement fails, the receipt records
+`verified: false`. Use the activation result and the binding to confirm the
+switch. A review receipt alone does not establish which version is running.
+Releases that change the observation engine or depend on a replaced observation
+window require a compatible and independently verified observation setup.
+
+The nnG8 hook is installed at `/opt/qp/research-review-hook`. Install
+`qp-research-review-on-release` and `qp-verify-release` together under
+`/usr/local/lib/qp-release/`, and install `observation/review.py` in the
+existing observer directory alongside `run.py`, `check_window.py` and
+`check_compare.py`. The observer user needs access to the existing daily
+checker and read-only DB queries, plus write access to its observer and
+`records/` directories. For initial installation, seed `release-sha256`
+with the full digest of an already verified release. The lock file stays at
+`/opt/qp/.release-activation.lock`, owned by root and readable by the timer user.
+Install `activation-lock.conf` under the observation service's user-unit
+drop-in directory and reload the user manager. Release trees stay sealed.
+
 ## Rollback semantics
 
-The automatic rollback restores the previous **venv and code**; it does not
+The automatic rollback restores the previous **venv and code**. It does not
 downgrade the database. If a migration was applied, use the DB backup/restore
 runbook separately. A failed rollback health check is printed as
 `ROLLBACK_HEALTH_FAILED` and remains a paging condition.
+
+The [daily cleanup](systemd/qp-release-prune.timer) at 04:10 Beijing time runs
+independently of the activation lock. Schedule the switch outside that cleanup
+and confirm that both the candidate and rollback target will be retained,
+especially for manual switches to older versions.
 
 Manage host timers separately from the application switch. Follow the
 [current backup and restore runbook](BACKUP-RESTORE-RUNBOOK.md) when reverting
@@ -59,8 +120,9 @@ scripts or credentials from historical release directories.
 - For releases with `CONTENT.sha256.json`, run `app/deploy/bin/qp-verify-release <release>`.
   Add `--checkout <clean-source-tree>` after building the pinned checkout's frontend to
   compare the listed files with that source and build. See the [0.3.166 example](REVIEW-2026-12-23.md).
-- `bash -n app/deploy/bin/qp-release-activate`
-- `tests/test_release_activation.py` covers dry-run symlink preservation and the
-  atomic-switch/health/rollback markers.
+- Check both scripts with `bash -n app/deploy/bin/qp-release-activate` and
+  `bash -n app/deploy/observation/research-review-hook`.
+- From `app/backend`, run `python -m pytest -q --run-assets tests/test_release_activation.py tests/test_research_release_review.py`.
+  The tests use temporary releases and simulated services, calendars and receipts.
 - Existing deployment receipts should record the script's `ACTIVATE_OK` or
   `ROLLBACK_*` line.
