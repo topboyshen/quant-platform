@@ -1,5 +1,5 @@
 export const STRATEGY_DIMENSIONS: Record<string, string> = {
-  eligibility: '资格',
+  eligibility: '样本归属',
   sector: '板块',
   signal_type: '信号类型',
   origin: '数据来源',
@@ -14,7 +14,6 @@ export interface AttrStats {
   avg_net_return: number | null
   avg_excess_return: number | null
   sample_status: string
-  sample_status_label: string
 }
 
 export interface AttrGroup extends AttrStats {
@@ -24,7 +23,6 @@ export interface AttrGroup extends AttrStats {
 export interface AttrReport {
   as_of: string
   horizon: number
-  threshold: number
   group_by: string[]
   overall: AttrStats
   executable?: AttrStats
@@ -50,9 +48,16 @@ export interface StrategyOptions {
   sortBy?: StrategySort
 }
 
-/** Flatten the six attribution dimensions into one ranked, sample-gated table. */
+// Older attribution reports include a count threshold. Display the statistical caveat only.
+export function attributionMessage(warning: { code: string; message: string }) {
+  if (warning.code === 'eligible_sample_below_threshold') return '样本较少，统计值容易波动。'
+  if (warning.code === 'executable_significance_insufficient') return '可用记录或不同入场日较少，无法判断统计显著性。'
+  return warning.message
+}
+
+/** Flatten attribution groups, apply the selected filters and rank the rows. */
 export function buildStrategyRows(report: AttrReport, options: StrategyOptions = {}): StrategyRow[] {
-  const minSamples = options.minSamples ?? 5
+  const minSamples = options.minSamples ?? 1
   const dimension = options.dimension || null
   const hideUnknown = options.hideUnknown ?? true
   const hideBaseline = options.hideBaseline ?? true

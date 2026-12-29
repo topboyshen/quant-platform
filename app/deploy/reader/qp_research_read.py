@@ -1,4 +1,4 @@
-"""Read-only session brief for the single-user site. Serve only through the authenticated Unix socket."""
+"""Authenticated, read-only view of the latest scheduled closing signals."""
 
 from __future__ import annotations
 
@@ -11,14 +11,28 @@ from qp.auth.sessions import resolve_session
 from qp.config import get_settings
 from qp.db import get_engine
 from qp.market import trading_calendar as calendar
-from qp.models.signals import TargetDecision
-from qp.signals import go_live_gate as gate
-from qp.signals.chain_base import CST, scheduled_run
-from qp.signals.chain_read import decision_rows
+from qp.models.chain import (
+    ChainAttempt,
+    ChainBatch,
+    ChainDecision,
+    ChainState,
+    ChainUniverseMember,
+)
+from qp.models.ops import JobRun
+from qp.models.signals import EodRun, RiskSnapshot, TargetDecision
+from qp.signals.acceptance import accepted_timer_run
+from qp.signals.chain_base import (
+    CST,
+    natural_batch_key,
+    scheduled_run,
+    scheduled_run_filter,
+)
+from qp.signals.data_quality import MACRO_FIELDS, missing_macro
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+Key = tuple[str, str, dt.date]
 
 
 def session_dates(db: Session, now: dt.datetime) -> tuple[dt.date, dt.date] | None:
@@ -42,35 +56,230 @@ def session_dates(db: Session, now: dt.datetime) -> tuple[dt.date, dt.date] | No
     return closed, following[0]
 
 
-def watchlist(
-    rows: list[dict[str, Any]], current_id: int, evidence: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
-    """Same event definition as the formal gate, including the original observation date."""
-    complete = gate._complete_runs(rows)
-    events = {tuple(entry["event"]): entry for entry in evidence}
-    first: dict[tuple[str, str, str], dt.date] = {}
-    current: set[tuple[str, str, str]] = set()
+def signal_keys(row: TargetDecision) -> set[Key] | None:
+    signals = row.raw_signals
+    if not isinstance(signals, list) or len(signals) != row.raw_trigger_count:
+        return None
+    keys: set[Key] = set()
+    for raw in signals:
+        if not isinstance(raw, dict):
+            return None
+        kind, detail = raw.get("signal_type"), raw.get("detail")
+        stamp = (
+            detail.get("data_date") if isinstance(detail, dict) else None
+        ) or raw.get("data_date")
+        if not isinstance(kind, str) or not kind.strip() or not isinstance(stamp, str):
+            return None
+        try:
+            day = dt.date.fromisoformat(stamp)
+        except ValueError:
+            return None
+        if day > row.decision_date:
+            return None
+        keys.add((row.code, kind.strip(), day))
+    return keys
+
+
+def closing_signals(
+    run: EodRun, rows: list[TargetDecision], universe: set[str]
+) -> tuple[dict[Key, str], int] | None:
+    """Check source coverage and keep the risk decision made by the closing job."""
+    if (
+        not run.target_count
+        or len(rows) != run.target_count
+        or len(universe) != run.target_count
+        or {r.code for r in rows} != universe
+        or run.signal_count != run.blocked_signal_count + run.allowed_signal_count
+    ):
+        return None
+    current: dict[Key, str] = {}
+    blocked = blocked_signals = 0
     for row in rows:
-        if row["run_id"] not in complete or not gate._eligible(row):
+        if (
+            row.data_status != "ok"
+            or row.decision_date != run.decision_date
+            or row.run_id != run.run_id
+        ):
+            return None
+        keys = signal_keys(row)
+        if keys is None:
+            return None
+        if not keys:
+            if (
+                row.decision_state != "no_trigger"
+                or row.risk_action != "not_applicable"
+            ):
+                return None
+        elif row.decision_state == row.risk_action == "blocked":
+            blocked += 1
+            blocked_signals += len(keys)
+        elif row.decision_state == row.risk_action == "allowed":
+            for key in keys:
+                current[key] = row.name or row.code
+        else:
+            return None
+    # The EOD audit counts stored signals; a weekly bar already notified on another
+    # day may be omitted from that count and is still a repeat in today's raw rows.
+    if (
+        run.allowed_signal_count > len(current)
+        or run.blocked_signal_count > blocked_signals
+    ):
+        return None
+    return current, blocked
+
+
+def watchlist(
+    current: dict[Key, str], day: dt.date, prior: list[TargetDecision]
+) -> list[dict[str, str]]:
+    """History only labels repeats. No historic observation is required for display."""
+    first = dict.fromkeys(current, day)
+    for row in prior:
+        if (
+            row.decision_state != "allowed"
+            or row.risk_action != "allowed"
+            or row.data_status != "ok"
+        ):
             continue
-        for key in gate._event_keys(row):
-            first[key] = min(first.get(key, row["trade_date"]), row["trade_date"])
-            if row["run_id"] == current_id and key in events:
-                current.add(key)
-    notes = []
-    for key in sorted(current):
-        entry = events[key]
-        notes.append(
-            {
-                "code": key[0],
-                "kind": key[1],
-                "source": key[2],
-                "first": first[key].isoformat(),
-                "due": entry["expected_maturity_date"],
-                "state": entry["state"],
-            }
+        for key in signal_keys(row) or ():
+            if key in first:
+                first[key] = min(first[key], row.decision_date)
+    return [
+        {
+            "code": key[0],
+            "kind": key[1],
+            "source": key[2].isoformat(),
+            "first": first[key].isoformat(),
+            "name": current[key],
+        }
+        for key in sorted(current, key=lambda k: (first[k] != day, k))
+    ]
+
+
+def prior_signals(
+    db: Session, current: dict[Key, str], day: dt.date, now: dt.datetime
+) -> list[TargetDecision]:
+    if not current or (start := min(key[2] for key in current)) >= day:
+        return []
+    latest = (
+        select(EodRun.run_id)
+        .where(
+            EodRun.decision_date >= start,
+            EodRun.decision_date < day,
+            EodRun.started_at <= now,
+            scheduled_run_filter(cutoff=now),
         )
-    return notes
+        .distinct(EodRun.decision_date)
+        .order_by(EodRun.decision_date, EodRun.attempt_no.desc(), EodRun.run_id.desc())
+        .subquery()
+    )
+    return list(
+        db.scalars(
+            select(TargetDecision)
+            .join(EodRun, EodRun.run_id == TargetDecision.run_id)
+            .join(latest, latest.c.run_id == EodRun.run_id)
+            .where(
+                TargetDecision.code.in_({key[0] for key in current}),
+                TargetDecision.decision_date == EodRun.decision_date,
+                TargetDecision.decision_state == "allowed",
+                EodRun.status == "success",
+                EodRun.data_date == EodRun.decision_date,
+                EodRun.finished_at <= now,
+                EodRun.failed_count == 0,
+                EodRun.target_count == EodRun.evaluated_count,
+            )
+        )
+    )
+
+
+def quality_status(db: Session, run: EodRun, now: dt.datetime) -> str:
+    """The scheduled audit is an independent status, never a release condition."""
+    scheduled = dt.datetime.combine(run.decision_date, dt.time(17, 50), tzinfo=CST)
+    if now < scheduled:
+        return "pending"
+    audit = db.scalar(
+        select(JobRun)
+        .where(
+            JobRun.job_name == "signals.acceptance",
+            JobRun.trigger == "timer",
+            JobRun.started_at >= scheduled,
+            JobRun.started_at < scheduled + dt.timedelta(minutes=1),
+            JobRun.started_at <= now,
+        )
+        .order_by(JobRun.started_at.desc(), JobRun.id.desc())
+        .limit(1)
+    )
+    if (
+        audit is None
+        or audit.status == "running"
+        or (audit.finished_at and audit.finished_at > now)
+    ):
+        return "pending" if now < scheduled + dt.timedelta(minutes=5) else "warning"
+    return "ok" if accepted_timer_run(run, audit) else "warning"
+
+
+def current_rows(
+    db: Session, run: EodRun, now: dt.datetime
+) -> tuple[list[TargetDecision], set[str]]:
+    """Match the actual attempt and its frozen pool, without consulting simulated trades."""
+    batch = db.get(ChainBatch, natural_batch_key(run.decision_date))
+    if (
+        batch is None
+        or batch.source != "timer"
+        or batch.trade_date != run.decision_date
+        or batch.expected_target_count != run.target_count
+        or batch.created_at > now
+    ):
+        return [], set()
+    codes = set(
+        db.scalars(
+            select(ChainUniverseMember.code).where(
+                ChainUniverseMember.universe_version == batch.universe_version
+            )
+        )
+    )
+
+    def latest(aspect: str):
+        return (
+            select(ChainState.state)
+            .where(
+                ChainState.decision_uid == ChainAttempt.decision_uid,
+                ChainState.source_attempt_id == ChainAttempt.attempt_id,
+                ChainState.aspect == aspect,
+                ChainState.created_at <= now,
+                ChainState.observed_at <= now,
+            )
+            .order_by(ChainState.state_seq.desc())
+            .limit(1)
+            .correlate(ChainAttempt)
+            .scalar_subquery()
+        )
+
+    rows = db.execute(
+        select(TargetDecision, latest("data"), latest("signal"), latest("risk"))
+        .join(ChainAttempt, ChainAttempt.run_id == TargetDecision.run_id)
+        .join(ChainDecision, ChainDecision.decision_uid == ChainAttempt.decision_uid)
+        .where(
+            TargetDecision.run_id == run.run_id,
+            ChainDecision.code == TargetDecision.code,
+            ChainDecision.trade_date == TargetDecision.decision_date,
+            ChainDecision.origin == "native",
+            ChainDecision.attribution_status == "confirmed",
+            ChainDecision.batch_key == batch.batch_key,
+            ChainDecision.universe_version == batch.universe_version,
+            ChainAttempt.completed_at <= now,
+            ChainAttempt.error_code.is_(None),
+        )
+    )
+    checked = []
+    for row, data, signal, risk in rows:
+        # Untouched targets have binary "allowed" in the chain but no applicable
+        # risk action in the original decision. Require both records to agree.
+        expected_signal = "triggered" if row.raw_trigger_count else "not_triggered"
+        expected_risk = row.risk_action if row.raw_trigger_count else "allowed"
+        if data != "complete" or signal != expected_signal or risk != expected_risk:
+            return [], set()
+        checked.append(row)
+    return checked, codes
 
 
 def brief(db: Session, now: dt.datetime) -> dict[str, Any]:
@@ -101,59 +310,24 @@ def brief(db: Session, now: dt.datetime) -> dict[str, Any]:
         or not run.target_count
     ):
         return answer
-    report = gate.evaluate(db, as_of=day)
-    checks = {item["id"]: item for item in report["checks"]}
-    if checks["G1_eod_healthy"]["metrics"].get(
-        "decision_date"
-    ) != day.isoformat() or any(
-        checks[key]["status"] != "PASS"
-        for key in ("G1_eod_healthy", "G2_acceptance", "G3_macro_data")
-    ):
-        return answer
-    stats = report["sample"]
-    rows = decision_rows(db, horizon=gate.HORIZON, as_of=day, natural_only=True)
-    items = watchlist(rows, run.run_id, stats["event_evidence"])
-    # Use names only, never expose adjusted prices as a possible trade instruction.
-    names = dict(
-        db.execute(
-            select(TargetDecision.code, TargetDecision.name).where(
-                TargetDecision.run_id == run.run_id,
-                TargetDecision.decision_state == "allowed",
-                TargetDecision.risk_action == "allowed",
-                TargetDecision.data_status == "ok",
-            )
-        ).all()
+    snapshot = db.scalar(
+        select(RiskSnapshot).where(
+            RiskSnapshot.run_id == run.run_id,
+            RiskSnapshot.decision_at <= run.finished_at,
+        )
     )
-    if (
-        set(names) != {entry["code"] for entry in items}
-        or len(names) != run.allowed_signal_count
-    ):
+    if snapshot is None or MACRO_FIELDS <= set(missing_macro(snapshot, now)):
         return answer
-    for entry in items:
-        entry["name"] = names[entry["code"]]
-    due = sorted(
-        {
-            e["expected_maturity_date"]
-            for e in stats["event_evidence"]
-            if e["state"] == "pending" and e["expected_maturity_date"]
-        }
-    )
+    signals = closing_signals(run, *current_rows(db, run, now))
+    if signals is None:
+        return answer
+    current, blocked = signals
     answer.update(
-        state="checked",
+        state="ready",
         scanned=run.evaluated_count,
-        watch=items,
-        decisions=stats["live_allowed_decisions"],
-        events=stats["live_allowed_events"],
-        mature=stats["matured_t20_events"],
-        required=report["thresholds"]["min_matured_t20_events"],
-        horizon=report["horizon"],
-        next_due=due[0] if due else None,
-        overdue=stats["overdue_events"],
-        mean_excess=stats["avg_excess_return"],
-        median_excess=stats["median_excess_return"],
-        win_rate=stats["win_rate"],
-        gate=report["verdict"],
-        blocked=report["blocking"],
+        blocked_count=blocked,
+        watch=watchlist(current, day, prior_signals(db, current, day, now)),
+        quality=quality_status(db, run, now),
     )
     return answer
 

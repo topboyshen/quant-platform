@@ -68,10 +68,10 @@ ETF 记录链是 `target_decision` 的受控后继：
 - **双写**：`signals.eod` 先写 `target_decision`，再由 `signals.chain.register_run` 追加不可变的 `chain_*` 行。
 - **实现**：`signals/chain.py` 是对 `chain_base`（身份/原语）、`chain_writer`（双写/结果）、`chain_snapshot`（快照组装）的兼容 facade；历史 `qp.signals.chain` 导入面不变。
 - **身份**：确定性 `decision_uid`、输入证据摘要、universe 与批次版本。
-- **快照**：`chain_snapshot` 是读取信封，`chain_snapshot_item` 承载漏斗/样本/进度/损失分桶。
+- **快照**由 `chain_snapshot` 记录读取范围，`chain_snapshot_item` 保存漏斗、样本和损失分桶。
 - **证据链接**：`chain_evidence_link` 记录 `sidecar_kind=db_row`、期望/实际摘要，以及 `present/verified`、`present/failed`、`missing/pending`。
 - **读取开关**：`QP_CHAIN_READS=1` 读快照；缺快照时回退 `target_decision` 并标 `source=legacy_fallback`、`fallback=true`；`QP_CHAIN_READS_FALLBACK=0` 恢复严格空响应。
-- **只读归因**：`GET /api/signals/chain/attribution` 与 `qp chain attribution` 使用最新结果修订、当前资格/状态，按六个维度分组；合格样本不足 30 条时明确不给出绩效结论；`migrated_v1` 且无 `raw_signals` 的行记为 `unknown`，不做推断。
+- **只读归因**可通过 `GET /api/signals/chain/attribution` 和 `qp chain attribution` 查询。两者按最新结果修订和当前资格，分六个维度统计。`migrated_v1` 且无 `raw_signals` 的行记为 `unknown`，不做推断。
 
 外部产物（模型文件、冻结输入、导出的评分载荷）不当作决策，使用单独的**产物证据清单**绑定主机、属主、权限、字节数、版本与 SHA-256；只有身份与期望一致才标 `verified`，没有期望时标 `unknown`。
 
@@ -98,7 +98,7 @@ ETF 记录链是 `target_decision` 的受控后继：
 
 - 总览：市场、信号、研究、报告、运维五个业务模块的截止时间、完成状态、缺口与证据；
 - 行情：健康、标的、日历、指数收盘、覆盖、导入；
-- 研究：回测、AI 分析、研究项目、ETF 评分；
+- 研究首页显示[下一交易日信号](app/deploy/RESEARCH-LIBRARY.md)，另有成果总览、组合测算、回测、AI 分析、研究项目和 ETF 评分。
 - 信号：运行、ETF 池、趋势、结果、影子、规则影子、轮动影子、链对比、策略横向对比；
 - 报告：报告中心、投递记录；
 - 运维：任务、监控、告警、对比、服务、覆盖、令牌；
@@ -123,7 +123,7 @@ ETF 记录链是 `target_decision` 的受控后继：
 ```
 15:30 EOD → 15:55 链快照 → 16:12 5 日窗口
 16:45 仓外生成 ETF 评分 → 16:55 / 17:25 导入 → 17:40 研究观察报告
-17:50 信号验收 → 18:10 研究比对 → 18:15 自动冻结 → 18:30 双引擎自然对账
+17:50 独立数据质量与投递验收 → 18:10 研究比对 → 18:15 自动冻结 → 18:30 双引擎自然对账
 ```
 
 只有配置了重试时段的任务会在下一时段重试。失败记录保留在 `ops.job_run`，并计入观察分母。
@@ -131,10 +131,10 @@ ETF 记录链是 `target_decision` 的受控后继：
 ### 4.3 结果口径
 
 - 持有期 `HORIZONS = (1, 3, 5, 10, 20)` 个交易日（`app/backend/qp/signals/chain_base.py`）。
-- 资格策略 `eligibility.v1`；归因样本门槛 30 条合格样本（`SAMPLE_THRESHOLD = 30`）。
+- 归因分析使用 `eligibility.v1` 筛选样本。`SAMPLE_THRESHOLD = 30` 仅用于说明统计样本量是否充足，不影响收盘信号显示。
 - 结果取最新 revision；未成熟、未成交或缺少净收益的记录不进入成熟样本。
 - 历史 `migrated_v1` 行缺少 `raw_signals` 时，信号类型记 `unknown`，不推断。
-- 归因是分组观察排序，不是加仓/停止建议；低于门槛只能作描述性参考。
+- 归因结果用于比较各组的历史表现。样本不足时仅作描述性参考。
 
 ### 4.4 证据口径
 
@@ -172,7 +172,7 @@ ETF 记录链是 `target_decision` 的受控后继：
 
 - 本项目用于研究与信号工程，不构成投资建议，不承诺收益。
 - CI、定时任务验收、策略有效性和交易授权各自判断。手工回放不增加自然观察日。零触发只能说明扫描情况。
-- [信号准入](app/deploy/SIGNAL-GO-LIVE-GATE.md)只统计满足条件且已有成熟 T+20 结果的真实 EOD 决策。旧系统导入、影子、反事实结果和无触发基线均排除在外。通过门槛也不自动授权交易。
+- 当日定时收盘批次完成且数据可用后，[下一交易日](app/deploy/RESEARCH-LIBRARY.md)直接显示本次信号，区分新增与重复。无需等历史收益或样本数达到某个水平。17:50 的[独立验收](app/deploy/M4-LIVE-RUNBOOK.md)检查数据与投递质量。显示信号不会授权交易或下单。
 - 仓库根目录未声明统一许可证。使用第三方快照前请查原组件的许可和商标要求。
 
 ## 7. 文档索引

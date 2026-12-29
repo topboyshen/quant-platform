@@ -7,8 +7,8 @@ from threading import Barrier
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
-from test_go_live_gate import DAY, ENTRY, EXIT, ONE, _at, _batch, _gate, _revise
-from test_go_live_gate import db as db  # noqa: F401
+from test_signal_data_quality import DAY, ENTRY, EXIT, ONE, _at, _batch, _review, _revise
+from test_signal_data_quality import db as db  # noqa: F401
 
 from qp.jobs import signals as jobs
 from qp.market.kline import DailyBar, KlineResult
@@ -157,9 +157,9 @@ def test_existing_contradiction_excluded_only_after_visible(db):
         )
     )
     db.flush()
-    assert _gate(db, EXIT)["sample"]["matured_t20_events"] == 1
-    assert _gate(db, EXIT + ONE)["sample"]["matured_t20_events"] == 0
-    assert watchdog.validity_card(db, as_of=EXIT + ONE)["sample_size"] == 0
+    assert _review(db, EXIT)["events"]["matured_t20_events"] == 1
+    assert _review(db, EXIT + ONE)["events"]["matured_t20_events"] == 0
+    assert watchdog.outcome_summary(db, as_of=EXIT + ONE)["sample_size"] == 0
     summary = collect(db, "chain", EXIT + ONE, Quotes(False))
     assert not summary["ok"] and summary["entry_conflicts"] == 1
 
@@ -298,7 +298,7 @@ def test_archived_raw_rejection_is_not_an_executable_sibling(db, monkeypatch):
     report = outcome_explain.report(db, sources=["decision_outcome"], limit=1)
     assert report["sources"][0]["rows"][0]["explanation"] == row["explanation"]
     as_of = max(EXIT, dt.datetime.now(chain.CST).date()) + ONE
-    assert watchdog.validity_card(db, as_of=as_of)["sample_size"] == 0
+    assert watchdog.outcome_summary(db, as_of=as_of)["sample_size"] == 0
 
 
 def test_history_import_rejects_conflicting_sources(db, monkeypatch):

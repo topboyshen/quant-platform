@@ -1164,8 +1164,9 @@ def test_pool_page_has_record_chain_tab():
     assert 'tab="研究池"' in pool and 'tab="记录链"' in pool and "<ChainPanel" in pool
     for label in ("检查", "触发", "风控拦截", "风控放行", "进入样本"):
         assert label in panel, label
-    for label in ("待成熟", "合格且成熟", "历史排除", "成员无决策", "触发缺资格", "证据链接", "信号明细"):
+    for label in ("待成熟", "结果有效", "到期未采集", "历史排除", "成员无决策", "触发缺归属", "证据链接", "信号明细"):
         assert label in panel, label
+    assert "验证进度" not in panel and "threshold_met" not in panel
     assert "legacy_evidence" in panel
     assert "/signals/chain/snapshot" in panel and "/signals/chain/decisions" in panel
     assert "/signals/chain/decision/" in panel

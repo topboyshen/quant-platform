@@ -18,7 +18,6 @@ function group(bucket: string, n: number, excess: number | null, overrides: Reco
 const report: AttrReport = {
   as_of: '2026-11-24',
   horizon: 20,
-  threshold: 30,
   group_by: ['eligibility', 'sector'],
   overall: group('all', 20, 0.01),
   eligible: group('eligible', 1, 0.02),
@@ -39,7 +38,7 @@ const report: AttrReport = {
 }
 
 describe('buildStrategyRows', () => {
-  it('flattens dimensions, hides unknown, applies sample gate and sorts by excess', () => {
+  it('flattens dimensions, hides unknown, applies selected size filter and sorts by excess', () => {
     const rows = buildStrategyRows(report, { minSamples: 5 })
     expect(rows.map((row) => `${row.dimension}:${row.bucket}`)).toEqual([
       'sector:宽基',

@@ -36,10 +36,9 @@ const covered = computed(() => bands.reduce((sum, b) => sum + props.plan[b].cove
 <template>
   <main class="qp-publication">
     <div class="pub-row">
-      <router-link to="/research/next">← 下一交易日怎么做</router-link>
+      <router-link to="/research/next">← 下一交易日信号</router-link>
       <router-link to="/research/results">十三项研究简明版</router-link>
       <div class="pub-links">
-        <a :href="base + 'guide.pdf'" target="_blank" rel="noopener">先看一页说明</a>
         <a :href="base + 'combined.pdf'" target="_blank" rel="noopener">方案 PDF</a>
         <a :href="base + 'combined.xlsx'" download>下载可调成本核算表</a>
       </div>
@@ -48,7 +47,7 @@ const covered = computed(() => bands.reduce((sum, b) => sum + props.plan[b].cove
       <h1>30 万元组合</h1>
       <span class="pub-status">历史模拟 · 未接入实盘</span>
     </div>
-    <p>{{ data.conclusion }} 先用模拟账户跟踪。要换成你的成本，下载核算表，只改「费用试算」里的 B4 到 B7。</p>
+    <p>{{ data.conclusion }} 要换成你的成本，下载核算表，只改「费用试算」里的 B4 到 B7。</p>
     <div ref="controls" class="pub-row">
       <div class="pub-options" aria-label="选择独立历史时段">
         <button v-for="b in bands" :key="b" :aria-pressed="band === b" @click="band = b">{{ periods[b] }}</button>
@@ -141,7 +140,7 @@ const covered = computed(() => bands.reduce((sum, b) => sum + props.plan[b].cove
       <p class="pub-caption">对照与压力测试用于检查结果是否稳定。这里没有按事后盈利重新挑选组合。</p>
     </section>
     <section class="pub-panel">
-      <h2>组合规则与验证边界</h2>
+      <h2>组合规则与测算范围</h2>
       <p>{{ data.assumptions }}</p>
       <p>{{ data.mechanics }}</p>
       <div class="pub-links">

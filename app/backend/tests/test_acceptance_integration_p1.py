@@ -22,7 +22,7 @@ from qp.models.market import TradingDay
 from qp.models.notify import DeliveryAttempt, Outbox
 from qp.models.ops import JobRun
 from qp.models.signals import EodRun, RiskSnapshot, TargetDecision, TrendSignal
-from qp.signals import acceptance, chain, go_live_gate
+from qp.signals import acceptance, chain, data_quality
 from qp.signals.universe import TARGETS
 
 
@@ -101,17 +101,17 @@ def _assess(conn, slot=SLOT):
         result["generated_at"] = slot.isoformat()
         job.result = {**result, "ok": result["verdict"] != "FAIL"}
         session.flush()
-        return result, go_live_gate.evaluate(session, as_of=DAY)
+        return result, data_quality.review(session, as_of=DAY)
 
 
 def test_failed_first_attempt_does_not_poison_real_acceptance_of_successful_retry(conn):
     _attempt(conn, 1, failed=True)
     retry = _attempt(conn, 2, triggers=True)
     _deliver(conn, retry)
-    result, gate = _assess(conn)
+    result, quality = _assess(conn)
     assert result["failed"] == []
     assert result["run_quality"] == "natural"
-    assert "G2_acceptance" not in gate["blocking"]
+    assert "acceptance" not in quality["issues"]
 
 
 @pytest.mark.parametrize("label", [True, False])
@@ -119,9 +119,9 @@ def test_manual_batch_cannot_replace_scheduled_run_or_create_a_false_backlog(con
     expected = _attempt(conn, 1)
     _attempt(conn, 2, source="manual", triggers=True, label=label)
     _deliver(conn, expected)
-    result, gate = _assess(conn)
+    result, quality = _assess(conn)
     assert result["checks"][0]["metrics"]["run_id"] == expected
-    assert result["verdict"] == "PASS" and "G2_acceptance" not in gate["blocking"]
+    assert result["verdict"] == "PASS" and "acceptance" not in quality["issues"]
     assert result["strategy"]["counts"] == {"no_trigger": len(TARGETS)}
     assert result["strategy"]["last_trigger_date"] is None
     tomorrow = DAY + dt.timedelta(days=1)
@@ -177,9 +177,9 @@ def test_only_timely_verified_automatic_delivery_retry_can_support_g2(conn, scen
             sender = _job(session, "notify.send", "timer", last)
             success.detail = {"attempt": 2, "send_job_run_id": sender.id, "message_id": 501}
             session.commit()
-    result, gate = _assess(conn, SLOT + dt.timedelta(minutes=5) if scenario == "reassessment" else SLOT)
+    result, quality = _assess(conn, SLOT + dt.timedelta(minutes=5) if scenario == "reassessment" else SLOT)
     assert result["delivery"]["recovery"] == "retry"
-    assert ("G2_acceptance" not in gate["blocking"]) == (scenario == "verified")
+    assert ("acceptance" not in quality["issues"]) == (scenario == "verified")
 
 
 def test_scheduled_daily_report_does_not_switch_to_a_manual_attempt(conn):
@@ -209,14 +209,14 @@ def test_formal_acceptance_rejects_receipt_for_a_different_attempt(conn, kind):
             {"report_type": kind, "trade_date": DAY.isoformat(), "attempts": {"latest": {"run_id": manual}}}
         )
         session.commit()
-    result, gate = _assess(conn)
+    result, quality = _assess(conn)
     assert "A8_notify" in result["failed"]
-    assert "G2_acceptance" in gate["blocking"]
+    assert "acceptance" in quality["issues"]
 
 
-def test_validity_card_excludes_manual_and_superseded_returns(conn):
+def test_outcome_summary_excludes_manual_and_superseded_returns(conn):
     from qp.models.signals import DecisionOutcome
-    from qp.signals.watchdog import validity_card
+    from qp.signals.watchdog import outcome_summary
 
     first = _attempt(conn, 1, triggers=True)
     _attempt(conn, 2)
@@ -230,7 +230,7 @@ def test_validity_card_excludes_manual_and_superseded_returns(conn):
             )
         )
         session.flush()
-        assert validity_card(session)["sample_size"] == 0
+        assert outcome_summary(session)["sample_size"] == 0
 
 
 @pytest.mark.parametrize("manual_eod", [True, False])

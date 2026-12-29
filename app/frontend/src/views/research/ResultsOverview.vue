@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { base, money, pct, periods, type Catalog } from './resultLibrary'
+import { money, pct, periods, type Catalog } from './resultLibrary'
 
 const props = defineProps<{ data: Catalog }>()
 const groups = ['全部阶段', '市场与选股', '趋势与接力', '退出与配置']
@@ -16,12 +16,12 @@ const cards = computed(() => props.data.stages.map((s, i) => ({
   <main class="qp-publication">
     <div class="pub-row">
       <h1>30 万元，值得这样投吗？</h1>
-      <router-link to="/research/next">先看下一交易日怎么做 →</router-link>
-      <span class="pub-status">历史模拟 · 暂未通过实盘准入</span>
+      <router-link to="/research/next">查看下一交易日信号 →</router-link>
+      <span class="pub-status">历史模拟 · 未接入实盘</span>
     </div>
     <section class="pub-banner">
       <div class="pub-row">
-        <h2>先模拟，暂不实盘</h2>
+        <h2>扣除成本后，两段历史表现如何？</h2>
         <router-link class="pub-action" to="/research/combined">把费用算清楚 →</router-link>
       </div>
       <div class="pub-snapshots">
@@ -44,11 +44,10 @@ const cards = computed(() => props.data.stages.map((s, i) => ({
         <p>这些年份相互重叠。上面的盈亏按不提款计算，提款另算。</p>
       </section>
       <section class="pub-panel">
-        <h2>接下来只看两件事</h2>
-        <p>有新信号时，先记录能否成交。每月扣掉现金和时间成本，再看组合是否比只做 ETF 动量多赚，途中亏损能否接受。</p>
+        <h2>看信号与比较成本</h2>
+        <p>新信号在收盘任务完成后显示。组合测算可比较扣除交易费、现金和时间成本后的盈亏，以及净值从高点回落了多少。</p>
         <div class="pub-links">
-          <a :href="base + 'guide.pdf'" target="_blank" rel="noopener">一页操作说明</a>
-          <a :href="base + 'practice.xlsx'" download>空白模拟记录表</a>
+          <router-link to="/research/next">看最新信号与单笔成本 →</router-link>
         </div>
       </section>
     </div>
@@ -70,6 +69,6 @@ const cards = computed(() => props.data.stages.map((s, i) => ({
         <span class="pub-open">查看研究 →</span>
       </router-link>
     </div>
-    <p class="pub-caption">继续自然观察。各阶段使用已有历史资料，未新增独立前瞻样本。个人实际开支、交易条件与可承受亏损仍待确认。</p>
+    <p class="pub-caption">各阶段均使用已有历史资料。个人实际开支、交易条件与可承受亏损仍待确认。</p>
   </main>
 </template>

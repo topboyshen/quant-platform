@@ -32,7 +32,7 @@ from qp.signals.chain_base import scheduled_run, scheduled_run_ids
 from qp.signals.universe import TARGETS, Target
 
 
-def test_same_day_failed_job_cannot_commit_after_final_gate_before_snapshot(ctx, monkeypatch):
+def test_same_day_failed_job_cannot_commit_after_final_review_before_snapshot(ctx, monkeypatch):
     retry = _recovery(ctx, monkeypatch)
     _job(ctx, "signals.eod_retry", retry, 48)
     # Use the real registry on a second connection. Its EOD implementation
@@ -178,11 +178,11 @@ def test_manual_trigger_cannot_explain_unrelated_shared_signal(conn):
             )
         )
         session.commit()
-    before, gate_before = _assess(conn)
-    assert "A6_signals" in before["failed"] and "G2_acceptance" in gate_before["blocking"]
+    before, review_before = _assess(conn)
+    assert "A6_signals" in before["failed"] and "acceptance" in review_before["issues"]
     _acceptance_attempt(conn, 2, source="manual", triggers=True)
-    after, gate_after = _assess(conn)
-    assert "A6_signals" in after["failed"] and "G2_acceptance" in gate_after["blocking"]
+    after, review_after = _assess(conn)
+    assert "A6_signals" in after["failed"] and "acceptance" in review_after["issues"]
 
 
 @pytest.mark.parametrize("field", ["signal_type", "period", "data_date"])
@@ -193,7 +193,10 @@ def test_superseded_timer_only_explains_the_same_signal_identity(conn, field):
     before, _ = _assess(conn)
     assert "A6_signals" not in before["failed"]
     with Session(conn) as session:
-        stored = session.scalars(select(TrendSignal).where(TrendSignal.code == TARGETS[0].code)).one()
+        # Other scheduled days may also carry this code. Mutate only this fixture's record.
+        stored = session.scalars(
+            select(TrendSignal).where(TrendSignal.code == TARGETS[0].code, TrendSignal.decision_date == ACCEPTANCE_DAY)
+        ).one()
         setattr(
             stored,
             field,

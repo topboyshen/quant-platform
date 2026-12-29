@@ -1,7 +1,10 @@
-"""ETF record chain snapshot assembly and cumulative verification progress (M10).
+"""ETF record chain snapshot assembly and outcome collection counts (M10).
 
 Reads existing append-only facts and stores only the deterministic snapshot
-envelope plus its expandable items.
+envelope plus its expandable items. Version 3 stores outcome counts in
+``collection``. The older web client dereferences ``progress`` unconditionally,
+so the hashed body also carries just the raw fields it reads during rollback.
+No prior snapshot is rewritten or rescored.
 """
 
 from __future__ import annotations
@@ -29,7 +32,6 @@ from qp.signals.chain_base import (
     ELIGIBILITY_POLICY,
     HORIZONS,
     PROTOCOL_VERSION,
-    SAMPLE_THRESHOLD,
     canonical_json,
     lock_scheduled_day,
     natural_batch_key,
@@ -38,7 +40,17 @@ from qp.signals.chain_base import (
     sha256_hex,
 )
 
-SNAPSHOT_GENERATOR = "qp-chain.snapshot.v2"
+SNAPSHOT_GENERATOR = "qp-chain.snapshot.v3"
+
+_LEGACY_COLLECTION_FIELDS = (
+    "matured",
+    "waiting",
+    "expired_uncollected",
+    "legacy_eligible",
+    "last_new_eligible_date",
+    "next_expected_maturity",
+    "primary_horizon_sessions",
+)
 
 SAMPLE_BUCKETS = (
     "waiting_maturity",
@@ -215,7 +227,7 @@ def snapshot_decisions(
     ]
 
 
-def _cumulative_progress(
+def collection_counts(
     session: Session, cutoff: dt.datetime, *, today: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
     """Count today's admitted batch and earlier eligible decisions visible at cutoff."""
@@ -259,14 +271,6 @@ def _cumulative_progress(
                 next_maturity = expected
         else:
             invalid += 1
-    if matured >= SAMPLE_THRESHOLD:
-        stall = "threshold_met"
-    elif expired:
-        stall = "expired_uncollected"
-    elif waiting:
-        stall = "waiting_maturity"
-    else:
-        stall = "no_admitted"
     return {
         "scope": "cumulative",
         "matured": matured,
@@ -275,11 +279,9 @@ def _cumulative_progress(
         "invalid": invalid,
         "eligible_total": len(rows),
         "legacy_eligible": legacy,
-        "threshold": SAMPLE_THRESHOLD,
         "primary_horizon_sessions": max(HORIZONS),
         "last_new_eligible_date": last_eligible.isoformat() if last_eligible else None,
         "next_expected_maturity": next_maturity.isoformat() if next_maturity else None,
-        "stall_code": stall,
     }
 
 
@@ -366,6 +368,7 @@ def _snapshot_body(
         if member.code not in uid_by_code:
             items.append(("loss", "universe_members_without_decision", None, member.code))
 
+    collection = collection_counts(session, min(cutoff, visible_before or cutoff), today=decisions)
     body = {
         "business_date": business_date.isoformat(),
         "protocol_version": PROTOCOL_VERSION,
@@ -377,7 +380,8 @@ def _snapshot_body(
         "status": "complete" if terminal else "incomplete",
         "funnel": funnel,
         "sample": sample,
-        "progress": _cumulative_progress(session, min(cutoff, visible_before or cutoff), today=decisions),
+        "collection": collection,
+        "progress": {key: collection[key] for key in _LEGACY_COLLECTION_FIELDS},
         "loss": loss,
     }
     return body, items

@@ -48,10 +48,11 @@ def test_weekly_attribution_enqueues_once_and_renders(engine, monkeypatch):
         assert "可执行（撮合未确认）" in payload["text"]
         assert "确认成交：未产出" in payload["text"]
         assert row.recipient == "shadow:signals-attribution"
-        assert payload["briefing"]["validation"]["threshold"] == 30
+        assert "validation" not in payload["briefing"] and "threshold" not in payload
+        assert "overdue" in payload["briefing"]["collection"]
         text = render_outbox(row)
         assert "信号策略周报" in text
-        assert "实盘评估样本 0/30" in text
+        assert "实盘评估" not in text and "/30" not in text
         assert "总体（全样本" not in text
     finally:
         _clean(engine)

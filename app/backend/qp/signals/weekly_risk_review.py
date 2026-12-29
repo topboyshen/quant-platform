@@ -16,8 +16,8 @@ from qp.market.trading_calendar import list_open_days
 from qp.models.signals import EodRun, RiskSnapshot, ShadowOutcome, ShadowSignal
 from qp.signals.chain_base import scheduled_run_ids
 from qp.signals.chain_read import day_end, decision_rows, display_risk_action
+from qp.signals.data_quality import MACRO_FIELDS, missing_macro
 from qp.signals.entry_basis import entry_conflict
-from qp.signals.go_live_gate import MACRO_FIELDS, _missing_macro
 from qp.signals.macro import CRUDE_OIL_BLOCK, US10Y_BLOCK, VIX_CRITICAL
 from qp.signals.outcome_explain import explain_shadow_outcome
 from qp.signals.outcomes import HORIZONS
@@ -29,7 +29,7 @@ HORIZON = 20
 def _block_reason(snapshot: RiskSnapshot | None, cutoff: dt.datetime) -> str:
     if snapshot is None or snapshot.values.get("override"):
         return "other"
-    missing = _missing_macro(snapshot, cutoff)
+    missing = missing_macro(snapshot, cutoff)
     values = snapshot.values
     if snapshot.level == "critical" and "vix" not in missing and values["vix"] > VIX_CRITICAL:
         return "vix"

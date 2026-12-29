@@ -10,7 +10,7 @@ import pytest
 from alembic import command
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
-from test_go_live_gate import DAY, ENTRY, ONE, _batch
+from test_signal_data_quality import DAY, ENTRY, ONE, _batch
 
 from qp import db, review_impact
 from qp.cli import _alembic_cfg

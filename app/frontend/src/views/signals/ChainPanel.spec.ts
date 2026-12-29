@@ -185,3 +185,22 @@ describe('snapshot request ordering', () => {
     await flushPromises()
   })
 })
+
+describe('collection counts', () => {
+  it.each(['collection', 'progress', 'absent'])('accepts %s snapshots without showing progress targets', async key => {
+    vi.mocked(api).mockReset().mockImplementation(async path => {
+      if (path === '/signals/chain/snapshot') return {
+        snapshot_id: 's', business_date: '2000-11-13', status: 'complete',
+        body: { funnel: {}, sample: {}, loss: {}, [key]: { matured: 3, threshold: 30, waiting: 2,
+          expired_uncollected: 1, stall_code: 'waiting_maturity' } },
+      }
+      if (path.startsWith('/signals/chain/decisions?')) return { rows: [], total: 0 }
+      return null
+    })
+    const view = mount(ChainPanel)
+    await flushPromises()
+    expect(view.text()).toContain('样本与采集')
+    expect(view.text()).not.toMatch(/验证进度|停滞原因|3\/30|验证样本/)
+    if (key !== 'absent') expect(view.text()).toContain('到期未采集 1 条')
+  })
+})

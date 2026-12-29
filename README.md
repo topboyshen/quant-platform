@@ -22,7 +22,7 @@ The nnG8 platform collects market data, evaluates signals, reconciles research r
 
 The Python 3.12 backend and Vue 3 frontend serve `/next/`. See the [application guide](app/README.md#tests-and-ci) for dependencies and the [CI workflow](.github/workflows/ci.yml) for release checks. From the repository root, `make help` lists local commands. After setup, `make docs` checks navigation and `make check` runs backend tests, repository asset checks and the frontend suite and build.
 
-Research and shadow observations never authorize trading. The [signal gate](app/deploy/SIGNAL-GO-LIVE-GATE.md) counts eligible live EOD decisions with mature T+20 outcomes. It excludes legacy imports, shadow results and no-trigger baselines. A successful gate or delivery check confers no execution permission.
+The [next-session view](app/deploy/RESEARCH-LIBRARY.md) shows signals as soon as the scheduled end-of-day run is complete and its data is usable. It distinguishes new signals from repeats. The independent 17:50 Shanghai time [quality check](app/deploy/M4-LIVE-RUNBOOK.md) monitors data and delivery. Historical returns and sample counts do not control signal visibility. Displaying a signal neither authorizes nor places an order.
 
 ## Imported legacy modules
 

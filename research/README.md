@@ -65,7 +65,7 @@
 
 1. **核对原始输入**。查看[冻结数据格式](../app/deploy/RESEARCH-FREEZE-LAYER-2026-12-15.md)和[来源保真测试](../app/backend/tests/test_research_freeze_provenance.py)。单日成分快照无法证明历史标的池完整，缺少可见时间的记录需要另行核实。
 2. **复算历史结果**。先确认[收益与成本口径](../app/deploy/RETURN-CONVENTION-2026-12-16.md)，再按[历史重算说明](../app/deploy/HISTORICAL-RECOMPUTATION-2026-12-16.md)输出到新目录。核对 [Python 与 DuckDB 对账](../app/backend/qp/research/validation/)和[统计检验](../app/backend/qp/research/statistics/)，保留原报告。
-3. **复核自然观察**。按[调度凭证规则](../app/deploy/NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md)核对冻结输入、引擎指纹和[归档明细](../app/backend/qp/research/dualengine/evidence.py)。手工回放不增加自然观察日。双引擎一致只能证明计算可对账，策略有效性仍需独立样本检验。[交易准入](../app/deploy/SIGNAL-GO-LIVE-GATE.md)另行评估。
+3. **复核自然观察**。按[调度凭证规则](../app/deploy/NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md)核对冻结输入、引擎指纹和[归档明细](../app/backend/qp/research/dualengine/evidence.py)。手工回放不增加自然观察日。双引擎一致只表明计算可对账。研究对账与[下一交易日的信号显示](../app/deploy/RESEARCH-LIBRARY.md)相互独立，均不会触发交易。
 
 在仓库根目录启用[后端测试环境](../app/README.md#tests-and-ci)。只读检查已有归档时，将 `FROZEN` 指向提供日历的冻结包目录，`OBS` 指向完整观察归档根目录，并以 `YYYY-MM-DD` 设置观察首日 `START` 和截止日 `AS_OF`。归档引用的原始冻结包也需可读。
 

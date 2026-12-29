@@ -3,16 +3,16 @@
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import select
-from test_go_live_gate import DAY, ENTRY, EXIT, _at, _batch, _revise
-from test_go_live_gate import db as db
 from test_m10_chain import _decisions, _row
+from test_signal_data_quality import DAY, ENTRY, EXIT, _at, _batch, _revise
+from test_signal_data_quality import db as db
 
 import qp.api.main  # noqa: F401
 from qp.api.chain import chain_attribution, chain_decision, chain_decisions
 from qp.api.signals import etf_pool
 from qp.models.chain import ChainDecision, ChainState
 from qp.models.signals import DecisionOutcome, EodRun, TargetDecision
-from qp.signals import chain, chain_import, chain_writer, go_live_gate
+from qp.signals import chain, chain_import, chain_writer, data_quality
 
 
 def _mixed(db, *, publish):
@@ -102,7 +102,7 @@ def test_forty_decision_batch_has_no_actual_allow_before_or_after_snapshot(db, p
     decisions = [_row(str(510000 + i), "no_trigger", risk="not_applicable") for i in range(39)]
     decisions.append(_row("510039", "blocked", risk="blocked", trigger=1))
     _register(db, decisions, publish=publish)
-    gate = go_live_gate.evaluate(db, as_of=DAY)
+    quality = data_quality.review(db, as_of=DAY)
     raw = list(db.scalars(select(ChainState.state).where(ChainState.aspect == "risk")))
     assert raw.count("allowed") == 39 and raw.count("blocked") == 1
     assert _listing(db, state="allowed")["total"] == 0
@@ -110,7 +110,7 @@ def test_forty_decision_batch_has_no_actual_allow_before_or_after_snapshot(db, p
     assert last["total"] == 39 and [row["code"] for row in last["rows"]] == ["510038"]
     assert not _listing(db, state="not_applicable", limit=1, offset=39)["rows"]
     assert [row["code"] for row in _listing(db, state="blocked", limit=1)["rows"]] == ["510039"]
-    assert go_live_gate.evaluate(db, as_of=DAY) == gate
+    assert data_quality.review(db, as_of=DAY) == quality
 
 
 def test_imported_no_trigger_return_cannot_change_allowed_risk_bucket(db):

@@ -8,7 +8,7 @@ Two read-only inspections per trading day:
   immediately.
 * 15:50 - the single daily report is produced from the same terminal inspection.  It
   carries the terminal status, first/latest attempts, per-target state counts, the macro
-  slice, a conservative validity card and a conclusion that always says "不支持推荐".
+  slice and observed outcomes independently of the current signals.
 
 Notification mode is controlled by ``QP_SIGNALS_NOTIFY_MODE``.  In ``shadow`` the rows
 are inserted into ``notify.outbox`` with ``mode=shadow`` and the legacy namespaces
@@ -51,8 +51,7 @@ from qp.signals.eod import CST, now_cst, trading_day_status
 RETRY_ALERT_CUTOFF = dt.time(15, 48)
 DAILY_REPORT_CUTOFF = dt.time(15, 50)
 MAX_RUNNING_MINUTES = 8
-VALIDITY_MIN_SAMPLES = 30
-VALIDITY_HORIZON = 20
+REPORT_HORIZON = 20
 MACRO_FACTORS = ("total_amount", "margin_balance", "margin_growth_pct", "limit_ratio")
 DECISION_STATES = ("no_trigger", "allowed", "blocked", "data_failed", "missing", "unknown")
 
@@ -300,7 +299,7 @@ def _outcome_rows(
     allowed: list[tuple[float, float]] = []
     blocked: list[float] = []
     rows = chain_read.decision_rows(
-        session, horizon=VALIDITY_HORIZON, as_of=as_of, cutoff_at=cutoff, natural_only=True, eligible_only=True
+        session, horizon=REPORT_HORIZON, as_of=as_of, cutoff_at=cutoff, natural_only=True, eligible_only=True
     )
     for row in rows:
         if (
@@ -396,13 +395,13 @@ def _outcome_rows(
             continue
         entries.setdefault(outcome.decision_id, []).append(revised if revised is not None else outcome)
         if (
-            outcome.horizon_sessions != VALIDITY_HORIZON
+            outcome.horizon_sessions != REPORT_HORIZON
             or outcome.fill_status != "filled"
             or outcome.net_return is None
             or not outcome.exit_date
             or not trade < outcome.entry_date <= outcome.exit_date <= evaluated <= as_of
             or outcome.details.get("calendar_ref")
-            != session_window_ref(VALIDITY_HORIZON, outcome.entry_date, outcome.exit_date)
+            != session_window_ref(REPORT_HORIZON, outcome.entry_date, outcome.exit_date)
             or not math.isfinite(outcome.net_return)
         ):
             continue
@@ -428,10 +427,10 @@ def _outcome_rows(
     return allowed, blocked
 
 
-def validity_card(
+def outcome_summary(
     session: Session, *, as_of: dt.date | None = None, cutoff_at: dt.datetime | None = None
 ) -> dict[str, Any]:
-    """Conservative effectiveness card; exact metrics stay hidden below 30 samples."""
+    """Summarise all recorded outcomes as of the report cutoff, including a single observation."""
     day = as_of or now_cst().date()
     cutoff = chain_read.day_end(day)
     if cutoff_at is not None:
@@ -440,24 +439,16 @@ def validity_card(
     sample = len(allowed)
     nets = [net for net, _ in allowed]
     excess = [value for _, value in allowed]
-    if sample < VALIDITY_MIN_SAMPLES:
-        label = "样本不足"
-    else:
-        mean_net = statistics.fmean(nets)
-        mean_excess = statistics.fmean(excess) if excess else 0.0
-        label = "未见有效" if mean_net <= 0 or mean_excess <= 0 else "有效性不确定"
     metrics = None
-    if sample >= VALIDITY_MIN_SAMPLES:
+    if sample:
         metrics = {
             "mean_net": round(statistics.fmean(nets), 8),
             "mean_excess": round(statistics.fmean(excess), 8) if excess else None,
             "win_rate": round(sum(1 for value in nets if value > 0) / sample, 6),
         }
     return {
-        "label": label,
         "sample_size": sample,
-        "minimum_samples": VALIDITY_MIN_SAMPLES,
-        "primary_horizon_sessions": VALIDITY_HORIZON,
+        "primary_horizon_sessions": REPORT_HORIZON,
         "method": "live_oos_or_walk_forward_oos",
         "metrics": metrics,
         "risk_counterfactual": {
@@ -466,7 +457,7 @@ def validity_card(
             "missed_upside": round(sum(max(value, 0.0) for value in blocked_returns), 8),
             "mean_blocked_return": (round(statistics.fmean(blocked_returns), 8) if blocked_returns else None),
         },
-        "note": "仅计入可核实采集时间和交易日窗口的收益，缺少证据的历史记录不计入。每个决策只计一次，不足 30 条不展示精确胜率。",
+        "note": "仅计入可核实采集时间和交易日窗口的收益，缺少证据的历史记录不计入。每个决策只计一次。",
     }
 
 
@@ -706,20 +697,36 @@ def build_daily_report(session: Session, *, result: dict[str, Any], now: dt.date
     macro_text = "宏观数据：完整" if not missing else "宏观数据：部分缺失 " + "；".join(missing)
     macro_line = _macro_line(macro)
     funnel = _funnel_text(counts, raw, dedup)
-    card = validity_card(session, as_of=trade_date, cutoff_at=local)
-    if status == "success":
-        research_text = (
-            f"研究资格：批次成功；合格成熟 {card['sample_size']} 条"
-            f"（{card['label']}，门槛 {card['minimum_samples']} 条）"
+    observed = outcome_summary(session, as_of=trade_date, cutoff_at=local)
+    metrics = observed["metrics"]
+    if metrics:
+        outcome_text = (
+            f"历史 T+{REPORT_HORIZON} 模拟结果 {observed['sample_size']} 条，"
+            f"平均净收益 {metrics['mean_net']:+.2%}，平均超额 {metrics['mean_excess']:+.2%}，"
+            f"胜率 {metrics['win_rate']:.2%}。"
         )
     else:
-        research_text = (
-            f"研究资格：因批次完整性要求（{status or 'unknown'}："
-            f"{'、'.join(reasons) if reasons else status or 'unknown'}），未计入有效样本"
+        outcome_text = f"暂无可统计的历史 T+{REPORT_HORIZON} 模拟结果。"
+    # Show original triggers from this attempt, including repeated and blocked
+    # signals. Persisted TrendSignal rows alone omit deduplicated detections.
+    triggered = [
+        {"code": row.code, "name": row.name, "state": row.decision_state, "triggers": row.raw_trigger_count}
+        for row in session.execute(
+            select(
+                TargetDecision.code,
+                TargetDecision.name,
+                TargetDecision.decision_state,
+                TargetDecision.raw_trigger_count,
+            )
+            .where(
+                TargetDecision.run_id == (run["run_id"] if run else None),
+                TargetDecision.decision_date == trade_date,
+                TargetDecision.raw_trigger_count > 0,
+            )
+            .order_by(TargetDecision.code)
         )
-    trigger_codes = select(TargetDecision.code).where(
-        TargetDecision.run_id == (run["run_id"] if run else None), TargetDecision.raw_trigger_count > 0
-    )
+    ]
+    trigger_codes = [target["code"] for target in triggered]
     today_signals = (
         session.scalar(
             select(func.count())
@@ -730,17 +737,13 @@ def build_daily_report(session: Session, *, result: dict[str, Any], now: dt.date
     )
     terminal_ok = bool(result.get("ok"))
     if not terminal_ok:
-        conclusion = "当日未完成终态，不支持推荐。"
-    elif not counts.get("allowed_signals"):
-        conclusion = (
-            "今日无 allowed 信号" + (f"（风险闸门 {risk['level']}）" if risk else "") + "；描述性结果，不支持推荐。"
-        )
-    elif not card["sample_size"]:
-        conclusion = "暂无可评价样本（合格成熟记录 0 条）；描述性结果，不支持推荐。"
+        conclusion = "当日收盘任务未正常完成，请核对运行记录。"
     else:
-        conclusion = "合格样本为描述性结果，不支持推荐；尚不足以支持策略晋升。"
+        conclusion = (
+            f"今日去重留存后，风控放行 {counts['allowed_signals']} 条信号，拦截 {counts['blocked_signals']} 条。"
+        )
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "report_type": "eod_daily_report",
         "trade_date": trade_date.isoformat(),
         "generated_at": local.isoformat(timespec="seconds"),
@@ -750,6 +753,7 @@ def build_daily_report(session: Session, *, result: dict[str, Any], now: dt.date
         "attempts": result.get("attempts") or summarize_attempts([]),
         "counts": counts,
         "today_trend_signals": int(today_signals),
+        "triggered_targets": triggered,
         "macro": macro,
         "market": market_snapshot,
         "risk": risk,
@@ -763,16 +767,11 @@ def build_daily_report(session: Session, *, result: dict[str, Any], now: dt.date
             "signals": _signal_reading(raw, dedup, retained),
             "funnel": funnel,
             "risk": risk_text,
-            "research_eligibility": research_text,
+            "outcome_summary": outcome_text,
             "run_status": status,
             "reason_codes": reasons,
         },
-        "research": {
-            "schema": "quant.eod-daily-qualified.v1",
-            "rule": "allowed + raw_trigger_count>0 + run_status=success + OOS split",
-            "qualified": card,
-            "note": "对照/数据失败仅作上下文，不计入有效性样本。",
-        },
+        "outcomes": observed,
         "execution_digest": {
             "status": "stub",
             "fills": 0,

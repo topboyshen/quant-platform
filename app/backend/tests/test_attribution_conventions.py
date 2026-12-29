@@ -5,9 +5,9 @@ from __future__ import annotations
 import contextlib
 import json
 
-from test_go_live_gate import DAY, EXIT, ONE, _at, _batch, _revise
-from test_go_live_gate import db as db
 from test_m16_attribution import _row
+from test_signal_data_quality import DAY, EXIT, ONE, _at, _batch, _revise
+from test_signal_data_quality import db as db
 
 import qp.api.main  # noqa: F401
 from qp.api.chain import chain_attribution

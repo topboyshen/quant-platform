@@ -609,8 +609,7 @@ def _attribution_text(data: dict, previous: dict | None = None) -> str:
         lines.append(f"数据新鲜度：{attribution.freshness_text(data['freshness'])}")
     lines.extend(
         [
-            f"样本：成熟且成交 {sample['matured_filled']} 条，合格 {sample['eligible_matured']} 条"
-            f"（阈值 {data['threshold']}）",
+            f"样本：成熟且成交 {sample['matured_filled']} 条，合格 {sample['eligible_matured']} 条",
             _block("总体（全样本，含基线/反事实/可执行，不可执行）", overall),
         ]
     )
@@ -722,24 +721,27 @@ def _weekly_outcome_collection(session: Session, *, start: dt.date, end: dt.date
 
 
 def _weekly_briefing(session: Session, *, start: dt.date, end: dt.date) -> dict:
-    from qp.signals import go_live_gate, weekly_risk_review
+    from qp.signals import data_quality, weekly_risk_review
 
-    gate = go_live_gate.evaluate(session, as_of=end - dt.timedelta(days=1))
-    sample = gate["sample"]
+    quality = data_quality.review(session, as_of=end - dt.timedelta(days=1))
+    events = quality["events"]
     return {
         "activity": weekly_risk_review.build(session, start=start, end=end),
-        "collection": _weekly_outcome_collection(session, start=start, end=end),
-        "validation": {
-            "verdict": gate["verdict"],
-            "matured": sample["matured_t20_events"],
-            "threshold": gate["thresholds"]["min_matured_t20_events"],
-            "due": sample["due_events"],
-            "overdue": sample["overdue_events"],
-            "pending": sample["pending_events"],
-            "unverified": sample["unverified_events"],
-            "unresolved": sample["unresolved_maturity_events"],
-            "latest_exit_date": sample["latest_exit_date"],
-            "blocking": gate["blocking"],
+        "issues": quality["issues"],
+        "outcomes": {
+            "events": events["matured_t20_events"],
+            "avg_net_return": events["avg_net_return"],
+            "avg_excess_return": events["avg_excess_return"],
+            "win_rate": events["win_rate"],
+        },
+        "collection": {
+            **_weekly_outcome_collection(session, start=start, end=end),
+            "due": events["due_events"],
+            "overdue": events["overdue_events"],
+            "pending": events["pending_events"],
+            "unverified": events["unverified_events"],
+            "unresolved": events["unresolved_maturity_events"],
+            "latest_exit_date": events["latest_exit_date"],
         },
     }
 
@@ -780,7 +782,6 @@ def attribution_weekly_job(ctx: JobContext) -> dict:
             "as_of": today.isoformat(),
             "horizon": 20,
             "sample": data["sample"],
-            "threshold": data["threshold"],
             "freshness": data["freshness"],
             "significance": data["significance"],
             "overall": data["overall"],

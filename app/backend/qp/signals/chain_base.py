@@ -38,7 +38,6 @@ ELIGIBILITY_POLICY = "eligibility.v1"
 STATS_POLICY = "stats.snapshot.v1"
 ENGINE_VERSION = "qp-chain.v1"
 HORIZONS = (1, 3, 5, 10, 20)
-SAMPLE_THRESHOLD = 30
 OOS_SPLITS = frozenset({"live_oos", "walk_forward_oos"})
 WINDOW_EARLIEST = dt.time(15, 25)
 
