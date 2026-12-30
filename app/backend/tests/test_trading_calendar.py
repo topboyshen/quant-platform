@@ -270,8 +270,8 @@ def test_stale_qp_weekend_does_not_hide_fresh_legacy_or_override_coverage(engine
             session.commit()
 
 
-def test_chain_window_planned_days_do_not_use_weekday_fallback(engine):
-    from qp.signals.chain_window import _planned_days
+def test_limited_calendar_query_does_not_use_weekday_fallback(engine):
+    from qp.market.trading_calendar import list_open_days
 
     with Session(engine) as session:
         saved = [
@@ -288,7 +288,7 @@ def test_chain_window_planned_days_do_not_use_weekday_fallback(engine):
             ],
         )
         with Session(engine) as session:
-            assert _planned_days(session, dt.date(2096, 2, 2), 5) == [
+            assert list_open_days(session, start=dt.date(2096, 2, 2), limit=5) == [
                 dt.date(2096, 2, 2),
                 dt.date(2096, 2, 3),
             ]

@@ -23,7 +23,7 @@ from qp.models.ops import JobRun
 from qp.signals.pipeline_alerts import evaluate as evaluate_pipeline_alerts
 
 SHADOW_JOB = "signals.shadow_outcomes"
-RESEARCH_JOBS = frozenset({"research.freeze_daily", "research.dual_engine"})
+RESEARCH_JOBS = frozenset({"research.freeze_daily"})
 _FAILURE_BODY_RE = re.compile(r"failed twice consecutively:\s*(\d+)/\S+\s+then\s+(\d+)/")
 
 
@@ -149,7 +149,7 @@ def _evaluate_research_job(
     now: dt.datetime,
     enqueued: list[str],
 ) -> None:
-    """Deduplicate freeze/dual failures by timer run pair and notification mode.
+    """Deduplicate freeze failures by timer run pair and notification mode.
 
     A systemd service recovery or a manual rerun cannot announce business recovery;
     only a successful scheduled business run sends one recovery notice.

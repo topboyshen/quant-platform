@@ -1,4 +1,4 @@
-"""Natural daily research freeze pipeline for continuous dual-engine observation."""
+"""Daily immutable research datasets for independent analysis."""
 
 from .builder import (
     DEFAULT_CALENDAR_START,

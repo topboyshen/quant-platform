@@ -76,8 +76,7 @@ command -v curl >/dev/null || { echo "curl is required" >&2; exit 2; }
 command -v systemctl >/dev/null || { echo "systemctl is required" >&2; exit 2; }
 command -v flock >/dev/null || { echo "flock is required" >&2; exit 2; }
 
-# The scheduled observer takes a shared lock on the same file before reading
-# current or the version binding. Keep the inode stable across activations.
+# Serialize switches and keep the lock inode stable across activations.
 ACTIVATION_LOCK="$CURRENT_DIR/.release-activation.lock"
 if [ -L "$ACTIVATION_LOCK" ] || { [ -e "$ACTIVATION_LOCK" ] && [ ! -f "$ACTIVATION_LOCK" ]; }; then
   echo "invalid activation lock: $ACTIVATION_LOCK" >&2

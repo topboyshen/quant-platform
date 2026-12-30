@@ -10,7 +10,7 @@ from qp.api.chain import chain_decisions
 from qp.api.signals import etf_pool
 from qp.models.chain import ChainAttempt, ChainDecision, ChainOutcome
 from qp.models.signals import DecisionOutcome, TargetDecision
-from qp.signals import attribution, chain, chain_compare, chain_import, chain_snapshot, chain_window, watchdog
+from qp.signals import attribution, chain, chain_compare, chain_import, chain_snapshot, watchdog
 
 # Use the first reporting day after the synthetic import and withdrawal.
 AFTER_IMPORT = EXIT + ONE
@@ -33,7 +33,7 @@ def _publish_v1(db, monkeypatch, day):
     return published
 
 
-def test_upgrade_preserves_provable_first_five_sessions_and_readers(db, monkeypatch):
+def test_upgrade_preserves_provable_legacy_snapshots_and_readers(db, monkeypatch):
     monkeypatch.setenv("QP_CHAIN_READS", "1")
     monkeypatch.setenv("QP_CHAIN_READS_FALLBACK", "1")
     days = [DAY + k * ONE for k in range(10) if (DAY + k * ONE).weekday() < 5][:6]
@@ -43,8 +43,8 @@ def test_upgrade_preserves_provable_first_five_sessions_and_readers(db, monkeypa
     _batch(db, day=days[-1], count=3)
     assert chain.build_snapshot(db, business_date=days[-1], now=_at(days[-1], 17))["ok"]
     assert chain_compare.compare(db, days[-1])["ok"]
-    window = chain_window.report(db, now=_at(days[-1], 18))
-    assert (window["verdict"], window["days_pass"]) == ("PASS", 5)
+    for day in days[:-1]:
+        assert chain_compare.compare(db, day)["ok"]
     pool = etf_pool(date=DAY.isoformat(), db=db)
     assert pool["counts"] == {"allowed": 3}
     assert not pool["stale_or_fallback"]

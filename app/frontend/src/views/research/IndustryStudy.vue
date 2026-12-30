@@ -166,7 +166,7 @@ onMounted(()=>read(props.embedded))
               <td>{{ pct(r.ret) }}</td><td>{{ pct(r.stock_ew) }}</td><td>{{ pct(r.stock_cap) }}</td><td>{{ r.stock_matched }} / {{ r.stock_count }}</td>
             </tr></tbody>
           </table></div>
-          <p class="ix-note">股票固定观察日名单，从次日收盘到再过 20 日收盘。股票组合为描述值，不能视为 ETF 成交。缺少终点时显示横线。</p>
+          <p class="ix-note">按当日固定的股票名单，计算从次日收盘到再过 20 日收盘的收益。股票组合为描述值，不能视为 ETF 成交。缺少终点时显示横线。</p>
         </section>
         <section class="ix-card">
           <h2>同日比较 · 下一期 ETF 毛回报</h2>
@@ -177,7 +177,7 @@ onMounted(()=>read(props.embedded))
               <td>{{ pct(r.delta) }}</td><td>{{ r.n?r.wins:'—' }}</td>
             </tr></tbody>
           </table></div>
-          <p class="ix-note">先在同日同组内等权，再对有两边观测的计划日取平均。新出现与消失比较相邻两个调仓观察日，均无表示两次都未确认。只用于解释。</p>
+          <p class="ix-note">先在同日同组内等权，再对有两边观测的计划日取平均。新出现与消失比较相邻两个调仓日，均无表示两次都未确认。只用于解释。</p>
         </section>
       </template>
       <IndustryMap v-else-if="page===2" :report="report" :start="mapStart" />

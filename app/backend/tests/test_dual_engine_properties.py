@@ -1,4 +1,4 @@
-"""Hypothesis properties for dual-engine natural observation window and calendar."""
+"""Reports do not require a sequence of sessions. Explicit calendar checks remain strict."""
 
 from __future__ import annotations
 
@@ -10,36 +10,24 @@ from _dual_engine_archive_support import observation_writer  # noqa: F401
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from qp.research.dualengine import REQUIRED_NATURAL_DAYS, ExplicitCalendar, evaluate_window
-
-START = dt.date(2020, 3, 16)
+from qp.research.dualengine import ExplicitCalendar, verify_observations
 
 
 @settings(max_examples=6, deadline=None)
-@given(
-    kinds=st.lists(
-        st.sampled_from(["natural", "manual", "missing"]),
-        min_size=REQUIRED_NATURAL_DAYS,
-        max_size=REQUIRED_NATURAL_DAYS,
-    )
-)
-def test_window_complete_iff_all_ten_open_days_are_valid_natural(write_observation, kinds):
-    days = [START + dt.timedelta(days=index) for index in range(REQUIRED_NATURAL_DAYS)]
-    with tempfile.TemporaryDirectory(prefix="qp-dual-prop-window-") as temp:
-        root = Path(temp) / "observations"
-        for day, kind in zip(days, kinds, strict=True):
+@given(kinds=st.lists(st.sampled_from(["natural", "manual", "missing"]), min_size=1, max_size=4))
+def test_verification_depends_only_on_existing_evidence(write_observation, kinds):
+    with tempfile.TemporaryDirectory(prefix="qp-dual-archive-") as temp:
+        root = Path(temp) / "reports"
+        root.mkdir()
+        for index, kind in enumerate(kinds):
             if kind != "missing":
-                write_observation(root, day, trigger=kind)
-        calendar = ExplicitCalendar({day: True for day in days}, origin="test")
-        result = evaluate_window(root, calendar=calendar, start=days[0], as_of=days[-1])
-        natural_count = kinds.count("natural")
-        manual_count = kinds.count("manual")
-        assert result["observed_days"] == natural_count
-        assert result["trading_days_elapsed"] == REQUIRED_NATURAL_DAYS
-        assert result["manual_records_ignored"] == manual_count
-        assert result["missing_days"] == [days[i].isoformat() for i, kind in enumerate(kinds) if kind != "natural"]
-        assert result["complete"] is (natural_count == REQUIRED_NATURAL_DAYS)
-        assert result["status"] == ("complete" if natural_count == REQUIRED_NATURAL_DAYS else "failed")
+                write_observation(root, dt.date(2020, 3, 16 + index), trigger=kind)
+        result = verify_observations(root)
+        assert result["ok"], result["errors"]
+        assert sorted(record["trigger"] for record in result["records"]) == sorted(
+            kind for kind in kinds if kind != "missing"
+        )
+        assert not {"observed_days", "required_days", "missing_days", "complete"}.intersection(result)
 
 
 @settings(max_examples=80, deadline=None)

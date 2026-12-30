@@ -1,8 +1,7 @@
 """Build an immutable natural research freeze snapshot for one trading day.
 
-The continuous dual-engine job needs a verified frozen dataset whose
-``research_window.end`` equals the observed natural session.  This module
-assembles that dataset from the production data sources only:
+Each verified dataset ends on its trading session. This module
+assembles the snapshot from the following data sources:
 
 * raw ETF daily bars and forward-adjusted (qfq) bars from Tencent's public
   kline endpoints for the immutable 40-ETF pool (``qp.signals.universe.TARGETS``);

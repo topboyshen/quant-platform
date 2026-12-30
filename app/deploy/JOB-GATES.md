@@ -15,7 +15,7 @@ QP_JOB_GATES=0   # default: gates report disabled and preserve legacy behavior
 QP_JOB_GATES=1   # enforce in production
 ```
 
-Keep the default off until the first natural-day check is complete. Rollback is
+The default is off. Rollback is
 an env-only change to `0` plus a `qp-job@` restart; no schema change.
 
 ## Applied gates
@@ -24,7 +24,6 @@ an env-only change to `0` plus a `qp-job@` restart; no schema change.
 |---|---|---:|
 | `signals.rule_shadow` | `signals.eod` or an executed `signals.eod_retry` | 8h |
 | `signals.chain_snapshot` | same EOD sources, with a verified timer batch | 8h |
-| `signals.chain_window` | `signals.chain_snapshot` | 8h |
 | `signals.acceptance` | `signals.outcomes` | 8h |
 
 The gate accepts a `succeeded` run that finished today and is within the age

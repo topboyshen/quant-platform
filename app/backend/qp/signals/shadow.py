@@ -78,7 +78,7 @@ def _matches_source() -> ColumnElement[bool]:
 def active_sample_ids(*, run_ids: list[int] | None = None) -> Select[tuple[int]]:
     """Restrict shared readers to the source decision of the effective scheduled attempt.
 
-    Window reports pass the attempt visible at their historical cutoff. A
+    Readers may pass the attempt visible at a historical cutoff. A
     legacy sample without a run marker can still prove its origin via its FK.
     """
     return (

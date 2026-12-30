@@ -363,14 +363,14 @@ onMounted(() => { void read(props.embedded) })
               <small>第 {{ confirmed.offset + 1 }} 日开盘起尝试卖出未保留的持仓，受阻逐日重试。未买成的拟留席位不递补。</small>
             </template>
             <b v-else-if="reviews.length">截至第 {{ reviews[step].offset }} 日，未触发连续退潮，C 保留原三席。</b>
-            <b v-else>区间已结束，还没有到首次观察日。</b>
+            <b v-else>历史区间未覆盖首次复查日期。</b>
           </div>
           <button class="ls-jump" data-testid="reveal" :aria-expanded="reveal" @click="reveal = !reveal">
             <b>{{ reveal ? '收起后续结果' : '揭晓全部观察、后续表现和模拟成交' }}</b>
           </button>
           <div v-if="reveal" class="ls-after outcomes" data-testid="outcomes">
             <h3>{{ event.big === null ? '期末涨幅未知' : event.big ? '大行情' : '未达到大行情门槛' }} · 20 日涨幅 {{ pct(event.whole) }}</h3>
-            <span>{{ event.reviews.map(r => '第 ' + r.offset + ' 日 ' + states[r.regime]).join(' → ') || '未到观察日' }}</span>
+            <span>{{ event.reviews.map(r => '第 ' + r.offset + ' 日 ' + states[r.regime]).join(' → ') || '区间内无复查数据' }}</span>
             <span>连续退潮次日开盘至第 21 日开盘，三席平均涨幅 {{ pct(event.tail) }}，所留最强席相对另两席平均差 {{ pp(event.edge) }}。</span>
             <span>{{ !event.complete ? '路径不完整' : event.best ? '最大正贡献在第 ' + event.best + ' 日' : '没有正贡献日' }} · 最佳三天合计 {{ pp(event.top3) }} · 扣去后 {{ pct(event.residual) }}</span>
             <p>横线表示未触发、未到期、缺价或无有效样本。逐日贡献及排名为事后统计，未用于留股。</p>

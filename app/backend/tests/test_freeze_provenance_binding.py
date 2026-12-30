@@ -13,7 +13,7 @@ from _dual_engine_provenance_support import make_provenance
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
-from qp.jobs.registry import JobContext, run_job
+from qp.jobs.registry import run_job
 from qp.models.market import TradingDay
 from qp.models.ops import JobRun
 from qp.research.dualengine.provenance import (
@@ -402,11 +402,10 @@ def _cleanup_research_rows(engine) -> None:
         session.commit()
 
 
-def test_freeze_job_receipt_feeds_dual_engine_observation_record(tmp_path, engine, monkeypatch):
+def test_freeze_job_persists_verified_source_without_observation(tmp_path, engine, monkeypatch):
     from _research_validation_support import build_c13_dataset
 
     from qp.research.dualengine import provenance as provenance_module
-    from qp.research.dualengine import verify_observations
 
     _cleanup_research_rows(engine)
     proof = make_provenance(DAY, role="freeze")
@@ -447,93 +446,9 @@ def test_freeze_job_receipt_feeds_dual_engine_observation_record(tmp_path, engin
         freeze_run = run_job(engine, "research.freeze_daily", trigger="timer")
         assert freeze_run.status == "succeeded"
         assert freeze_run.result["ok"] is True
-        dual_run = run_job(engine, "research.dual_engine", trigger="timer")
-        assert dual_run.status == "succeeded"
-        assert dual_run.result["ok"] is True
-        assert dual_run.result["observation"]["status"] == "accepted"
-        assert verify_observations(root)["ok"] is True
-        assert verify_observations(root)["count"] == 1
-    finally:
-        _cleanup_research_rows(engine)
-
-
-@pytest.mark.parametrize(
-    "bad_receipt",
-    [
-        "missing",
-        "skipped_dup",
-        "failed_after_write",
-        "wrong_invocation",
-        "wrong_dataset",
-        "manual_trigger",
-        "wrong_date",
-    ],
-)
-def test_dual_engine_records_no_observation_without_valid_freeze_receipt(tmp_path, engine, monkeypatch, bad_receipt):
-    from _research_validation_support import build_c13_dataset
-
-    from qp.jobs.research import dual_engine_job
-    from qp.research.dualengine import provenance as provenance_module
-
-    _cleanup_research_rows(engine)
-    proof = make_provenance(DAY, role="freeze")
-    fixture = build_c13_dataset(
-        tmp_path,
-        subdir=f"freeze-bad-receipt-{bad_receipt}",
-        code_version={"natural_build": "natural-daily-freeze.v1", "schedule_provenance": proof},
-    )
-    manifest = fixture["dataset"].manifest
-    monkeypatch.setattr(
-        provenance_module, "verify_systemd_schedule", lambda role, **kwargs: make_provenance(DAY, role=role)
-    )
-    monkeypatch.setattr("qp.jobs.research.now_cst", lambda: dt.datetime.combine(DAY, dt.time(18, 30), tzinfo=CST))
-    root = tmp_path / "dual-engine"
-    monkeypatch.setenv("QP_DUAL_ENGINE_DATASET", str(fixture["out_dir"]))
-    monkeypatch.setenv("QP_DUAL_ENGINE_ROOT", str(root))
-    monkeypatch.setenv("QP_DUAL_ENGINE_WINDOW_START", DAY.isoformat())
-    _seed_day(engine, DAY)
-    result_payload = {
-        "ok": True,
-        "date": DAY.isoformat(),
-        "as_of": DAY.isoformat(),
-        "dataset_id": manifest["dataset_id"],
-        "content_sha256": manifest["content_sha256"],
-        "manifest_sha256": fixture["dataset"].manifest_sha256,
-        "schedule_provenance": proof,
-    }
-    try:
-        if bad_receipt != "missing":
-            status = {
-                "skipped_dup": "skipped_dup",
-                "failed_after_write": "failed",
-                "wrong_invocation": "succeeded",
-                "wrong_dataset": "succeeded",
-                "manual_trigger": "succeeded",
-                "wrong_date": "succeeded",
-            }[bad_receipt]
-            trigger = "manual" if bad_receipt == "manual_trigger" else "timer"
-            result = copy.deepcopy(result_payload)
-            if bad_receipt == "wrong_invocation":
-                result["schedule_provenance"]["service_invocation_id"] = "e" * 32
-            elif bad_receipt == "wrong_dataset":
-                result["dataset_id"] = "natural-other"
-            elif bad_receipt == "wrong_date":
-                result["date"] = "1999-01-01"
-            with Session(engine) as session:
-                session.add(
-                    JobRun(
-                        job_name="research.freeze_daily",
-                        status=status,
-                        trigger=trigger,
-                        result=result,
-                    )
-                )
-                session.commit()
-        outcome = dual_engine_job(JobContext(engine, 1, "research.dual_engine", trigger="timer"))
-        assert outcome["ok"] is False
-        assert outcome["error"] == "dataset_provenance_failed"
-        assert not (root / "natural_claims").exists()
-        assert not (root / "experiments").exists()
+        assert freeze_run.result["dataset_provenance"]["ok"] is True
+        assert freeze_run.result["content_sha256"] == manifest["content_sha256"]
+        assert not root.exists()
     finally:
         _cleanup_research_rows(engine)
 

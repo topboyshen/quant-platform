@@ -31,7 +31,9 @@ python -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$wor
 python -m qp.research.rotation_study "$work/input.json" --expected-digest "${EXPECTED_DIGEST:?}" --out "$work/result.json"
 ```
 
-## 评分与动量联合观察
+## 评分与动量联合研究（历史统计口径）
+
+本节说明旧报告使用的离线统计方法。2026-12-31 已移除每日观察与定时评审。这里的样本长度不限制信号展示、账户核算和发布。
 
 A 采用与 G 相同的风险规则，在同一合格池内将动量和上一开市日的 20 日评分名次各计一半，并列按动量、代码排序，前 8 等权。验证固定模型、评分截止日、逐行内容摘要、名次及原计划冻结前已完成的定时导入回执。研究封存在原计划之后单独进行，只能证明研究事务可见，不能还原原计划事务看到的全部内容。
 

@@ -10,7 +10,7 @@ import pytest
 from _dual_engine_archive_support import observation_writer  # noqa: F401
 
 from qp.research import validation
-from qp.research.dualengine import ExplicitCalendar, evaluate_window, run_observation, verify_observations
+from qp.research.dualengine import run_observation, verify_observations
 
 
 def _damage(report, issue):
@@ -108,10 +108,9 @@ def test_semantic_defects_fail_before_archive_and_after_rehash(case, issue, writ
 
     # Construct a complete, consistently hashed archive via the lower-level store.
     recorded = write_observation(root, day, mutate=mutate)
-    window = evaluate_window(root, calendar=ExplicitCalendar({day: True}), start=day, as_of=day)
-    assert window["status"] == "failed"
-    assert window["observed_days"] == 0
-    assert window["failed_days"][0]["errors"] == ["invalid_observation"]
+    verified = verify_observations(root)
+    assert not verified["ok"]
+    assert any(item["code"] == "report_invalid" for item in verified["errors"])
 
     # Feed the same bytes back at the producer boundary.
     for key in ("c3", "c13"):
@@ -126,14 +125,11 @@ def test_semantic_defects_fail_before_archive_and_after_rehash(case, issue, writ
     assert any(error.startswith(f"{case}:") for error in result["parameters"]["errors"])
 
 
-def test_ten_empty_archives_count_as_zero_even_with_matching_hashes(tmp_path, write_observation):
-    days = [dt.date(2020, 3, 16) + dt.timedelta(days=i) for i in range(10)]
+def test_empty_archives_fail_even_with_matching_hashes(tmp_path, write_observation):
+    days = [dt.date(2020, 3, 16) + dt.timedelta(days=i) for i in range(2)]
     root = tmp_path / "empty"
     for day in days:
         write_observation(root, day, mutate=lambda _, report: _damage(report, "empty"))
     verified = verify_observations(root)
     assert not verified["ok"]
     assert all(any("reconciliation events" in err["message"] for err in row["errors"]) for row in verified["records"])
-    window = evaluate_window(root, calendar=ExplicitCalendar({d: True for d in days}), start=days[0], as_of=days[-1])
-    assert window["status"] == "failed" and not window["complete"]
-    assert window["observed_days"] == 0 and len(window["failed_days"]) == 10

@@ -130,11 +130,11 @@
           <n-text v-else depth="3">无权限：需要 {{ module('reports').required_scope }}</n-text>
         </n-card>
 
-        <n-card title="近期自然运行质量" size="small">
+        <n-card title="近期数据质量" size="small">
           <template v-if="data.recent_quality.length">
             <n-data-table size="small" :columns="qualityCols" :data="data.recent_quality" :pagination="false" />
             <n-text depth="3" style="display: block; margin-top: 8px">
-              verdict 只表示复评结果；natural_pass 只有首次投递成功才为真。手工恢复不计入自然通过率。
+              每日验收检查信号数据和通知能否按时送达。首次投递、重试和手工恢复分别标注。
             </n-text>
           </template>
           <n-text v-else depth="3">无可用验收记录</n-text>
@@ -190,7 +190,6 @@ interface QualityRow {
   acceptance: string | null
   run_quality: string
   natural_pass: boolean
-  chain_window: string | null
   notification: string
 }
 interface SameDayFailure {
@@ -360,7 +359,6 @@ const qualityCols = [
     }, { default: () => QUALITY_LABEL[row.run_quality] || row.run_quality }) },
   { title: '自然通过', key: 'natural_pass', width: 90,
     render: (row: QualityRow) => (row.natural_pass ? '是' : '否') },
-  { title: '链窗口', key: 'chain_window', width: 90 },
   { title: '通知', key: 'notification', width: 110,
     render: (row: QualityRow) => QUALITY_LABEL[row.notification] || row.notification },
 ]

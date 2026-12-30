@@ -94,7 +94,8 @@ it('keeps filters local and clears stale screen and what-if costs after a bad re
   const wrapper = mount(ReturnSources, { props: { embedded } })
   try {
     await flushPromises()
-    expect(wrapper.text()).toContain('暂停晋级')
+    expect(wrapper.text()).toContain('历史表现触发风险提示')
+    expect(wrapper.text()).toContain('只展示已归档的历史测算')
     await wrapper.findAll('nav button')[2].trigger('click')
     expect(wrapper.text()).toContain('经济净增未知')
     const inputs = wrapper.findAll('.inputs input')
@@ -114,7 +115,7 @@ it('keeps filters local and clears stale screen and what-if costs after a bad re
     await file.trigger('change')
     await flushPromises()
     expect(wrapper.get('[role=alert]').text()).toContain('核验失败')
-    expect(wrapper.text()).not.toContain('暂停晋级')
+    expect(wrapper.text()).not.toContain('历史表现触发风险提示')
   } finally {
     wrapper.unmount()
   }

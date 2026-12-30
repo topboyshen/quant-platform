@@ -95,7 +95,7 @@ def test_simple_jobs_shape_results(monkeypatch, ctx):
 
 
 def test_chain_jobs_handle_disabled_blocked_no_batch_and_success(monkeypatch, ctx):
-    from qp.signals import chain, chain_compare, chain_window
+    from qp.signals import chain, chain_compare
 
     monkeypatch.setattr(chain, "enabled", lambda: False)
     assert signals.chain_snapshot_job(ctx)["skipped"] == "record_chain_disabled"
@@ -114,13 +114,6 @@ def test_chain_jobs_handle_disabled_blocked_no_batch_and_success(monkeypatch, ct
     monkeypatch.setattr(chain, "build_snapshot", lambda *_a, **_k: {"ok": True})
     out = signals.chain_snapshot_job(ctx)
     assert out["compare"]["status"] == "complete" and out["ok"] is True
-
-    monkeypatch.setattr(chain_window, "report", lambda *_a, **_k: {"verdict": "FAIL"})
-    out = signals.chain_window_job(ctx)
-    assert out["ok"] is False and out["upstream_gate"]["ok"] is True
-
-    monkeypatch.setattr(signals, "_gate", lambda *_a, **_k: {"ok": False})
-    assert signals.chain_window_job(ctx)["blocked"] == "upstream_gate"
 
     from qp.signals import chain_import
 

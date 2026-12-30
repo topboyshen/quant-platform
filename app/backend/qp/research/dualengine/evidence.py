@@ -3,33 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from types import ModuleType
 from typing import Any
 
 import duckdb
 
 from qp.research.freeze import FrozenDataset
-from qp.research.freeze.schema import LEGACY_SCHEMA_VERSION
+from qp.research.validation import C3_COMPARE_FIELDS, C3_PARAMETERS, C13_PARAMETERS, reconcile_results
+from qp.research.validation.common import normalize_value
+from qp.research.validation.expected import expected_c3_keys, expected_c13_keys
+from qp.research.validation.python_c13 import run_c13_python
+from qp.research.validation.python_engine import run_c3_python
+from qp.research.validation.runner_c13 import C13_COMPARE_FIELDS
+from qp.research.validation.sql_c3 import _core_sql, _mdd_sql
 
-from .common import (
-    EXPECTED_CASES,
-    WINDOW_FINGERPRINT,
-    canonical_json_bytes,
-    engine_fingerprint,
-    is_digest,
-    sha256_bytes,
-    validation_package,
-    verify_window_imports,
-)
+from .common import EXPECTED_CASES, canonical_json_bytes, sha256_bytes
 
-# Only the two deployed pre-coverage compare.py versions have this shape.
-_PRE_COVERAGE_WRITERS = {
-    "b557dc8c672217625269537d519b1a08402dfbfe08a1cfdbe7c261d50df6e3a2",  # c066f5c6
-    "d57d0b5b5eb671788810f5dfc8ddfd1735bb724ce499dbfe994eb6dab74a8b2a",  # a468fea3
-}
-_COVERAGE_FIELDS = {"n_expected_keys", "n_missing_expected_keys", "n_unexpected_keys", "coverage_complete", "no_events"}
-# requirements-runtime.lock has pinned every released observer to this version.
-_ARCHIVED_DUCKDB_VERSIONS = {"2.0.1"}
 _SQL_INTEGER_FIELDS = {
     "shares",
     "n_target",
@@ -67,31 +55,29 @@ def _sql_types_match(reference: Any, actual: Any, field: str = "") -> bool:
     return type(reference) is type(actual)
 
 
-def _sql_metadata(key: str, window: Mapping[str, str], python_counts: dict, version: str, package: ModuleType) -> dict:
+def _sql_metadata(key: str, window: Mapping[str, str], python_counts: dict, version: str) -> dict:
     """Rebuild SQL identity and query digests without replaying every trade in DuckDB."""
     if key == "c3":
         name, implementation = "duckdb_sql", "qp.research.validation.sql_c3 DuckDB SQL CTE engine"
         scope = dict(
-            benchmark_code=package.C3_PARAMETERS["benchmark_code"],
-            window_start=window["start"],
-            window_end=window["end"],
+            benchmark_code=C3_PARAMETERS["benchmark_code"], window_start=window["start"], window_end=window["end"]
         )
-        models = package.C3_PARAMETERS["cost_models"]
+        models = C3_PARAMETERS["cost_models"]
         selected = python_counts["selected_by_cost_model"]
         # Python's Counter omits zeroes. SQL persists one count per model.
         counts = {"selected_by_cost_model": {model: selected.get(model, 0) for model in models}}
         queries = {}
         for model, cost in models.items():
-            core = package.sql_c3._core_sql(
+            core = _core_sql(
                 cost_name=model,
                 cost=cost,
-                notional=package.C3_PARAMETERS["notional"],
-                lot=package.C3_PARAMETERS["lot"],
-                horizon=package.C3_PARAMETERS["horizon"],
+                notional=C3_PARAMETERS["notional"],
+                lot=C3_PARAMETERS["lot"],
+                horizon=C3_PARAMETERS["horizon"],
                 **scope,
             )
             queries[f"{model}.core"] = sha256_bytes(core.encode())
-            queries[f"{model}.mdd"] = sha256_bytes(package.sql_c3._mdd_sql(**scope).encode())
+            queries[f"{model}.mdd"] = sha256_bytes(_mdd_sql(**scope).encode())
     else:
         name, implementation = "duckdb_sql_c13", "qp.research.validation.sql_c13 DuckDB SQL orchestration engine"
         counts = {"rebalances_by_portfolio": python_counts["rebalances_by_portfolio"]}
@@ -99,10 +85,10 @@ def _sql_metadata(key: str, window: Mapping[str, str], python_counts: dict, vers
         setup = {
             "start": window["start"],
             "end": window["end"],
-            "rebalance": package.C13_PARAMETERS["rebalance_sessions"],
-            "lookback": package.C13_PARAMETERS["lookback"],
-            "top_k": package.C13_PARAMETERS["top_k"],
-            "benchmark": package.C13_PARAMETERS["benchmark_code"],
+            "rebalance": C13_PARAMETERS["rebalance_sessions"],
+            "lookback": C13_PARAMETERS["lookback"],
+            "top_k": C13_PARAMETERS["top_k"],
+            "benchmark": C13_PARAMETERS["benchmark_code"],
         }
         queries = {"setup": sha256_bytes(repr(setup).encode())}
     return {
@@ -113,30 +99,13 @@ def _sql_metadata(key: str, window: Mapping[str, str], python_counts: dict, vers
     }
 
 
-def verify_report_evidence(
-    handle: FrozenDataset,
-    key: str,
-    report: Mapping[str, Any],
-    *,
-    archived_engine: Mapping[str, Any] | None = None,
-    package: ModuleType | None = None,
-) -> None:
+def verify_report_evidence(handle: FrozenDataset, key: str, report: Mapping[str, Any]) -> None:
     """Reconcile archived raw rows and anchor them to an independent frozen-input replay.
 
     Replaying the deterministic Python side catches coordinated edits to both
     rows. Reconcile the *recorded* SQL rows with the original precision policy
     because parallel DuckDB reductions need not repeat bit for bit.
     """
-    if package is None:
-        # A stored digest can select only the matching, locally verified
-        # package. Never import a module name supplied by archive data.
-        frozen = archived_engine is not None and archived_engine.get("fingerprint_sha256") == WINDOW_FINGERPRINT
-        package = validation_package(frozen=frozen)
-        if frozen:
-            identity = engine_fingerprint()
-            if identity != archived_engine:
-                raise ValueError("frozen observation engine material differs from the installed snapshot")
-            verify_window_imports(package, identity)
     if report.get("report_schema_version") != "1.0" or report.get("case") != EXPECTED_CASES.get(key):
         raise ValueError("unsupported observation report format")
     engines = report.get("engines")
@@ -148,16 +117,16 @@ def verify_report_evidence(
     replay: Callable[[FrozenDataset], dict[str, Any]]
     if key == "c3":
         fields = ("event_id", "cost_model")
-        compare_fields = package.C3_COMPARE_FIELDS
-        expected = package.expected.expected_c3_keys(handle)
-        parameters = package.C3_PARAMETERS
-        replay = package.python_engine.run_c3_python
+        compare_fields = C3_COMPARE_FIELDS
+        expected = expected_c3_keys(handle)
+        parameters = C3_PARAMETERS
+        replay = run_c3_python
     elif key == "c13":
         fields = ("record_type", "portfolio", "execute_date")
-        compare_fields = package.runner_c13.C13_COMPARE_FIELDS
-        expected = package.expected.expected_c13_keys(handle)
-        parameters = package.C13_PARAMETERS
-        replay = package.python_c13.run_c13_python
+        compare_fields = C13_COMPARE_FIELDS
+        expected = expected_c13_keys(handle)
+        parameters = C13_PARAMETERS
+        replay = run_c13_python
     else:
         raise ValueError(f"unknown report: {key}")
 
@@ -204,7 +173,7 @@ def verify_report_evidence(
                 raise ValueError(f"{side} details do not match event key: {row_key!r}")
             rows.append(row)
 
-    recomputed = package.reconcile_results(
+    recomputed = reconcile_results(
         EXPECTED_CASES[key],
         left_rows=left,
         right_rows=right,
@@ -215,17 +184,6 @@ def verify_report_evidence(
     if not recomputed["summary"]["accepted"]:
         sample = recomputed["minimal_failure_sample"] or recomputed["summary"]["integrity_errors"][:1]
         raise ValueError(f"raw engine details do not reconcile: {sample!r}")
-    # Before 2026-12-22 the 1.0 writer persisted exactly the same details
-    # without these five coverage counters. They have just been recomputed
-    # from the verified freeze. Never accept a partially missing field set.
-    modules = archived_engine.get("modules") if isinstance(archived_engine, Mapping) else None
-    if (
-        isinstance(modules, Mapping)
-        and modules.get("qp/research/validation/compare.py") in _PRE_COVERAGE_WRITERS
-        and manifest["schema_version"] == LEGACY_SCHEMA_VERSION
-        and _COVERAGE_FIELDS.isdisjoint(report["summary"])
-    ):
-        recomputed["summary"] = {k: v for k, v in recomputed["summary"].items() if k not in _COVERAGE_FIELDS}
     for field in ("summary", "events", "differences", "explained_differences", "minimal_failure_sample"):
         if field not in report or canonical_json_bytes(report[field]) != canonical_json_bytes(recomputed[field]):
             raise ValueError(f"report {field} disagrees with recomputed evidence")
@@ -233,28 +191,10 @@ def verify_report_evidence(
     python = replay(handle)
     replay_rows = python.pop("rows")
     version = duckdb.__version__
-    if archived_engine is not None:
-        # An existing package may have been produced on a different runtime.
-        # Its Python source identities are independently pinned in the archive.
-        scripts = archived_engine.get("legacy_engines")
-        if (
-            not isinstance(scripts, Mapping)
-            or scripts.keys() != python["version"].keys()
-            or not all(is_digest(value) for value in scripts.values())
-        ):
-            raise ValueError("invalid archived Python engine identities")
-        python["version"] = scripts
-        sql_version = engines["sql"].get("version")
-        archived_version = sql_version.get("duckdb") if isinstance(sql_version, Mapping) else None
-        if not isinstance(archived_version, str) or (
-            archived_version != duckdb.__version__ and archived_version not in _ARCHIVED_DUCKDB_VERSIONS
-        ):
-            raise ValueError("unrecognized archived DuckDB version")
-        version = archived_version
-    expected_engines = {"python": python, "sql": _sql_metadata(key, window, python["counts"], version, package)}
+    expected_engines = {"python": python, "sql": _sql_metadata(key, window, python["counts"], version)}
     if canonical_json_bytes(engines) != canonical_json_bytes(expected_engines):
         raise ValueError("engine identity or counts disagree with frozen replay")
-    reference = {tuple(row[field] for field in fields): package.common.normalize_value(row) for row in replay_rows}
+    reference = {tuple(row[field] for field in fields): normalize_value(row) for row in replay_rows}
     if len(replay_rows) != len(expected) or set(reference) != set(expected):
         raise ValueError("frozen replay does not cover expected keys")
     for row, sql in zip(left, right, strict=True):

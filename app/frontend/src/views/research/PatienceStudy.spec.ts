@@ -285,6 +285,7 @@ it('uses the same loader in the embedded offline report', async () => {
     expect(open).toHaveBeenCalledWith(embedded)
     expect(w.find('input[type=file]').exists()).toBe(false)
     expect(w.text()).toContain('等待时间')
+    expect(w.text()).toContain('不足以证明未来能盈利')
     expect(w.text()).toContain('历史最高')
   } finally {
     w.unmount()

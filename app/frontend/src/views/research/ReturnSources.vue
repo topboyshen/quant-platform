@@ -17,7 +17,7 @@ const peaks: Peak[] = ['Mr', 'Er', 'M']
 const showAll = ref(false)
 const cleanOnly = ref(false)
 const tags = { 1: '标准费用', 2: '双倍费用' }
-const conclusion = { pause_candidate: '暂停晋级', insufficient: '样本不足', research_only: '仅限研究' }
+const conclusion = { pause_candidate: '历史表现触发风险提示', insufficient: '样本不足', research_only: '仅限研究' }
 const num = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 })
 const yuan = (n: number) => num.format(Math.abs(n) < 0.5 ? 0 : n)
 const signed = (n: number) => (n >= 0.5 ? '+' : '') + yuan(n)
@@ -299,9 +299,9 @@ onMounted(() => { if (props.embedded) void read(props.embedded) })
         </section>
       </template>
       <footer>
-        <b>仅供历史研究 · 禁止自动晋级</b>
+        <b>仅供历史研究</b>
         <p>固定证券池存在幸存者偏差。折算与开盘成交为估算，应收分红未计作可取现金。金额显示至元，核对以原始明细为准。</p>
-        <p>AI 增益单独前向观察。首期只对账，每期 20 个开市日，完成 12 个有效且互不重叠的周期后首次评审。历史回放不计入有效期数。</p>
+        <p>本页只展示已归档的历史测算。现有记录不足以判断 AI 能否持续贡献额外收益。</p>
         <small>行情摘要 {{ data.manifest.slice(0, 16) }} · 协议摘要 {{ data.protocol_sha256.slice(0, 16) }} · {{ data.sessions }} 个开市日</small>
       </footer>
     </template>

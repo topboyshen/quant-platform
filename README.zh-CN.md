@@ -2,14 +2,14 @@
 
 [English](README.md) · [架构与时间表](ARCHITECTURE.md#4-production-daily-timeline-scheduled-cst) · [研究目录](research/README.md) · [部署与恢复](app/deploy/README.md) · [版本依据](#8-版本与依据)
 
-项目处于**开发和测试观察阶段**。日常开发在 `app/`，研究脚本和实验记录在 `research/`。调整旧组件前先查它的来源和运行边界。
+项目处于**开发阶段**。日常开发在 `app/`，研究脚本和实验记录在 `research/`。调整旧组件前先查它的来源和运行边界。
 
 | 我要做什么 | 从哪里开始 |
 |---|---|
 | 第一次运行或提交前检查 | [安装依赖](app/README.md#tests-and-ci) → 在仓库根运行 `make help`、`make check` |
 | 修改页面或接口 | [路由](app/frontend/src/router.ts) → [页面](app/frontend/src/views/) → [API](app/backend/qp/api/) → [测试](app/backend/tests/) |
 | 排查缺数、任务失败或通知 | [定时器](app/deploy/systemd/) → [任务注册](app/backend/qp/jobs/registry.py) → [上游条件](app/deploy/JOB-GATES.md) → [投递状态](app/deploy/NOTIFY-DELIVERY-STATES-2026-12-06.md) |
-| 核对研究和影子结果 | [阶段协议与报告](research/README.md) · [观察凭证](app/deploy/NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md) · [记录链与归因](app/deploy/CHAIN-SHADOW-RUNBOOK.md) |
+| 核对研究和影子结果 | [阶段协议与报告](research/README.md) · [记录链与归因](app/deploy/CHAIN-SHADOW-RUNBOOK.md) |
 | 复核模拟账户 | [个人月结、提款压力测试与本地交割单核对](research/PERSONAL-ACCOUNT.md) |
 | 验证收益来源 | [同风险对照、费用与回撤归因、前向证据](research/RETURN-SOURCES-GUIDE.md) |
 | 核对个人账户全成本 | [独立现金副本、低换手对照、逐笔开支与月度复核](research/FULL-COST-GUIDE.md) |
@@ -79,7 +79,7 @@ ETF 记录链是 `target_decision` 的受控后继：
 
 - C13 轮动影子（`signals.rotation_shadow`）：250 日 top-8，每日运行；`forward` 与 `replay` 账户隔离。
 - 规则影子 v2（`signals.rule_shadow`）：每日放量突破，只做影子。
-- ETF 评分影子（`research.etf_score_run` / `etf_score`）：离线冻结模型产出 `latest.json` 与 `latest-5d.json`，`qp` 严格校验产物与内容后导入；20 日与 5 日是两个独立的观察版本。
+- ETF 评分影子（`research.etf_score_run` / `etf_score`）：离线冻结模型产出 `latest.json` 与 `latest-5d.json`，`qp` 严格校验产物与内容后导入；20 日与 5 日是两个独立的预测周期。
 - 研究导入（台账、phase2、QuantDinger 历史）都是只读镜像。
 
 影子计算与日报投递分开执行，研究结果不生成订单或正式决策。
@@ -121,9 +121,9 @@ ETF 记录链是 `target_decision` 的受控后继：
 以下是主要任务的北京时间。其他任务及重试时段见[调度表](ARCHITECTURE.md#4-production-daily-timeline-scheduled-cst)。
 
 ```
-15:30 EOD → 15:55 链快照 → 16:12 5 日窗口
+15:30 EOD → 15:55 链快照
 16:45 仓外生成 ETF 评分 → 16:55 / 17:25 导入 → 17:40 研究观察报告
-17:50 独立数据质量与投递验收 → 18:10 研究比对 → 18:15 自动冻结 → 18:30 双引擎自然对账
+17:50 独立数据质量与投递验收 → 18:10 研究比对 → 18:15 自动冻结
 ```
 
 只有配置了重试时段的任务会在下一时段重试。失败记录保留在 `ops.job_run`，并计入观察分母。
@@ -171,7 +171,7 @@ ETF 记录链是 `target_decision` 的受控后继：
 ## 6. 边界与免责
 
 - 本项目用于研究与信号工程，不构成投资建议，不承诺收益。
-- CI、定时任务验收、策略有效性和交易授权各自判断。手工回放不增加自然观察日。零触发只能说明扫描情况。
+- CI、定时任务验收、策略有效性和交易授权各自判断。信号展示和发布均无需等待观察日。零触发只能说明扫描情况。
 - 当日定时收盘批次完成且数据可用后，[下一交易日](app/deploy/RESEARCH-LIBRARY.md)直接显示本次信号，区分新增与重复。无需等历史收益或样本数达到某个水平。17:50 的[独立验收](app/deploy/M4-LIVE-RUNBOOK.md)检查数据与投递质量。显示信号不会授权交易或下单。
 - 仓库根目录未声明统一许可证。使用第三方快照前请查原组件的许可和商标要求。
 

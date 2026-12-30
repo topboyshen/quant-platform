@@ -4,7 +4,7 @@
 
 The repository combines the active application with imported systems and research snapshots. A checkout is separate from the installed release. Identify a running service by its release directory, content manifest and health response. The [2026-12-25 afternoon test receipt](app/deploy/RELEASE-NOTES-2026-12-25-0.3.169-zh-CN.md) records one point in time.
 
-The [legacy freeze](app/deploy/FREEZE-BASELINE-2026-11-24.md) began on 2026-11-25 at 11:03 CST. Research observations have their own start date and engine fingerprint. Trading execution remains outside the application.
+The [legacy freeze](app/deploy/FREEZE-BASELINE-2026-11-24.md) began on 2026-11-25 at 11:03 CST. Trading execution remains outside the application.
 
 ## 1. Repository map
 
@@ -146,9 +146,9 @@ ETF 20d/5d shadow + C13 rotation
   → notify.outbox → Telegram (shadow or live per switch)
 ```
 
-### 3.4 Natural observation
+### 3.4 Research inputs and on-demand reconciliation
 
-The [freeze job](app/backend/qp/research/natural/) records the scheduled input and its provenance. The [dual-engine reader](app/backend/qp/research/dualengine/) binds C3 and C13 results to those inputs and checks the archived detail. The [rule shadow](app/backend/qp/signals/rule_shadow.py) has a separate coverage window. Manual replays add no observation days. See the [provenance rules](app/deploy/NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md).
+The [freeze job](app/backend/qp/research/natural/) records scheduled inputs and their provenance. The [dual-engine reader](app/backend/qp/research/dualengine/) can reconcile C3 and C13 against a frozen dataset on request. There is no observation-day counter, scheduled review or release wait. The [rule shadow](app/backend/qp/signals/rule_shadow.py) still collects signal events and measures outcomes at their actual maturities.
 
 ## 4. Production daily timeline (scheduled, CST)
 
@@ -168,7 +168,6 @@ The [freeze job](app/backend/qp/research/natural/) records the scheduled input a
 | 15:50 / 16:40 | `qp-signals-rotation-shadow.timer` | C13 rotation |
 | 15:55 | `qp-signals-chain-snapshot.timer` | chain snapshot |
 | 16:10 | `qp-signals-outcomes.timer` | outcome collection |
-| 16:12 | `qp-signals-chain-window.timer` | 5-day window table |
 | 16:15 / 16:45 | `qp-signals-shadow-outcomes.timer` | shadow maturity |
 | 16:17 | `qp-signals-rule-shadow-outcomes.timer` | rule shadow maturity |
 | 16:30 / 16:40 | `qp-market-index_close.timer` | index close mirror |
@@ -180,10 +179,9 @@ The [freeze job](app/backend/qp/research/natural/) records the scheduled input a
 | 17:50 | `qp-signals-acceptance.timer` | signal chain acceptance |
 | 18:10 | `qp-research-compare.timer` | business and R10 notification checks, daily |
 | 18:15 | `qp-research-freeze-daily.timer` | freeze inputs with scheduler evidence on open weekdays |
-| 18:30 | `qp-research-dual-engine.timer` | Python/DuckDB C3 and C13 reconciliation on open weekdays |
 
 Retries use the slots configured for each timer. Failures remain in
-`ops.job_run` and in the observation denominator.
+`ops.job_run` for diagnostics.
 
 ## 5. Failure semantics
 
@@ -192,8 +190,7 @@ Retries use the slots configured for each timer. Failures remain in
 - **Immutable history**: chain rows and evidence links are append-only; a rerun
   adds an attempt/revision, not a rewrite.
 - **Evidence honesty**: a file that exists but has no expected hash is
-  `unknown`, not verified; a failed/skipped run stays in the observation
-  denominator. CI green proves code, not natural samples.
+  `unknown`, not verified; failed and skipped runs keep their recorded status.
 - **Shadow-first**: new strategies run read-only with explicit metrics; no
   promotion without a pre-registered evaluation.
 - **Secrets**: tokens/DSNs live in root:qp 0640 files, never in the repo.

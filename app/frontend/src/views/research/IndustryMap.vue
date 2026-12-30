@@ -51,10 +51,10 @@ const changes=computed(()=>days.slice(Math.max(0,cursor.value-39),cursor.value+1
       </div>
       <div class="ix-actions">
         <button @click="jump(cutoff)">ETF 截止日</button><button @click="cursor=days.length-1">个股截止日</button>
-        <input aria-label="行业观察日期，休市日回到上一开市日" type="date" :min="days[0].day" :max="days[days.length-1].day" :value="frame.day" @change="changeDate">
+        <input aria-label="行业行情日期，休市日回到上一开市日" type="date" :min="days[0].day" :max="days[days.length-1].day" :value="frame.day" @change="changeDate">
       </div>
     </div>
-    <input v-model.number="cursor" aria-label="浏览行业观察日" type="range" :min="0" :max="days.length-1" :aria-valuetext="frame.day">
+    <input v-model.number="cursor" aria-label="浏览行业历史行情" type="range" :min="0" :max="days.length-1" :aria-valuetext="frame.day">
     <p class="ix-note">分类发布于 {{ frame.published??'未知' }} · 权重截面 {{ frame.snapshot??'未知' }} · 有效 {{ frame.valid }} / 已分类 {{ frame.classified }} / 截面 {{ frame.total }} 只。休市日期回到此前最后一个开市日。</p>
     <p v-if="frame.day>cutoff" class="ix-alert">ETF 行情止于 {{ cutoff }}。此处只展示股票内部扩散，无法判断当天的 ETF 主线。</p>
     <div class="ix-row ix-space">
@@ -93,6 +93,6 @@ const changes=computed(()=>days.slice(Math.max(0,cursor.value-39),cursor.value+1
       </aside>
     </div>
     <p v-else class="ix-alert">资料中断期间不沿用过期分类，不将缺失记为下跌或横盘。</p>
-    <p class="ix-note">均线比例按观察日同一批股票回看。涨跌为当日，等权与加权为过去 20 日。成交额比较两个相邻的 20 日窗口，不能据此推断资金流入。九组代理中的有色合并 09 与 32，原始大类分别列示。</p>
+    <p class="ix-note">均线比例按所选交易日的同一批股票回看。涨跌为当日，等权与加权为过去 20 日。成交额比较两个相邻的 20 日窗口，不能据此推断资金流入。九组代理中的有色合并 09 与 32，原始大类分别列示。</p>
   </section>
 </template>

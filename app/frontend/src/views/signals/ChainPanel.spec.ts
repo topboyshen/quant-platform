@@ -46,6 +46,14 @@ async function openPanel(changes: Record<string, string | null>, outcomes: objec
 }
 
 describe('decision result evidence', () => {
+  it('直接读取快照、归因和决策，不请求旧版观察窗口', async () => {
+    await openPanel({})
+    const paths = vi.mocked(api).mock.calls.map(([path]) => path.split('?')[0])
+    expect(paths).toContain('/signals/chain/snapshot')
+    expect(paths).toContain('/signals/chain/attribution')
+    expect(paths).not.toContain('/signals/chain/window')
+  })
+
   it.each([
     ['未触发', { signal_state: 'not_triggered', verdict: 'excluded', eligibility_reason: 'no_trigger' }],
     ['信号证据缺失', { signal_state: null }],

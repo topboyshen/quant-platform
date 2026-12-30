@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from qp.research.experiments.common import (
-    ensure_no_symlink_components,
     ensure_root_dir,
     write_immutable_bytes,
 )
@@ -23,8 +22,8 @@ from .common import (
     OBSERVATION_FORMAT,
     OBSERVATION_SCHEMA_VERSION,
     REPORT_SUMMARY_FIELDS,
-    WINDOW_FINGERPRINT,
     canonical_json_bytes,
+    engine_fingerprint,
     is_digest,
     parse_aware_timestamp,
     parse_date_text,
@@ -34,9 +33,9 @@ from .common import (
     strict_json_dumps,
     strict_json_loads,
     validate_trigger,
-    window_engine,
+    verify_engine_imports,
 )
-from .errors import DualEngineInputError, ObservationConflictError, ObservationIntegrityError
+from .errors import DualEngineInputError, ObservationIntegrityError
 from .evidence import verify_report_evidence
 from .provenance import schedule_provenance_problems
 
@@ -47,8 +46,7 @@ ANCHOR_FORMAT = "qp-research-observation-root-anchor"
 ANCHOR_SCHEMA_VERSION = "1.0"
 ALLOWED_ROOT_ENTRIES = {"experiments", "audit.jsonl", "natural_claims", ROOT_IDENTITY_FILE}
 # Pre-provenance deployment-validation day from 0.3.157. Its accepted record and
-# schema-1.0 claim are preserved unchanged and reported as legacy warnings, but
-# never count toward the formal strict window that starts 2026-12-18.
+# schema-1.0 claim are preserved unchanged and reported as legacy warnings.
 LEGACY_PROVENANCE_DAY = dt.date(2026, 12, 17)
 
 
@@ -91,12 +89,7 @@ def engine_problems(engine: Any) -> list[str]:
 
 
 class ObservationStore:
-    """Durable observation evidence under ``root``.
-
-    Each observation is a write-once ``ExperimentStore`` snapshot containing the
-    two reconciliation reports; natural attempts additionally claim their
-    trading date atomically so a natural day cannot be silently retried later.
-    """
+    """Store manual reports and verify existing scheduled archives read-only."""
 
     def __init__(self, root: Path | str, *, anchor_path: Path | str | None = None) -> None:
         self.root = Path(root)
@@ -290,42 +283,6 @@ class ObservationStore:
         elif marker_data is not None and anchor_data is not None and marker_data["root_id"] != anchor_data["root_id"]:
             errors.append("observation root changed: root identity differs from durable anchor")
         return errors
-
-    def claim_natural_day(
-        self,
-        day: dt.date,
-        *,
-        claimed_at: dt.datetime,
-        schedule_provenance: Mapping[str, Any] | None = None,
-    ) -> Path:
-        root = ensure_root_dir(self.root)
-        day = parse_date_text(day)
-        if self.claims_dir.is_symlink():
-            raise DualEngineInputError(f"natural claims directory must not be a symlink: {self.claims_dir}")
-        if self.claims_dir.exists() and not self.claims_dir.is_dir():
-            raise DualEngineInputError(f"natural claims path is not a directory: {self.claims_dir}")
-        ensure_no_symlink_components(root, self.claims_dir)
-        self.ensure_root_identity()
-        local = claimed_at.astimezone(CST)
-        claim_payload: dict[str, Any] = {
-            "format": "qp-research-dual-engine-natural-claim",
-            "schema_version": "1.1" if schedule_provenance is not None else "1.0",
-            "observed_on": day.isoformat(),
-            "claimed_at": local.isoformat(),
-        }
-        if schedule_provenance is not None:
-            claim_payload["schedule_provenance"] = dict(schedule_provenance)
-        payload = (strict_json_dumps(claim_payload, indent=2) + "\n").encode("utf-8")
-        path = self.claims_dir / f"{day.isoformat()}.json"
-        try:
-            write_immutable_bytes(path, payload, root=root)
-        except Exception as exc:
-            if path.exists() or path.is_symlink() or "overwrite" in str(exc).lower():
-                raise ObservationConflictError(f"natural observation already attempted for {day.isoformat()}") from exc
-            if isinstance(exc, (DualEngineInputError, ObservationConflictError)):
-                raise
-            raise DualEngineInputError(f"cannot claim natural observation day safely: {exc}") from exc
-        return path
 
     def natural_claims(self) -> tuple[dict[dt.date, dict[str, Any]], list[dict[str, str]]]:
         errors: list[dict[str, str]] = []
@@ -546,16 +503,23 @@ class ObservationStore:
         engine = params.get("engine")
         for problem in engine_problems(engine):
             errors.append(_error("engine_invalid", problem))
-        # Verify each dated observation even when inspecting a subwindow
-        # or a single archive with no earlier record to compare against.
-        wrong_window_engine = (
-            trigger is not None
-            and observed_on is not None
-            and window_engine(observed_on, trigger)
-            and (not isinstance(engine, Mapping) or engine.get("fingerprint_sha256") != WINDOW_FINGERPRINT)
-        )
-        if wrong_window_engine:
-            errors.append(_error("engine_version_changed", "natural record differs from the pinned window engine"))
+        # Never replay a report with a different implementation, even when
+        # the archived fingerprint is internally consistent.
+        matching_engine = False
+        try:
+            installed = engine_fingerprint()
+            if engine != installed:
+                errors.append(
+                    _error(
+                        "engine_version_changed",
+                        "archive requires different engine sources; cannot verify with this installation",
+                    )
+                )
+            elif metadata.get("code_version") == engine:
+                verify_engine_imports(installed)
+                matching_engine = True
+        except DualEngineInputError as exc:
+            errors.append(_error("engine_unavailable", str(exc)))
         if isinstance(engine, Mapping) and metadata.get("code_version") != engine:
             errors.append(_error("engine_invalid", "snapshot code_version does not match engine metadata"))
 
@@ -652,11 +616,11 @@ class ObservationStore:
             if info.get("accepted") != summary.get("accepted"):
                 errors.append(_error("report_invalid", f"{key} report accepted metadata mismatch"))
             # Reject a mismatched identity without replaying the wrong engine.
-            if summary["accepted"] and not wrong_window_engine:
+            if summary["accepted"] and matching_engine:
                 try:
                     if frozen is None:
                         frozen = open_frozen_dataset(Path(dataset["path"]))
-                    verify_report_evidence(frozen, key, report, archived_engine=engine)
+                    verify_report_evidence(frozen, key, report)
                 except Exception as exc:
                     errors.append(_error("report_invalid", f"{key} evidence failed verification: {exc}"))
             if info.get("accepted") is not True:
@@ -809,14 +773,18 @@ class ObservationStore:
                 )
         claims, claim_errors = self.natural_claims()
         errors.extend(claim_errors)
-        natural_days = {
-            params.get("observed_on")
-            for record in records
-            for params in [record["parameters"]]
-            if params.get("trigger") == "natural" and isinstance(params.get("observed_on"), str)
-        }
+        # One claim may authenticate only one historical record.
+        claimed_dates: set[str] = set()
+        for record in records:
+            params = record["parameters"]
+            date = params.get("observed_on")
+            if params.get("trigger") != "natural" or not isinstance(date, str):
+                continue
+            if date in claimed_dates:
+                errors.append(_error("duplicate_natural_record", f"multiple records for one claim: {date}"))
+            claimed_dates.add(date)
         for day in sorted(claims):
-            if day.isoformat() not in natural_days:
+            if day.isoformat() not in claimed_dates:
                 errors.append(
                     _error(
                         "natural_claim_without_record",

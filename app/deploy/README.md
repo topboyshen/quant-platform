@@ -24,15 +24,18 @@
 - [工具目录](bin/)包含发布、恢复、依赖审计和网络工具。[部署测试](tests/)覆盖出口与路由，[后端测试](../backend/tests/)包含单元文件和发布脚本检查。
 - 网络切换与诊断可查 [Mihomo 主备](MIHOMO-FAILOVER.md)、[SSH 配置](ssh/)、[独立出口示例](telegram-independent.yaml.example)和[周度探测查询](telegram-egress-week.sql)。
 
-## 研究数据与自然观察
+## 研究数据与即时核对
 
-功能冻结记录代码变更范围，研究数据冻结保存可复验的输入。规则影子与双引擎各自累计有效开市日。核对定时凭证、研究起点和引擎指纹，保留首跑与重试记录。手工重放不增加自然观察天数。
+2026-12-31 起，开发项目取消信号链、规则影子、收益归因及双引擎的观察日计数和定时复核。
+信号和账户按已有数据直接展示，发布只检查程序和运行环境。
+15:55 信号快照、17:50 独立数据质量与投递验收、18:10 研究比对、18:15 研究输入冻结继续运行。
+收益到期仍按交易日历计算。没有到期价格的样本不能当作收益。
 
 | 检查顺序 | 对应资料 |
 |---|---|
 | 1. 确认输入来源 | [研究数据冻结](RESEARCH-FREEZE-LAYER-2026-12-15.md) · [外部证据清单](EVIDENCE-MANIFEST.md) · [前复权口径](NATURAL-QFQ-STRICT-2026-12-18.md) · [分页完整性](NATURAL-QFQ-PAGINATION-2026-12-21.md) |
-| 2. 确认调度来源 | [自然观察凭证](NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md) · [oneshot 凭证修复](ONESHOT-PROVENANCE-FIX-2026-12-18.md) · [冻结定时器](systemd/qp-research-freeze-daily.timer) · [双引擎定时器](systemd/qp-research-dual-engine.timer) · [规则影子定时器](systemd/qp-signals-rule-shadow.timer) |
-| 3. 检查两端结果 | [DuckDB 独立验证](RESEARCH-VALIDATION-2026-12-15.md) · [持续双引擎对账](CONTINUOUS-DUAL-ENGINE-RECONCILIATION-2026-12-16.md) · [研究门禁复核](RESEARCH-GATE-HARDENING-2026-12-18.md) |
+| 2. 确认调度来源 | [冻结定时器](systemd/qp-research-freeze-daily.timer) · [规则信号生成](systemd/qp-signals-rule-shadow.timer) |
+| 3. 按需检查结果 | [DuckDB 独立验证](RESEARCH-VALIDATION-2026-12-15.md) · [开发版对账说明](CONTINUOUS-DUAL-ENGINE-RECONCILIATION-2026-12-16.md) |
 | 4. 复算研究结论 | [收益口径](RETURN-CONVENTION-2026-12-16.md) · [交易日历](TRADING-CALENDAR-STATISTICS-2026-12-16.md) · [统计验证](STATISTICAL-VALIDATION-2026-12-16.md) · [历史重算](HISTORICAL-RECOMPUTATION-2026-12-16.md) |
 | 5. 追溯实验 | [实验管理](EXPERIMENT-MANAGEMENT-2026-12-16.md) · [研究流程验收](RESEARCH-COMPLETION-2026-12-17.md) |
 
@@ -41,6 +44,8 @@
 下列材料保留当时的版本、开关和执行范围。复盘时按日期取证。涉及旧组件时，先查[退役路线与组件清单](DECOMMISSION-ROADMAP.md)，草案和历史操作记录不构成停服授权。
 
 ### 工程评审与阶段手册
+
+- 2026-12-18 的[调度来源记录](NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md)、[服务启动凭证修复](ONESHOT-PROVENANCE-FIX-2026-12-18.md)及[旧研究检查](RESEARCH-GATE-HARDENING-2026-12-18.md)仅供历史查询。
 
 - [旧版信号评估退役说明](SIGNAL-GO-LIVE-GATE.md)保留早期记录的查阅入口。
 

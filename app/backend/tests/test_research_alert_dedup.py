@@ -1,4 +1,4 @@
-"""B4 regression tests: deduplicate research freeze/dual failure and recovery alerts."""
+"""B4 regression tests: deduplicate research freeze failure and recovery alerts."""
 
 from __future__ import annotations
 
@@ -16,14 +16,16 @@ from qp.models.notify import Outbox
 from qp.models.ops import JobRun
 
 NOW = dt.datetime(2026, 12, 21, 10, 0, tzinfo=dt.UTC)
-RESEARCH_JOBS = ("research.freeze_daily", "research.dual_engine")
+RESEARCH_JOBS = ("research.freeze_daily",)
 
 
 def _clean(engine) -> None:
     with Session(engine) as session:
         session.execute(delete(Outbox).where(Outbox.dedup_key.like("ops.rule:%")))
         session.execute(
-            delete(JobRun).where(JobRun.job_name.in_((*RESEARCH_JOBS, "test.alert.job", "test.other.timer")))
+            delete(JobRun).where(
+                JobRun.job_name.in_((*RESEARCH_JOBS, "research.dual_engine", "test.alert.job", "test.other.timer"))
+            )
         )
         session.commit()
 
@@ -225,5 +227,18 @@ def test_resolved_incident_does_not_supply_recovery_for_isolated_failure(engine,
         _run(engine, job_name, "succeeded", trigger="timer", result={"ok": True}, day_offset=4)
         assert recovery_key not in _evaluate(engine, NOW + dt.timedelta(days=4))
         assert len(_outbox(engine, f"ops.rule:{recovery_key}:")) == 1
+    finally:
+        _clean(engine)
+
+
+def test_retired_observation_failures_cannot_raise_new_alerts(engine):
+    _clean(engine)
+    try:
+        name = "research.dual_engine"
+        assert name not in JOBS
+        for _ in range(2):
+            _run(engine, name, "failed")
+        assert all(name not in key for key in _evaluate(engine, NOW))
+        assert not _outbox(engine, f"ops.rule:job_consecutive:{name}:")
     finally:
         _clean(engine)

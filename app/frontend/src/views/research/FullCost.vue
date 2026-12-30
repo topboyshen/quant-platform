@@ -15,7 +15,7 @@ const month = ref(0)
 const book = ref<Key>('Mr')
 const clean = ref(false)
 const selected = ref(1)
-const pages = ['账户总览', '外部开支', '月账与成交', '风险与提款', '前向对账']
+const pages = ['账户总览', '外部开支', '月账与成交', '风险与提款', '历史对账']
 const receiptStatus: Record<string,string> = { matched_entries: '已提供条目一致', pending: '待结算', mismatch: '存在差异', unverified: '未核实' }
 const purpose: Record<string,string> = { risk_trim:'风险降仓', forced_exit:'强制退出', rebalance:'重配', withdrawal:'提款筹款' }
 const fields: { key: keyof Input; label: string }[] = [
@@ -82,7 +82,7 @@ async function load(file: File, extra?: File) {
       month.value = opened.costs.standard.months.length - 1
     }
   } catch {
-    error.value = onlyEvidence ? '请先打开历史账本，再选择通过校验的观察报告。' : '无法核验文件摘要、研究规则或账目。请使用完整的原始报告。'
+    error.value = onlyEvidence ? '请先打开历史账本，再选择通过校验的对账档案。' : '无法核验文件摘要、研究规则或账目。请使用完整的原始报告。'
   } finally { busy.value=false }
 }
 function select(event: Event) {
@@ -99,7 +99,7 @@ onMounted(() => { if (props.embedded) void load(props.embedded, props.evidence) 
     <header>
       <div>
         <p class="eyebrow">个人研究 / 历史模拟</p>
-        <h1>个人账户全成本 <span>暂停晋级</span></h1>
+        <h1>个人账户全成本 <span>历史测算</span></h1>
         <p v-if="report">{{ report.from }} 至 {{ report.through }} · {{ yuan(report.sessions) }} 个开市日 · 各从 30 万元现金起步</p>
         <p v-else>独立核对主动动量与低换手等权的交易成本、外部开支和风险。</p>
       </div>
@@ -286,7 +286,7 @@ onMounted(() => { if (props.embedded) void load(props.embedded, props.evidence) 
       </template>
 
       <template v-if="page===4">
-        <section v-if="!audit || !prior" class="panel empty"><h2>尚未载入观察报告</h2><p>请使用上方“打开本地报告”选择另行核验的 observer-摘要.json。历史模拟不增加前向期数。</p></section>
+        <section v-if="!audit || !prior" class="panel empty"><h2>尚未载入对账档案</h2><p>可使用上方“打开本地报告”查看已有的 observer-摘要.json。本页只展示已保存的记录。</p></section>
         <template v-else>
           <div class="controls">
             <h2>截至 {{ audit.audit.as_of }}</h2>
@@ -297,9 +297,9 @@ onMounted(() => { if (props.embedded) void load(props.embedded, props.evidence) 
           <div class="split">
             <section class="panel">
               <h2>原联合研究</h2>
-              <div class="answer"><span>评分有效且完整的周期</span><strong>{{ audit.audit.valid_periods }} / {{ audit.audit.required_periods }}</strong></div>
-              <p>观察窗 {{ audit.audit.start }} 至 {{ audit.audit.through }}。有 {{ audit.audit.records }} 条观察回执、{{ audit.audit.decisions_sealed }} 份封存决策。每期 {{ audit.audit.sessions_per_period }} 个开市日，首期只对账。月账、旧诊断和个人副本均不增加有效样本。</p>
-              <p v-if="!audit.replica">等待第一份事前封存计划执行。当前观察窗内跨年后最多 {{ audit.audit.eligible_weekday_slots_upper_bound }} 个工作日。</p>
+              <div class="answer"><span>已归档且评分有效的完整周期</span><strong>{{ audit.audit.valid_periods }}</strong></div>
+              <p>原计划区间为 {{ audit.audit.start }} 至 {{ audit.audit.through }}。该档案包含 {{ audit.audit.records }} 条回执、{{ audit.audit.decisions_sealed }} 份封存决策。每期 {{ audit.audit.sessions_per_period }} 个开市日。</p>
+              <p v-if="!audit.replica">这份档案未包含已执行计划的个人副本。</p>
               <p v-else>已核对 {{ audit.replica.from }} 至 {{ audit.replica.through }} 的个人副本。只用于检查负担能力。</p>
             </section>
             <section class="panel">

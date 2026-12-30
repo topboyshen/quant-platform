@@ -2,7 +2,7 @@
 
 [中文项目指南](README.zh-CN.md) · [Architecture](ARCHITECTURE.md) · [Research](research/README.md) · [Deployment and releases](app/deploy/README.md)
 
-The nnG8 platform collects market data, evaluates signals, reconciles research results and delivers daily reports. Active development lives in [app/](app/README.md). The project is in test deployment and observation.
+The nnG8 platform collects market data, evaluates signals, reconciles research results and delivers daily reports. Active development lives in [app/](app/README.md). The project is in development. Signal display and releases have no multi-day waiting period.
 
 ## Start here
 

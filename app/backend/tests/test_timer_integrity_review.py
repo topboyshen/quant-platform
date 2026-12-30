@@ -27,7 +27,7 @@ from qp.jobs import registry, signals
 from qp.models.chain import ChainSnapshot
 from qp.models.ops import JobRun
 from qp.models.signals import EodRun, RuleShadowSignal, ShadowOutcome, ShadowSignal, TrendSignal
-from qp.signals import chain_read, chain_window, rule_shadow, shadow
+from qp.signals import chain_read, rule_shadow, shadow
 from qp.signals.chain_base import scheduled_run, scheduled_run_ids
 from qp.signals.universe import TARGETS, Target
 
@@ -246,8 +246,6 @@ def test_superseded_shadow_is_not_current_but_row_is_retained(ctx):
         assert shadow.record(session, decision_date=DAY)["inserted"] == 1
         _attempt(session, "timer")
         assert shadow.record(session, decision_date=DAY)["inserted"] == 0
-        window = chain_window.report(session, start=DAY, end=DAY, sessions=1, now=NOW.replace(hour=17))
-        assert window["rows"][0]["shadow_samples"] == 0
         assert shadow.summary(session)["samples"] == 0
         assert shadow_samples(db=session, limit=10, offset=0) == {"total": 0, "rows": []}
         assert shadow._incomplete_sample_dates(session) == []
@@ -280,17 +278,16 @@ def test_shadow_reblock_retains_prior_outcome_and_migration_refuses_lossy_downgr
         listing = shadow_samples(db=session, limit=10, offset=0)
         assert listing["total"] == 1 and listing["rows"][0]["outcomes"] == {}
         assert session.get(ShadowSignal, listing["rows"][0]["id"]).source_run_id == second
-        earlier = chain_window.report(session, start=DAY, sessions=1, now=NOW.replace(minute=40))["rows"][0]
-        assert earlier["shadow_samples"] == earlier["shadow_outcomes"] == 1
+        # Earlier evidence remains attributable to the original attempt.
+        assert list(session.scalars(shadow.active_sample_ids(run_ids=[first]))) == [old.id]
 
 
-def test_historical_manual_batch_cannot_start_the_first_native_window(conn):
+def test_historical_manual_batch_is_excluded_when_its_job_becomes_visible(conn):
     run_id = _acceptance_attempt(conn, 1, label=False)
     with Session(conn) as session:
         run = session.get(EodRun, run_id)
         visible = run.finished_at + dt.timedelta(minutes=10)
-        before = chain_window.report(session, sessions=1, now=visible)
-        assert before["window_start"] == ACCEPTANCE_DAY.isoformat()
+        assert scheduled_run(session, ACCEPTANCE_DAY, started_through=visible).run_id == run_id
         session.add(
             JobRun(
                 job_name="signals.eod",
@@ -302,9 +299,8 @@ def test_historical_manual_batch_cannot_start_the_first_native_window(conn):
             )
         )
         session.flush()
-        assert chain_window.report(session, sessions=1, now=visible)["window_start"] == before["window_start"]
-        later = chain_window.report(session, sessions=1, now=visible + dt.timedelta(minutes=2))
-        assert later["status"] == "NOT_STARTED"
+        assert scheduled_run(session, ACCEPTANCE_DAY, started_through=visible).run_id == run_id
+        assert scheduled_run(session, ACCEPTANCE_DAY, started_through=visible + dt.timedelta(minutes=2)) is None
 
 
 @pytest.mark.parametrize("close", [11.00005, 11.00015, 11.00025])
