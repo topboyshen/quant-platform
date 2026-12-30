@@ -1,4 +1,4 @@
-"""CLI for continuous dual-engine natural reconciliation observations."""
+"""On-demand reconciliation and read-only archive verification."""
 
 from __future__ import annotations
 
@@ -8,11 +8,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from .common import calendar_from_dataset
 from .errors import DualEngineError
 from .runner import run_observation
 from .store import verify_observations
-from .window import evaluate_window
 
 
 def _emit(payload: Any) -> bool:
@@ -25,21 +23,17 @@ def _emit(payload: Any) -> bool:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Continuous Python-vs-DuckDB dual-engine reconciliation")
+    parser = argparse.ArgumentParser(description="On-demand Python-vs-DuckDB reconciliation")
     sub = parser.add_subparsers(dest="command", required=True)
     reconcile = sub.add_parser("reconcile", help="Run both engines on one frozen snapshot and archive it")
     reconcile.add_argument("--dataset", type=Path, required=True)
     reconcile.add_argument("--root", type=Path, required=True)
     reconcile.add_argument("--observed-on", default=None, help="must equal frozen research_window end")
-    reconcile.add_argument("--trigger", choices=["natural", "manual"], default="manual")
+    # Old callers may pass --trigger manual. Reject other modes at the
+    # runner boundary, including stale invocations from retired timers.
+    reconcile.add_argument("--trigger", default="manual", help=argparse.SUPPRESS)
 
-    window = sub.add_parser("window", help="Evaluate the first 10 open sessions from start")
-    window.add_argument("--root", type=Path, required=True)
-    window.add_argument("--dataset", type=Path, required=True, help="frozen dataset supplying the tri-state calendar")
-    window.add_argument("--start", default=None)
-    window.add_argument("--as-of", default=None)
-
-    verify = sub.add_parser("verify", help="Verify every observation snapshot and natural claim")
+    verify = sub.add_parser("verify", help="Verify archived reports and historical claims without writing")
     verify.add_argument("--root", type=Path, required=True)
     return parser
 
@@ -48,11 +42,6 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "reconcile":
-            if args.trigger == "natural":
-                raise DualEngineError(
-                    "natural observations require verified systemd timer provenance; "
-                    "offline CLI reconcile supports --trigger manual only"
-                )
             recorded = run_observation(
                 args.dataset,
                 root=args.root,
@@ -79,16 +68,6 @@ def main(argv: list[str] | None = None) -> int:
                 "error": recorded.get("error"),
             }
             code = 0 if payload["ok"] else 2
-        elif args.command == "window":
-            calendar = calendar_from_dataset(args.dataset)
-            report = evaluate_window(
-                args.root,
-                calendar=calendar,
-                start=args.start,
-                as_of=args.as_of,
-            )
-            payload = report
-            code = 0 if report.get("complete") else 2
         elif args.command == "verify":
             report = verify_observations(args.root)
             payload = report

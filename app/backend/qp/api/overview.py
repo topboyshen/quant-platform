@@ -352,7 +352,6 @@ def _acceptance_result(run: JobRun, day: dt.date, eod: EodRun | None = None) -> 
 def _signals_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]:
     run = scheduled_run(session, day)
     acceptance, acceptance_result = _quality_sample(session, day, run)
-    window, window_status = _window_sample(session, day)
     gaps: list[str] = []
     if not due:
         status = "pending"
@@ -382,18 +381,6 @@ def _signals_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]
         elif acceptance_verdict != "PASS" or not acceptance_result.get("formal_evaluation"):
             gaps.append("acceptance_unverified")
             status = "warning" if status == "ok" else status
-        # The window table covers the first five native sessions; a completed
-        # window legitimately has no row for today.  Presence is about today's
-        # job run, not about today appearing in the historical rows.
-        if window is None:
-            gaps.append("chain_window_missing")
-            status = "warning" if status == "ok" else status
-        elif window_status == "FAIL":
-            gaps.append("chain_window_fail")
-            status = "failed"
-        elif window_status != "PASS":
-            gaps.append("chain_window_unverified")
-            status = "warning" if status == "ok" else status
     summary = "今日 EOD 尚未到点" if not due else "无 EOD 运行"
     if run is not None:
         summary = (
@@ -420,13 +407,11 @@ def _signals_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]
             "acceptance_verdict": acceptance_verdict,
             "run_quality": run_quality,
             "natural_pass": acceptance_result.get("natural_pass"),
-            "chain_window": window_status,
         },
         gaps=gaps,
         evidence={
             "api": "/api/signals/runs",
             "acceptance_job_run_id": acceptance.id if acceptance is not None else None,
-            "chain_window_job_run_id": window.id if window is not None else None,
         },
     )
 
@@ -703,27 +688,6 @@ def _quality_sample(session: Session, day: dt.date, eod: EodRun | None) -> tuple
     return (run, _acceptance_result(run, day, eod)) if run is not None else (None, {})
 
 
-def _window_sample(session: Session, day: dt.date) -> tuple[JobRun | None, str | None]:
-    run = _timer_job(session, "signals.chain_window", day)
-    return _window_result(run, day)
-
-
-def _window_result(run: JobRun | None, day: dt.date) -> tuple[JobRun | None, str | None]:
-    if run is None:
-        return None, None
-    result = run.result if isinstance(run.result, dict) else {}
-    if run.status in ("failed", "blocked") or result.get("ok") is False or result.get("verdict") == "FAIL":
-        return run, "FAIL"
-    if run.status != "succeeded" or not run.finished_at or run.finished_at.astimezone(CST).date() != day:
-        return run, None
-    if result.get("as_of", day.isoformat()) != day.isoformat():
-        return run, None
-    for row in result.get("rows") or []:
-        if isinstance(row, dict) and row.get("date") == day.isoformat():
-            return run, row.get("status")
-    return run, result.get("verdict")
-
-
 def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int = 10) -> list[dict[str, Any]]:
     days = _open_days(session, day, limit=limit)
     if not days:
@@ -740,12 +704,12 @@ def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int
     start = dt.datetime.combine(days[0], dt.time.min, tzinfo=CST)
     end = dt.datetime.combine(days[-1] + dt.timedelta(days=1), dt.time.min, tzinfo=CST)
     # Match _timer_job and the result-date fallback in _quality_sample.
-    timers: dict[tuple[str, dt.date], JobRun] = {}
+    timers: dict[dt.date, JobRun] = {}
     fallback: dict[str, JobRun] = {}
     for job in session.scalars(
         select(JobRun)
         .where(
-            JobRun.job_name.in_(("signals.acceptance", "signals.chain_window")),
+            JobRun.job_name == "signals.acceptance",
             or_(
                 (JobRun.started_at >= start) & (JobRun.started_at < end),
                 JobRun.result["date"].astext.in_([d.isoformat() for d in days]),
@@ -755,8 +719,8 @@ def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int
     ):
         run_day = _job_day(job)
         if run_day and job.trigger == "timer" and job.status in ("succeeded", "failed", "blocked", "running"):
-            timers.setdefault((job.job_name, run_day), job)
-        if job.job_name == "signals.acceptance" and isinstance(job.result, dict):
+            timers.setdefault(run_day, job)
+        if isinstance(job.result, dict):
             fallback.setdefault(str(job.result.get("date")), job)
     keys = {key: d for d in days for key in (f"watchdog:{d}:daily", f"daily-combined:{d}")}
     daily_rows: dict[dt.date, Outbox] = {}
@@ -770,9 +734,8 @@ def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int
     out: list[dict[str, Any]] = []
     for current in days:
         run = runs.get(current)
-        acceptance = timers.get(("signals.acceptance", current)) or fallback.get(current.isoformat())
+        acceptance = timers.get(current) or fallback.get(current.isoformat())
         acceptance_result = _acceptance_result(acceptance, current, run) if acceptance else {}
-        _, window_status = _window_result(timers.get(("signals.chain_window", current)), current)
         daily = deliveries[daily_rows[current].id] if current in daily_rows else None
         if current == day and not _due(day, DEADLINES["signals"], now):
             quality = "pending"
@@ -794,7 +757,6 @@ def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int
                 "acceptance": acceptance_result.get("verdict"),
                 "run_quality": quality,
                 "natural_pass": bool(natural),
-                "chain_window": window_status,
                 "notification": daily["recovery"] if daily else "missing",
             }
         )

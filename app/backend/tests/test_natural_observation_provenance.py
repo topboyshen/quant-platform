@@ -21,15 +21,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _dual_engine_archive_support import observation_writer, write_claim  # noqa: E402,F401
 from _dual_engine_provenance_support import make_provenance  # noqa: E402
 from _research_validation_support import build_c13_dataset  # noqa: E402
 
 from qp.research.dualengine import (  # noqa: E402
     DualEngineInputError,
     ExplicitCalendar,
-    ObservationConflictError,
-    ObservationStore,
-    evaluate_window,
     run_observation,
     verify_observations,
 )
@@ -82,31 +80,13 @@ def test_run_observation_natural_requires_verified_schedule_provenance(tmp_path)
     assert not (root / "experiments").exists()
 
 
-def test_root_swap_cannot_hide_previous_failed_window(tmp_path):
+def test_root_swap_cannot_hide_an_archived_claim(tmp_path):
     original = tmp_path / "dual-engine"
-    archived = tmp_path / "dual-engine-incident-archive"
-    store = ObservationStore(original)
-    store.claim_natural_day(DAY, claimed_at=POST_CLOSE)
-    original.rename(archived)
-    # A fresh root at the same path must not silently detach from the archived
-    # failed day and look pending/clean.
-    fresh = tmp_path / "dual-engine"
-    result = evaluate_window(
-        fresh,
-        calendar=ExplicitCalendar({DAY: True}),
-        start=DAY,
-        as_of=DAY,
-    )
-    assert result["status"] == "failed"
-    codes = {item.get("code") for item in result["errors"]} | {
-        code for day in result.get("failed_days", []) for code in day.get("errors", [])
-    }
-    assert codes & {
-        "observation_root_changed",
-        "observation_anchor_missing",
-        "observation_root_identity_missing",
-    }
-    assert "observation_root_changed" in codes or "observation_anchor_missing" in codes
+    write_claim(original, DAY, claimed_at=POST_CLOSE)
+    original.rename(tmp_path / "archived")
+    result = verify_observations(original)
+    assert not result["ok"]
+    assert "observation_root_changed" in {item["code"] for item in result["errors"]}
 
 
 def test_systemd_verifier_rejects_manual_service_start_with_timer_env():
@@ -190,51 +170,19 @@ def test_systemd_verifier_accepts_matching_timer_trigger_only():
     assert "timer_service_start_mismatch" in {item["code"] for item in late["errors"]}
 
 
-def test_runner_records_verified_provenance_and_blocks_retry_and_wrong_day(tmp_path):
-    fixture = _fixture(tmp_path, "runner-record-provenance")
+def test_even_a_valid_old_schedule_cannot_create_a_new_natural_record(tmp_path):
+    fixture = _fixture(tmp_path, "retired-provenance")
     root = tmp_path / "dual-engine-record"
-    cal = ExplicitCalendar({DAY: True})
-    now = dt.datetime.combine(DAY, dt.time(18, 30, 30), tzinfo=CST)
-    wrong_day = make_provenance(DAY - dt.timedelta(days=1))
     with pytest.raises(DualEngineInputError):
         run_observation(
             fixture["out_dir"],
             root=root,
             trigger="natural",
-            calendar=cal,
-            now=now,
-            schedule_provenance=wrong_day,
+            calendar=ExplicitCalendar({DAY: True}),
+            now=POST_CLOSE,
+            schedule_provenance=make_provenance(DAY),
         )
-    assert not (root / "natural_claims").exists()
-
-    provenance = make_provenance(DAY)
-    recorded = run_observation(
-        fixture["out_dir"],
-        root=root,
-        trigger="natural",
-        calendar=cal,
-        now=now,
-        schedule_provenance=provenance,
-    )
-    assert recorded["parameters"]["schedule_provenance"] == provenance
-    claim = json.loads((root / "natural_claims" / f"{DAY.isoformat()}.json").read_text(encoding="utf-8"))
-    assert claim["schema_version"] == "1.1"
-    assert claim["schedule_provenance"] == provenance
-    verified = verify_observations(root)
-    assert verified["ok"] is True and verified["count"] == 1
-    assert verified["records"][0]["trigger"] == "natural"
-
-    # Restart / second attempt after the claim cannot replace or retry the day.
-    with pytest.raises(ObservationConflictError):
-        run_observation(
-            fixture["out_dir"],
-            root=root,
-            trigger="natural",
-            calendar=cal,
-            now=now,
-            schedule_provenance=provenance,
-        )
-    assert len(list((root / "experiments").iterdir())) == 1
+    assert not root.exists()
 
 
 def test_archived_root_remains_verifiable_with_original_anchor(tmp_path):
@@ -253,13 +201,8 @@ def test_archived_root_remains_verifiable_with_original_anchor(tmp_path):
     assert recorded["parameters"]["status"] == "accepted"
     original.rename(archived)
     # Active path swapped to a fresh root: fails closed with root change.
-    result = evaluate_window(
-        original,
-        calendar=ExplicitCalendar({DAY: True}),
-        start=DAY,
-        as_of=DAY,
-    )
-    assert result["status"] == "failed"
+    result = verify_observations(original)
+    assert not result["ok"]
     assert any(item["code"] == "observation_root_changed" for item in result["errors"])
     # Archived evidence remains verifiable when given its original anchor.
     archived_report = verify_observations(archived, anchor_path=anchor)
@@ -307,19 +250,10 @@ def _convert_to_legacy_pre_provenance(root: Path, recorded: dict, day: dt.date) 
     claim_path.write_text(json.dumps(claim, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def test_legacy_20261217_record_is_warning_and_excluded_from_strict_window(tmp_path):
+def test_legacy_20261217_record_keeps_its_original_warning(tmp_path, write_observation):
     fixture_legacy = _natural_fixture(tmp_path, LEGACY_DAY, "legacy-day")
     root = tmp_path / "dual-engine-legacy"
-    calendar = ExplicitCalendar({LEGACY_DAY: True, STRICT_DAY: True})
-    now_legacy = dt.datetime.combine(LEGACY_DAY, dt.time(18, 30, 30), tzinfo=CST)
-    recorded_legacy = run_observation(
-        fixture_legacy["out_dir"],
-        root=root,
-        trigger="natural",
-        calendar=calendar,
-        now=now_legacy,
-        schedule_provenance=make_provenance(LEGACY_DAY),
-    )
+    recorded_legacy = write_observation(root, LEGACY_DAY, frozen=fixture_legacy["dataset"])
     _convert_to_legacy_pre_provenance(root, recorded_legacy, LEGACY_DAY)
     report = verify_observations(root)
     assert report["ok"] is True and report["strict_ok"] is True and report["count"] == 1
@@ -334,15 +268,7 @@ def test_legacy_20261217_record_is_warning_and_excluded_from_strict_window(tmp_p
     assert report["legacy_unverified_records"][0]["observed_on"] == LEGACY_DAY.isoformat()
 
     fixture_strict = _natural_fixture(tmp_path, STRICT_DAY, "strict-day")
-    now_strict = dt.datetime.combine(STRICT_DAY, dt.time(18, 30, 30), tzinfo=CST)
-    run_observation(
-        fixture_strict["out_dir"],
-        root=root,
-        trigger="natural",
-        calendar=calendar,
-        now=now_strict,
-        schedule_provenance=make_provenance(STRICT_DAY),
-    )
+    write_observation(root, STRICT_DAY, frozen=fixture_strict["dataset"])
     report = verify_observations(root)
     assert report["ok"] is True and report["count"] == 2
     by_day = {item["observed_on"]: item for item in report["records"]}
@@ -350,41 +276,17 @@ def test_legacy_20261217_record_is_warning_and_excluded_from_strict_window(tmp_p
     assert by_day[STRICT_DAY.isoformat()]["legacy_unverified"] is False
     assert by_day[STRICT_DAY.isoformat()]["warnings"] == []
 
-    window = evaluate_window(root, calendar=calendar, as_of=STRICT_DAY)
-    assert window["status"] == "pending" and window["complete"] is False
-    assert window["window_start"] == STRICT_DAY.isoformat()
-    assert window["inferred_start"] is True
-    assert window["observed_days"] == 1 and window["missing_days"] == []
-    assert window["failed_days"] == [] and window["errors"] == []
-    assert window["legacy_days_ignored"] == [LEGACY_DAY.isoformat()]
 
-
-def test_missing_provenance_after_legacy_day_still_fails(tmp_path):
+def test_missing_provenance_after_legacy_day_still_fails(tmp_path, write_observation):
     fixture_strict = _natural_fixture(tmp_path, STRICT_DAY, "future-missing-provenance")
     root = tmp_path / "dual-engine-future-missing"
-    calendar = ExplicitCalendar({STRICT_DAY: True})
-    now_strict = dt.datetime.combine(STRICT_DAY, dt.time(18, 30, 30), tzinfo=CST)
-    recorded = run_observation(
-        fixture_strict["out_dir"],
-        root=root,
-        trigger="natural",
-        calendar=calendar,
-        now=now_strict,
-        schedule_provenance=make_provenance(STRICT_DAY),
-    )
+    recorded = write_observation(root, STRICT_DAY, frozen=fixture_strict["dataset"])
     _convert_to_legacy_pre_provenance(root, recorded, STRICT_DAY)
     report = verify_observations(root)
     assert report["ok"] is False and report["count"] == 1
     codes = {item["code"] for item in report["errors"]}
     assert {"natural_schedule_provenance_missing", "natural_claim_provenance_missing"} <= codes
     assert report["legacy_unverified_records"] == []
-    window = evaluate_window(root, calendar=calendar, start=STRICT_DAY, as_of=STRICT_DAY)
-    assert window["status"] == "failed"
-    assert window["legacy_days_ignored"] == []
-    assert window["failed_days"][0]["date"] == STRICT_DAY.isoformat()
-    assert {"natural_schedule_provenance_missing", "natural_claim_provenance_missing"} <= set(
-        window["failed_days"][0]["errors"]
-    )
 
 
 def test_systemd_verifier_accepts_oneshot_activating_service_state():

@@ -7,11 +7,10 @@ import sqlite3
 
 import pytest
 from _dual_engine_archive_support import observation_writer  # noqa: F401
-from _dual_engine_provenance_support import make_provenance
 from _research_freeze_support import CODES, build_args, build_source
 from _research_validation_support import build_c13_dataset
 
-from qp.research.dualengine import ExplicitCalendar, evaluate_window, run_observation, verify_observations
+from qp.research.dualengine import verify_observations
 from qp.research.dualengine.common import canonical_json_bytes, engine_fingerprint, sha256_bytes
 from qp.research.freeze import build_frozen_dataset, builder, open_frozen_dataset, schema, source
 from qp.research.statistics.runner import _survivorship_audit
@@ -96,10 +95,9 @@ def test_incomplete_or_late_evidence_is_not_promoted(tmp_path, field, value, met
         assert handle.read_table("universe").num_rows == 18
 
 
-def test_legacy_freeze_and_current_freeze_in_one_verified_window(tmp_path, monkeypatch, write_observation):
+def test_legacy_freeze_and_current_freeze_in_one_verified_archive(tmp_path, monkeypatch, write_observation):
     days = [dt.date(2020, 3, 30), dt.date(2020, 3, 31)]
     root = tmp_path / "observations"
-    calendar = ExplicitCalendar({day: True for day in days})
     # Use the original 1.0 writer contract for the first date only.
     with monkeypatch.context() as old:
         old.setattr(builder, "SCHEMA_VERSION", "1.0")
@@ -121,29 +119,19 @@ def test_legacy_freeze_and_current_freeze_in_one_verified_window(tmp_path, monke
         audit = _survivorship_audit(handle)
         assert not audit["source_provenance_ok"] and audit["provenance_complete_rows"] == 0
         assert not audit["passed"]
-        record = run_observation(
-            handle,
-            root=root,
-            calendar=calendar,
-            trigger="natural",
-            now=dt.datetime.combine(day, dt.time(18, 30, 30), tzinfo=schema.CST),
-            schedule_provenance=make_provenance(day),
-        )
+        record = write_observation(root, day, frozen=handle)
         assert record["status"] == "succeeded"
-    assert verify_observations(root)["ok"]
-    window = evaluate_window(root, calendar=calendar, start=days[0], as_of=days[-1])
-    assert window["observed_days"] == 2 and window["status"] == "pending" and not window["failed_days"]
+    result = verify_observations(root)
+    assert result["ok"] and result["count"] == 2
     assert open_frozen_dataset(legacy.path).manifest_sha256 == legacy.manifest_sha256
 
-    # Older reports lack five coverage fields. Accept only that exact shape
-    # from an identified historical compare.py, in its own observation root.
+    # The dataset format remains readable. Reports must match both the
+    # installed engine and its complete coverage fields.
     old_engine = engine_fingerprint()
-    old_engine["modules"]["qp/research/validation/compare.py"] = (
-        "b557dc8c672217625269537d519b1a08402dfbfe08a1cfdbe7c261d50df6e3a2"
-    )
+    old_engine["modules"]["qp/research/validation/compare.py"] = sha256_bytes(b"other writer")
     old_engine.pop("fingerprint_sha256")
     old_engine["fingerprint_sha256"] = sha256_bytes(canonical_json_bytes(old_engine))
-    for issue in ("valid", "wrong-writer", "incomplete-format", "missing", "coordinated-edit"):
+    for issue in ("different-engine", "no-coverage", "incomplete-format", "missing", "coordinated-edit"):
 
         def old_format(key, report, issue=issue):
             for field in (
@@ -168,10 +156,9 @@ def test_legacy_freeze_and_current_freeze_in_one_verified_window(tmp_path, monke
             days[0],
             frozen=legacy,
             mutate=old_format,
-            engine=old_engine if issue != "wrong-writer" else engine_fingerprint(),
+            engine=old_engine if issue == "different-engine" else engine_fingerprint(),
         )
-        window = evaluate_window(archive, calendar=calendar, start=days[0], as_of=days[0])
-        if issue == "valid":
-            assert window["observed_days"] == 1 and window["status"] == "pending"
-        else:
-            assert window["observed_days"] == 0 and window["status"] == "failed"
+        result = verify_observations(archive)
+        assert not result["ok"]
+        code = "engine_version_changed" if issue == "different-engine" else "report_invalid"
+        assert code in {item["code"] for item in result["errors"]}

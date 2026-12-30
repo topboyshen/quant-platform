@@ -37,10 +37,10 @@ describe('rotation snapshot and phase boundaries', () => {
     const snapshot = normalizeRotation({ phase: 'replay', days: 250, series: [{ date: '2016-01-04', nav: 980_000 }] }, 'replay')
     expect(snapshot.days).toBe(250)
     expect(snapshot.start).toBeUndefined()
-    expect(dayLabel(snapshot.phase)).toBe('回放交易日（不计前向）')
+    expect(dayLabel(snapshot.phase)).toBe('回放截止日')
     expect(phaseLabel('replay')).toBe('历史回放 · 仅对照')
-    expect(phaseLabel('forward')).toBe('前向观察')
-    expect(dayLabel('forward')).toBe('前向交易日')
+    expect(phaseLabel('forward')).toBe('前向模拟')
+    expect(dayLabel('forward')).toBe('最近模拟估值日')
     expect(FORWARD_START).toBe('2026-11-16')
   })
 

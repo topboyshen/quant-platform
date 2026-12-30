@@ -67,7 +67,7 @@ complete01,2024-03-31,coverage,all,complete,,,
 
 ## 3. 核对已存在的前向证据
 
-将 `OBSERVER_PROTOCOL` 设为登记时协议原件的绝对路径。使用[独立观察器](../app/deploy/attribution/README.md)准备的运行包时，取包内 `ATTRIBUTION.md`。后续编辑过的说明页无法通过原登记摘要核对。
+以下只读命令供持有历史样本的研究者复算。使用原样本配套的协议文件作为 `OBSERVER_PROTOCOL`，开发站已取消按日采样和等待。
 
 另设 `OBSERVATIONS` 为既有观察回执目录，`OBSERVER_SOURCE` 为登记时的源码归档，`BASELINE` 为原诊断目录，`REGISTRATION_SHA256` 为独立保存的登记摘要。选择已完成观察的上海日期 `AS_OF`。本命令既不启动也不续期观察器。
 

@@ -5,7 +5,8 @@ import datetime as dt
 from test_signal_data_quality import DAY, ENTRY, EXIT, ONE, _at, _batch, _revise
 from test_signal_data_quality import db as db
 
-from qp.signals import chain, chain_window
+from qp.signals import chain, chain_compare
+from qp.signals.chain_base import scheduled_run
 
 
 def _body(db, day=DAY):
@@ -87,14 +88,14 @@ def test_snapshot_replay_excludes_outcomes_not_yet_collected(db):
     assert body["collection"]["matured"] == 0
 
 
-def test_window_counts_only_scheduled_attempt_after_manual_rerun(db):
+def test_snapshot_comparison_counts_only_scheduled_attempt_after_manual_rerun(db):
     _batch(db)
     _body(db)
     _batch(db, source="manual", attempt=2, state="no_trigger")
-    row = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 19))["rows"][0]
-    assert row["run_attempt"] == 1
-    assert row["decisions"] == row["allowed"] == 1
-    assert row["status"] == "PASS"
+    assert scheduled_run(db, DAY, started_through=_at(DAY, 19)).attempt_no == 1
+    comparison = chain_compare.compare(db, DAY)
+    assert comparison["ok"]
+    assert comparison["legacy"]["checked"] == comparison["legacy"]["risk_allowed"] == 1
 
 
 def test_collection_replays_revisions_at_the_intraday_snapshot_cutoff(db):

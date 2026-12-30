@@ -1,4 +1,4 @@
-"""Run Python and DuckDB reconciliation engines and archive an immutable observation."""
+"""Run an on-demand Python/DuckDB reconciliation and archive an immutable report."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from qp.research import validation
 from qp.research.experiments.common import ensure_root_dir
 from qp.research.freeze import FrozenDataset, open_frozen_dataset
 from qp.research.freeze.errors import FreezeError
@@ -16,7 +17,6 @@ from qp.research.freeze.errors import FreezeError
 from .common import (
     CST,
     EXPECTED_CASES,
-    MARKET_CLOSE,
     OBSERVATION_FORMAT,
     OBSERVATION_SCHEMA_VERSION,
     REPORT_SUMMARY_FIELDS,
@@ -30,13 +30,10 @@ from .common import (
     strict_json_dumps,
     validate_json_value,
     validate_trigger,
-    validation_package,
-    verify_window_imports,
-    window_engine,
+    verify_engine_imports,
 )
 from .errors import DualEngineError, DualEngineInputError
 from .evidence import verify_report_evidence
-from .provenance import schedule_provenance_problems
 from .store import ObservationStore
 
 
@@ -71,16 +68,10 @@ def run_observation(
     schedule_provenance: Mapping[str, Any] | None = None,
     anchor_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Run C3+C13 Python-vs-DuckDB reconciliation and record one observation.
-
-    Natural observations require verified systemd timer provenance, an explicit
-    open session, execution on that session after 15:00 Asia/Shanghai, and a
-    frozen dataset whose research window ends exactly on that session. Natural
-    attempts claim the day exactly once; manual records are archived but never
-    count.
-    """
-
+    """Reconcile one verified frozen dataset immediately using the current engine."""
     trigger = validate_trigger(trigger)
+    if trigger != "manual" or schedule_provenance is not None:
+        raise DualEngineInputError("only manual reconciliation is supported")
     try:
         handle = open_frozen_dataset(dataset.path if isinstance(dataset, FrozenDataset) else Path(dataset))
         if isinstance(dataset, FrozenDataset) and handle.manifest_sha256 != dataset.manifest_sha256:
@@ -117,47 +108,17 @@ def run_observation(
             f"(state={getattr(status, 'state', None)!r}, reason={getattr(status, 'reason', None)!r})"
         )
     local_now = now_cst() if now is None else require_aware_datetime(now, field="now").astimezone(CST)
-    verified_provenance = None
-    if trigger == "natural":
-        if local_now.date() != target_day:
-            raise DualEngineInputError("natural observation must execute on the observed trading day")
-        if local_now.time() < MARKET_CLOSE:
-            raise DualEngineInputError("natural observation must execute after 15:00 Asia/Shanghai")
-        if schedule_provenance is None:
-            raise DualEngineInputError("natural observation requires verified systemd timer schedule provenance")
-        if not isinstance(schedule_provenance, Mapping):
-            raise DualEngineInputError("schedule provenance must be an object")
-        provenance_errors = schedule_provenance_problems(
-            schedule_provenance,
-            role="dual",
-            business_day=target_day,
-            now=local_now,
-        )
-        if provenance_errors:
-            detail = "; ".join(f"{item['code']}: {item['message']}" for item in provenance_errors)
-            raise DualEngineInputError(f"invalid natural schedule provenance: {detail}")
-        verified_provenance = dict(schedule_provenance)
-
-    # Check the exact source set before any root, anchor or daily claim is
-    # created. A bad release must not consume the one natural attempt.
-    engine = engine_fingerprint(observed_on=target_day, trigger=trigger)
-    frozen = window_engine(target_day, trigger)
-    package = validation_package(frozen=frozen)
-    if frozen:
-        verify_window_imports(package, engine)
+    engine = engine_fingerprint()
+    verify_engine_imports(engine)
 
     try:
         ensure_root_dir(Path(root))
     except Exception as exc:
         raise DualEngineInputError(f"invalid observation root: {exc}") from exc
     store = ObservationStore(root, anchor_path=anchor_path)
+    if store.claims_dir.exists() or store.claims_dir.is_symlink():
+        raise DualEngineInputError("historical observation archives are read-only; choose a separate output root")
     store.ensure_root_identity()
-    if trigger == "natural":
-        store.claim_natural_day(
-            target_day,
-            claimed_at=local_now,
-            schedule_provenance=schedule_provenance,
-        )
 
     dataset_info = _dataset_info(handle, window_start, window_end)
     temp_dir = Path(tempfile.mkdtemp(prefix="qp-dual-reports-"))
@@ -166,8 +127,8 @@ def run_observation(
     errors: list[str] = []
     try:
         for key, func, expected_case in (
-            ("c3", package.run_c3_reconciliation, EXPECTED_CASES["c3"]),
-            ("c13", package.run_c13_reconciliation, EXPECTED_CASES["c13"]),
+            ("c3", validation.run_c3_reconciliation, EXPECTED_CASES["c3"]),
+            ("c13", validation.run_c13_reconciliation, EXPECTED_CASES["c13"]),
         ):
             try:
                 report = func(handle)
@@ -187,7 +148,7 @@ def run_observation(
                 if not _report_matches_dataset(report, dataset_info):
                     raise ValueError("reconciliation report dataset does not match frozen input")
                 if summary["accepted"]:
-                    verify_report_evidence(handle, key, report, package=package)
+                    verify_report_evidence(handle, key, report)
                 filename = f"{key}_report.json"
                 report_path = temp_dir / filename
                 payload = (strict_json_dumps(report, indent=2) + "\n").encode("utf-8")
@@ -219,14 +180,14 @@ def run_observation(
             "observation_schema_version": OBSERVATION_SCHEMA_VERSION,
             "observed_on": target_day.isoformat(),
             "trigger": trigger,
-            "natural": trigger == "natural",
+            "natural": False,
             "executed_at": local_now.isoformat(),
             "dataset": dataset_info,
             "engine": engine,
             "status": status_text,
             "errors": errors if not accepted else [],
             "reports": {"c3": infos["c3"], "c13": infos["c13"]},
-            "schedule_provenance": verified_provenance,
+            "schedule_provenance": None,
         }
         error_text = None if accepted else "; ".join(errors) or "dual-engine reconciliation failed"
         experiment_id = f"dual-{target_day.strftime('%Y%m%d')}-{trigger}-{uuid.uuid4().hex[:8]}"
@@ -239,8 +200,8 @@ def run_observation(
             str(handle.path),
             "--observed-on",
             target_day.isoformat(),
-            "--trigger",
-            trigger,
+            "--root",
+            str(store.root),
         ]
         try:
             recorded = store.store.record(

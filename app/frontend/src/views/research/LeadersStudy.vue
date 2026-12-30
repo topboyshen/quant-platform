@@ -154,7 +154,7 @@ onMounted(()=>{ void read(props.embedded) })
         <label>机会范围
           <select v-model="scope" aria-label="机会范围"><option value="admitted">已分配</option><option value="all">全部新确认</option></select>
         </label>
-        <div class="ls-switch" role="group" aria-label="后续观察期">
+        <div class="ls-switch" role="group" aria-label="收益统计区间">
           <button v-for="h in spans" :key="h" :aria-pressed="horizon===h" @click="horizon=h">{{ h }} 日</button>
         </div>
       </div>
@@ -206,7 +206,7 @@ onMounted(()=>{ void read(props.embedded) })
             <h2>{{ label(event.event) }} <small>{{ reasons[event.admission] }}</small></h2>
             <b>{{ event.members }} 只成员中 {{ event.eligible }} 只合格</b>
           </div>
-          <p>确认日收盘形成名单。标准计划于 {{ event.entry }} 尝试买入。以下名单不随成交结果或观察期改变。</p>
+          <p>确认日收盘形成名单。标准计划于 {{ event.entry }} 尝试买入。以下名单不随成交结果或收益统计区间改变。</p>
           <div v-for="k in books.slice(0,4)" :key="k" class="ls-picks">
             <b>{{ k }} · {{ labels[k] }}</b>
             <span v-for="c in event.picks[k]" :key="c">{{ event.names[c] }} <small>{{ c }}</small></span>
@@ -223,7 +223,7 @@ onMounted(()=>{ void read(props.embedded) })
           <p v-else>本次机会没有可归属的账户成交。</p>
         </section>
         <p v-else class="ls-card">当前范围没有该行业的机会。</p>
-        <p>分配时共用三个名额，每次占用二十个交易日，同一行业不叠加。买入失败也不补选。观察期切换只改变事后核对。</p>
+        <p>分配时共用三个名额，每次占用二十个交易日，同一行业不叠加。买入失败也不补选。切换收益统计区间只影响事后核对。</p>
       </template>
       <template v-if="page===3">
         <section class="ls-card">

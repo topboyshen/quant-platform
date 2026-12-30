@@ -26,8 +26,7 @@ SameSite=Lax, Path=/next/.
   from qp's perspective.
 - **Signals** — EOD at 15:30, retry slot, watchdog, total-amount repair,
   outcome collection, execution digest and acceptance. The ETF record chain
-  dual-writes `signals.chain_*`, builds the 15:55 snapshot and the 16:12
-  five-session window. `signals/chain.py` is a compatibility facade over
+  dual-writes `signals.chain_*` and builds the 15:55 snapshot. `signals/chain.py` is a compatibility facade over
   `chain_base`, `chain_writer` and `chain_snapshot`.
 - **Research** — read-only imports (ledger, phase2, backtests, AI, projects),
   ETF score import (20d/5d), research comparison and the read-only

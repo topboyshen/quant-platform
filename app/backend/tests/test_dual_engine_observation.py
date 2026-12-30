@@ -1,4 +1,4 @@
-"""Continuous Python-vs-DuckDB dual-engine natural reconciliation tests."""
+"""One-shot Python/DuckDB reconciliation and historical archive integrity."""
 
 from __future__ import annotations
 
@@ -14,24 +14,22 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from _dual_engine_archive_support import observation_writer  # noqa: E402,F401
+from _dual_engine_archive_support import observation_writer, write_claim  # noqa: E402,F401
 from _dual_engine_provenance_support import make_provenance  # noqa: E402
 from _research_validation_support import build_c13_dataset  # noqa: E402
 
 from qp.research.dualengine import (  # noqa: E402
     OBSERVATION_FORMAT,
     OBSERVATION_SCHEMA_VERSION,
-    REQUIRED_NATURAL_DAYS,
     DualEngineInputError,
     ExplicitCalendar,
-    ObservationConflictError,
     ObservationStore,
     calendar_from_dataset,
     engine_fingerprint,
-    evaluate_window,
     run_observation,
     verify_observations,
 )
+from qp.research.dualengine.cli import main as dual_cli  # noqa: E402
 from qp.research.freeze import open_frozen_dataset  # noqa: E402
 from qp.research.validation.common import ValidationError  # noqa: E402
 
@@ -39,74 +37,95 @@ CST = ZoneInfo("Asia/Shanghai")
 DAY = dt.date(2020, 3, 31)
 
 
-def _calendar(days: list[dt.date] | None = None, *, closed: list[dt.date] | None = None) -> ExplicitCalendar:
-    open_days = days or [dt.date(2020, 3, 16) + dt.timedelta(days=i) for i in range(10)]
-    rows = {day: True for day in open_days}
-    for day in closed or []:
-        rows[day] = False
-    return ExplicitCalendar(rows, origin="test")
-
-
-def _ten_days() -> list[dt.date]:
-    return [dt.date(2020, 3, 16) + dt.timedelta(days=i) for i in range(10)]
-
-
 def test_runner_writes_accepted_observation_with_real_engines(tmp_path):
     fixture = build_c13_dataset(tmp_path, subdir="real")
     dataset = open_frozen_dataset(fixture["out_dir"])
     observed_on = dt.date.fromisoformat(dataset.manifest["parameters"]["research_window"]["end"])
     root = tmp_path / "observations"
-    now = dt.datetime.combine(observed_on, dt.time(18, 30, 30), tzinfo=CST)
+    now = dt.datetime.combine(observed_on, dt.time(9, 0), tzinfo=CST)
     recorded = run_observation(
         dataset,
         root=root,
-        trigger="natural",
+        trigger="manual",
         calendar=calendar_from_dataset(dataset),
         now=now,
-        schedule_provenance=make_provenance(observed_on),
     )
     params = recorded["parameters"]
     assert recorded["status"] == "succeeded"
     assert params["observation_format"] == OBSERVATION_FORMAT
     assert params["observation_schema_version"] == OBSERVATION_SCHEMA_VERSION
     assert params["observed_on"] == observed_on.isoformat()
-    assert params["trigger"] == "natural" and params["natural"] is True
+    assert params["trigger"] == "manual" and params["natural"] is False
     assert params["status"] == "accepted"
     assert params["reports"]["c3"]["accepted"] is True
     assert params["reports"]["c13"]["accepted"] is True
     assert params["reports"]["c3"]["summary"]["n_unexplained"] == 0
     assert params["reports"]["c13"]["summary"]["integrity_errors"] == []
     assert params["dataset"]["research_window"]["end"] == observed_on.isoformat()
-    assert params["engine"] == engine_fingerprint(observed_on=observed_on)
+    assert params["engine"] == engine_fingerprint()
     report_dir = Path(recorded["path"]) / "artifacts"
     assert (report_dir / "c3_report.json").is_file()
     assert (report_dir / "c13_report.json").is_file()
     assert oct((report_dir / "c3_report.json").stat().st_mode & 0o777) == "0o444"
     verified = verify_observations(root)
     assert verified["ok"] is True and verified["count"] == 1
-    window = evaluate_window(root, calendar=_calendar([observed_on]), start=observed_on, as_of=observed_on)
-    assert window["status"] == "pending"
-    assert window["complete"] is False
-    assert window["required_days"] == REQUIRED_NATURAL_DAYS == 10
-    assert window["observed_days"] == 1
-    assert window["trading_days_elapsed"] == 1
+    assert not (root / "natural_claims").exists()
+    assert params["schedule_provenance"] is None
+    assert not {"observed_days", "required_days", "window", "pending"}.intersection(verified)
+    assert not {"observed_days", "required_days", "window", "pending"}.intersection(params)
 
 
-def test_runner_natural_gate_rejects_before_close_next_day_unknown_and_duplicate(tmp_path):
+def test_scheduled_writer_cannot_be_reactivated_by_env_cli_or_provenance(tmp_path, monkeypatch, capsys):
+    from qp.research import dualengine
+
+    assert not hasattr(dualengine, "REQUIRED_NATURAL_DAYS")
+    assert not hasattr(dualengine, "evaluate_window")
+    assert not hasattr(ObservationStore, "claim_natural_day")
+    monkeypatch.setenv("QP_TRIGGER", "timer")
+    monkeypatch.setenv("QP_DUAL_ENGINE_ROOT", str(tmp_path / "from-env"))
+    monkeypatch.setenv("QP_DUAL_ENGINE_WINDOW_START", DAY.isoformat())
+    root = tmp_path / "rejected"
+    for trigger, provenance in (("natural", None), ("natural", make_provenance(DAY)), ("manual", make_provenance(DAY))):
+        with pytest.raises(DualEngineInputError, match="only manual"):
+            run_observation(tmp_path / "missing", root=root, trigger=trigger, schedule_provenance=provenance)
+    assert (
+        dual_cli(["reconcile", "--root", str(root), "--dataset", str(tmp_path / "missing"), "--trigger", "natural"])
+        == 1
+    )
+    failure = json.loads(capsys.readouterr().out)
+    assert failure["ok"] is False and "only manual" in failure["error"]
+    with pytest.raises(SystemExit) as exc:
+        dual_cli(["window", "--root", str(root), "--dataset", str(tmp_path / "missing")])
+    assert exc.value.code == 2 and "invalid choice" in capsys.readouterr().err
+    assert not root.exists() and not (tmp_path / "from-env").exists()
+
+
+def test_cli_returns_current_reports_immediately_and_verify_is_read_only(tmp_path, monkeypatch, capsys):
+    fixture = build_c13_dataset(tmp_path, subdir="manual-cli")
+    root = tmp_path / "manual"
+    monkeypatch.setenv("QP_TRIGGER", "timer")
+    monkeypatch.setenv("QP_DUAL_ENGINE_WINDOW_START", DAY.isoformat())
+    args = ["reconcile", "--root", str(root), "--dataset", str(fixture["out_dir"])]
+    for extra in ([], ["--trigger", "manual"]):
+        assert dual_cli(args + extra) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["ok"] and report["status"] == "accepted" and report["trigger"] == "manual"
+        assert "window" not in report
+        assert all(report["reports"][key]["accepted"] for key in ("c3", "c13"))
+    assert not (root / "natural_claims").exists()
+    before = (root / "audit.jsonl").read_bytes()
+    assert dual_cli(["verify", "--root", str(root)]) == 0
+    verified = json.loads(capsys.readouterr().out)
+    assert verified["ok"] and verified["count"] == 2
+    assert (root / "audit.jsonl").read_bytes() == before
+
+
+def test_manual_reconciliation_keeps_dataset_and_calendar_checks(tmp_path):
     fixture = build_c13_dataset(tmp_path, subdir="real-gate")
     dataset = open_frozen_dataset(fixture["out_dir"])
     observed_on = dt.date.fromisoformat(dataset.manifest["parameters"]["research_window"]["end"])
     root = tmp_path / "observations"
     cal = calendar_from_dataset(dataset)
-    for bad_now in (
-        dt.datetime.combine(observed_on, dt.time(14, 59, 59), tzinfo=CST),
-        dt.datetime.combine(observed_on + dt.timedelta(days=1), dt.time(16, 0), tzinfo=CST),
-    ):
-        with pytest.raises(DualEngineInputError):
-            run_observation(dataset, root=root, trigger="natural", calendar=cal, now=bad_now)
-    assert not (root / "experiments").exists()
-    assert not (root / "natural_claims").exists()
-
     # Unknown calendar weekday (explicit rows exist but observed_on row is missing).
     unknown_cal = ExplicitCalendar({observed_on - dt.timedelta(days=1): True}, origin="test")
     with pytest.raises(DualEngineInputError):
@@ -129,37 +148,12 @@ def test_runner_natural_gate_rejects_before_close_next_day_unknown_and_duplicate
     with pytest.raises(DualEngineInputError):
         run_observation(dataset, root=root, trigger="backfill", calendar=cal)
 
-    ok_now = dt.datetime.combine(observed_on, dt.time(18, 30, 30), tzinfo=CST)
-    provenance = make_provenance(observed_on)
-    first = run_observation(
-        dataset,
-        root=root,
-        trigger="natural",
-        calendar=cal,
-        now=ok_now,
-        schedule_provenance=provenance,
-    )
-    assert first["parameters"]["status"] == "accepted"
-    with pytest.raises(ObservationConflictError):
-        run_observation(
-            dataset,
-            root=root,
-            trigger="natural",
-            calendar=cal,
-            now=ok_now,
-            schedule_provenance=provenance,
-        )
-    assert verify_observations(root)["count"] == 1
-    # Manual observation is allowed on the same day but is not natural evidence.
-    manual = run_observation(dataset, root=root, trigger="manual", calendar=cal, now=ok_now)
-    assert manual["parameters"]["trigger"] == "manual"
-    assert verify_observations(root)["count"] == 2
-    window = evaluate_window(root, calendar=_calendar([observed_on]), start=observed_on, as_of=observed_on)
-    assert window["status"] == "pending" and window["observed_days"] == 1
-    assert window["manual_records_ignored"] == 1
+    with pytest.raises(DualEngineInputError, match="not an explicit open session"):
+        run_observation(dataset, root=root, calendar=ExplicitCalendar({observed_on: False}))
+    assert not root.exists()
 
 
-def test_failed_reconciliation_is_archived_and_blocks_window(tmp_path, monkeypatch):
+def test_failed_reconciliation_remains_a_failed_report(tmp_path, monkeypatch):
     fixture = build_c13_dataset(tmp_path, subdir="real-fail")
     dataset = open_frozen_dataset(fixture["out_dir"])
     observed_on = dt.date.fromisoformat(dataset.manifest["parameters"]["research_window"]["end"])
@@ -174,10 +168,9 @@ def test_failed_reconciliation_is_archived_and_blocks_window(tmp_path, monkeypat
     failed = run_observation(
         dataset,
         root=root,
-        trigger="natural",
+        trigger="manual",
         calendar=cal,
         now=now,
-        schedule_provenance=make_provenance(observed_on),
     )
     assert failed["status"] == "failed"
     params = failed["parameters"]
@@ -188,15 +181,10 @@ def test_failed_reconciliation_is_archived_and_blocks_window(tmp_path, monkeypat
     assert "synthetic engine failure" in (failed["error"] or "")
     verified = verify_observations(root)
     assert verified["ok"] is True and verified["count"] == 1
-    window = evaluate_window(root, calendar=_calendar([observed_on]), start=observed_on, as_of=observed_on)
-    assert window["status"] == "failed"
-    assert window["complete"] is False
-    assert window["observed_days"] == 0
-    assert window["failed_days"][0]["date"] == observed_on.isoformat()
-    assert "observation_failed" in window["failed_days"][0]["errors"]
+    assert verified["records"][0]["status"] == "failed"
 
 
-def test_verify_and_window_detect_report_tampering(tmp_path, write_observation):
+def test_archive_check_detects_report_tampering(tmp_path, write_observation):
     root = tmp_path / "observations"
     day = dt.date(2020, 3, 16)
     recorded = write_observation(root, day)
@@ -211,148 +199,52 @@ def test_verify_and_window_detect_report_tampering(tmp_path, write_observation):
         "hash" in item["message"].lower() or "file" in item["message"].lower()
         for item in verified["records"][0]["errors"]
     )
-    window = evaluate_window(root, calendar=_calendar([day]), start=day, as_of=day)
-    assert window["status"] == "failed"
-    assert "invalid_observation" in window["failed_days"][0]["errors"]
 
 
-def test_window_complete_requires_ten_consecutive_valid_natural_days(tmp_path, write_observation):
-    days = _ten_days()
-    root = tmp_path / "observations"
-    for day in days:
-        write_observation(root, day)
+def test_existing_natural_archive_is_read_only_and_does_not_require_future_records(tmp_path, write_observation):
+    root = tmp_path / "archived"
+    first = write_observation(root, dt.date(2020, 3, 16))
+    write_observation(root, dt.date(2020, 3, 31))
+
+    def snapshot():
+        return {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in tmp_path.rglob("*") if p.is_file()}
+
+    before = snapshot()
     verified = verify_observations(root)
-    assert verified["ok"] is True and verified["count"] == 10
-    cal = _calendar(days)
-    window = evaluate_window(root, calendar=cal, start=days[0], as_of=days[-1])
-    assert window["status"] == "complete"
-    assert window["complete"] is True
-    assert window["observed_days"] == 10
-    assert window["required_days"] == 10
-    assert window["missing_days"] == []
-    assert window["failed_days"] == []
-    assert window["window_start"] == days[0].isoformat()
-    assert window["window_end"] == days[-1].isoformat()
-    assert window["as_of"] == days[-1].isoformat()
-    assert window["engine_fingerprint_sha256"] == engine_fingerprint(observed_on=days[0])["fingerprint_sha256"]
-
-    early = evaluate_window(root, calendar=cal, start=days[0], as_of=days[2])
-    assert early["status"] == "pending" and early["observed_days"] == 3
-    assert early["trading_days_elapsed"] == 3
+    assert verified["ok"] and verified["count"] == 2
+    with pytest.raises(DualEngineInputError, match="read-only"):
+        run_observation(first["dataset_path"], root=root)
+    assert before == snapshot()
 
 
-def test_window_reports_missing_manual_and_failed_days(tmp_path, write_observation):
-    days = _ten_days()
-    # Missing one natural day -> failed, not complete.
-    root = tmp_path / "missing"
-    for day in days:
-        if day != days[4]:
-            write_observation(root, day)
-    window = evaluate_window(root, calendar=_calendar(days), start=days[0], as_of=days[-1])
-    assert window["status"] == "failed"
-    assert window["complete"] is False
-    assert window["observed_days"] == 9
-    assert window["missing_days"] == [days[4].isoformat()]
-
-    # Manual observation does not substitute for a natural day.
-    root_manual = tmp_path / "manual"
-    for day in days:
-        write_observation(root_manual, day, trigger="manual" if day == days[4] else "natural")
-    manual_window = evaluate_window(root_manual, calendar=_calendar(days), start=days[0], as_of=days[-1])
-    assert manual_window["status"] == "failed"
-    assert manual_window["observed_days"] == 9
-    assert manual_window["missing_days"] == [days[4].isoformat()]
-    assert manual_window["manual_records_ignored"] == 1
-
-    # Failed/unaccepted natural record fails the day.
-    root_failed = tmp_path / "failed"
-    for day in days:
-        write_observation(root_failed, day, record_status="failed" if day == days[4] else "accepted")
-    failed_window = evaluate_window(root_failed, calendar=_calendar(days), start=days[0], as_of=days[-1])
-    assert failed_window["status"] == "failed"
-    assert failed_window["observed_days"] == 9
-    assert failed_window["failed_days"][0]["date"] == days[4].isoformat()
-    assert "observation_failed" in failed_window["failed_days"][0]["errors"]
-
-
-def test_window_rejects_duplicates_engine_drift_dataset_window_clock_and_calendar_holes(tmp_path, write_observation):
-    days = _ten_days()
-    # Duplicate natural observation on the same date.
+def test_claim_cannot_authenticate_two_historical_records(tmp_path, write_observation):
+    day = dt.date(2020, 3, 16)
     root = tmp_path / "duplicate"
-    for day in days:
-        write_observation(root, day)
-    write_observation(root, days[4], experiment_id="exp-duplicate-extra")
-    window = evaluate_window(root, calendar=_calendar(days), start=days[0], as_of=days[-1])
-    assert window["status"] == "failed"
-    assert window["observed_days"] == 9
-    item = next(row for row in window["failed_days"] if row["date"] == days[4].isoformat())
-    assert "duplicate_natural_record" in item["errors"]
-
-    # Mixed engine fingerprints invalidate continuous evidence.
-    from qp.research.dualengine.common import canonical_json_bytes
-
-    alt_engine = engine_fingerprint(observed_on=days[0])
-    alt_engine.pop("fingerprint_sha256")
-    alt_engine["modules"]["engine.py"] = "f" * 64
-    alt_engine["fingerprint_sha256"] = hashlib.sha256(canonical_json_bytes(alt_engine)).hexdigest()
-    root_engine = tmp_path / "engine"
-    for day in days:
-        write_observation(
-            root_engine, day, engine=engine_fingerprint(observed_on=day) if day != days[5] else alt_engine
-        )
-    mixed = evaluate_window(root_engine, calendar=_calendar(days), start=days[0], as_of=days[-1])
-    assert mixed["status"] == "failed"
-    item = next(row for row in mixed["failed_days"] if row["date"] == days[5].isoformat())
-    assert "engine_version_changed" in item["errors"]
-
-    # Dataset research-window start drift invalidates comparability.
-    root_dataset = tmp_path / "dataset"
-    for day in days:
-        write_observation(
-            root_dataset, day, dataset_start=dt.date(2020, 1, 2) if day != days[5] else dt.date(2020, 1, 3)
-        )
-    drift = evaluate_window(root_dataset, calendar=_calendar(days), start=days[0], as_of=days[-1])
-    assert drift["status"] == "failed"
-    item = next(row for row in drift["failed_days"] if row["date"] == days[5].isoformat())
-    assert "dataset_window_changed" in item["errors"]
-
-    # Natural record stamped before market close is rejected.
-    root_clock = tmp_path / "clock"
-    for day in days:
-        executed = dt.datetime.combine(day, dt.time(14, 59), tzinfo=CST) if day == days[5] else None
-        write_observation(root_clock, day, executed_at=executed)
-    clock = evaluate_window(root_clock, calendar=_calendar(days), start=days[0], as_of=days[-1])
-    assert clock["status"] == "failed"
-    item = next(row for row in clock["failed_days"] if row["date"] == days[5].isoformat())
-    assert "natural_after_close_required" in item["errors"]
-
-    # Missing weekday calendar row blocks completion with calendar_unknown.
-    hole = ExplicitCalendar({day: True for day in days if day != days[3]}, origin="test")
-    hole_window = evaluate_window(root, calendar=hole, start=days[0], as_of=days[-1])
-    assert hole_window["status"] == "failed"
-    assert hole_window["complete"] is False
-    assert any("calendar_unknown" in row["code"] for row in hole_window["errors"])
-    assert hole_window["calendar_unknown"][0]["date"] == days[3].isoformat()
-
-
-def test_natural_claim_without_record_and_verify_is_structural(tmp_path, write_observation):
-    root = tmp_path / "claims"
-    days = _ten_days()
-    for day in days:
-        if day != days[6]:
-            write_observation(root, day)
-    store = ObservationStore(root)
-    store.claim_natural_day(
-        days[6],
-        claimed_at=dt.datetime.combine(days[6], dt.time(16, 0), tzinfo=CST),
-    )
-    window = evaluate_window(root, calendar=_calendar(days), start=days[0], as_of=days[-1])
-    assert window["status"] == "failed"
-    assert window["missing_days"] == []
-    item = next(row for row in window["failed_days"] if row["date"] == days[6].isoformat())
-    assert "natural_claim_without_record" in item["errors"]
+    write_observation(root, day)
+    write_observation(root, day, experiment_id="exp-duplicate-extra")
     verified = verify_observations(root)
-    assert verified["ok"] is False
+    assert not verified["ok"]
+    assert "duplicate_natural_record" in {item["code"] for item in verified["errors"]}
+
+
+@pytest.mark.parametrize("shift, hour, error", [(0, 14, "natural_after_close_required"), (1, 18, "natural_wrong_day")])
+def test_invalid_historical_timestamp_is_detected(tmp_path, write_observation, shift, hour, error):
+    root = tmp_path / "clock"
+    day = dt.date(2020, 3, 16)
+    executed = dt.datetime.combine(day + dt.timedelta(days=shift), dt.time(hour, 30), tzinfo=CST)
+    write_observation(root, day, executed_at=executed)
+    verified = verify_observations(root)
+    assert not verified["ok"]
+    assert error in {item["code"] for item in verified["errors"]}
+
+
+def test_orphaned_claim_is_rejected(tmp_path, write_observation):
+    root = tmp_path / "claims"
+    write_observation(root, dt.date(2020, 3, 16))
+    orphan = dt.date(2020, 3, 13)
+    write_claim(root, orphan, claimed_at=dt.datetime.combine(orphan, dt.time(16, 0), tzinfo=CST))
+    verified = verify_observations(root)
+    assert not verified["ok"]
     assert any(item["code"] == "natural_claim_without_record" for item in verified["errors"])
 
 
@@ -367,10 +259,6 @@ def test_missing_natural_claim_is_rejected(tmp_path, write_observation):
     verified = verify_observations(root)
     assert verified["ok"] is False
     assert any(item["code"] == "natural_claim_missing" for item in verified["records"][0]["errors"])
-    window = evaluate_window(root, calendar=_calendar([day]), start=day, as_of=day)
-    assert window["status"] == "failed"
-    item = window["failed_days"][0]
-    assert "natural_claim_missing" in item["errors"]
 
 
 def test_malformed_or_unhashable_observation_fields_fail_closed_without_crashing(tmp_path, write_observation):
@@ -396,55 +284,22 @@ def test_malformed_or_unhashable_observation_fields_fail_closed_without_crashing
     verified = verify_observations(root)
     assert verified["ok"] is False
     assert verified["records"][0]["ok"] is False
-    window = evaluate_window(root, calendar=_calendar([day]), start=day, as_of=day)
-    assert window["status"] == "failed"
 
     bad_audit_root = tmp_path / "bad-audit"
     bad_audit_root.mkdir()
     (bad_audit_root / "audit.jsonl").write_bytes(b"\xff\xfe\n")
     assert verify_observations(bad_audit_root)["ok"] is False
-    failed = evaluate_window(bad_audit_root, calendar=_calendar([day]), start=day, as_of=day)
-    assert failed["status"] == "failed"
-    assert any(item["code"] == "audit_invalid" for item in failed["errors"])
+    assert any(item["code"] == "audit_invalid" for item in verify_observations(bad_audit_root)["errors"])
 
 
-def test_orphan_claim_before_inferred_start_prevents_false_complete(tmp_path, write_observation):
-    days = _ten_days()
-    root = tmp_path / "orphan-start"
-    for day in days:
-        write_observation(root, day)
-    orphan = dt.date(2020, 3, 13)
-    ObservationStore(root).claim_natural_day(
-        orphan,
-        claimed_at=dt.datetime.combine(orphan, dt.time(16, 0), tzinfo=CST),
-    )
-    rows = {orphan: True, **{day: True for day in days}}
-    window = evaluate_window(root, calendar=ExplicitCalendar(rows, origin="test"), as_of=days[-1])
-    assert window["status"] == "failed"
-    assert window["complete"] is False
-    assert window["window_start"] == orphan.isoformat()
-    assert window["inferred_start"] is True
-    assert any(item["code"] == "natural_claim_without_record" for item in window["errors"])
-    failed = next(row for row in window["failed_days"] if row["date"] == orphan.isoformat())
-    assert "natural_claim_without_record" in failed["errors"]
-
-
-def test_tampered_manual_record_inside_window_fails_evaluation(tmp_path, write_observation):
-    days = _ten_days()
+def test_tampered_manual_record_fails_archive_verification(tmp_path, write_observation):
     root = tmp_path / "tampered-manual"
-    for day in days:
-        write_observation(root, day)
-    manual = write_observation(root, days[4], trigger="manual")
+    manual = write_observation(root, DAY, trigger="manual")
     report_path = Path(manual["path"]) / "artifacts" / "c13_report.json"
     os.chmod(report_path.parent, 0o755)
     os.chmod(report_path, 0o644)
     report_path.write_text(report_path.read_text(encoding="utf-8") + " ", encoding="utf-8")
     assert verify_observations(root)["ok"] is False
-    window = evaluate_window(root, calendar=_calendar(days), start=days[0], as_of=days[-1])
-    assert window["status"] == "failed"
-    assert window["complete"] is False
-    assert any(item["code"] == "invalid_observation" for item in window["errors"])
-    assert window["observed_days"] == 10
 
 
 def test_runner_rejects_report_with_accepted_flag_but_unexplained_or_bad_types(tmp_path, monkeypatch):
@@ -482,10 +337,6 @@ def test_regular_file_root_and_noncanonical_dates_or_claim_names_fail(tmp_path):
     verified = verify_observations(root_file)
     assert verified["ok"] is False
     assert any(item["code"] == "observation_root_invalid" for item in verified["errors"])
-    day = dt.date(2020, 3, 16)
-    window = evaluate_window(root_file, calendar=_calendar([day]), start=day, as_of=day)
-    assert window["status"] == "failed"
-    assert any(item["code"] == "observation_root_invalid" for item in window["errors"])
 
     root = tmp_path / "noncanonical"
     root.mkdir()

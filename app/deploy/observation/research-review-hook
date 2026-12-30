@@ -1,6 +1,5 @@
 #!/bin/bash
-# nnG8 host hook. Run the existing observation checks as their service owner.
+# nnG8 host hook. Verify the candidate release as the unprivileged operator.
 set -euo pipefail
 exec /usr/sbin/runuser -u ubuntu -- /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C.UTF-8 \
-    /usr/bin/python3 -I -B /usr/local/lib/qp-release/qp-research-review-on-release \
-    /home/ubuntu/qp-handoffs/quant-platform-completion-20261225/observe "$@"
+    /usr/bin/python3 -I -B /usr/local/lib/qp-release/qp-research-review-on-release "$@"

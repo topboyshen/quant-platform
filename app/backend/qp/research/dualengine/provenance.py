@@ -1,12 +1,4 @@
-"""Verifiable scheduling provenance for natural research observations.
-
-A natural observation is only eligible when it can be tied to an actual systemd
-timer trigger for the dedicated unit pair, not merely to ``QP_TRIGGER=timer``
-(the generic ``qp-job@`` template sets that for any invocation), a CLI flag or
-the wall clock.  The verifier inspects the systemd manager properties of both
-the expected timer and service and binds the resulting evidence object into the
-natural claim and observation snapshot.
-"""
+"""Verify the daily research data freeze and read historical scheduling evidence."""
 
 from __future__ import annotations
 

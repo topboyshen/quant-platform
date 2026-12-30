@@ -18,12 +18,7 @@ BACKEND = ROOT / "app/backend"
 SUITES = {
     "A": ("test_etf_shadow_report", "H1 M01", "100→98→99 单日 +1.02%、累计 -1.00%。缺日待更新，分周期计数"),
     "B": ("test_entry_consistency", "H2 H2+", "入场冲突暂停写入，不入统计。稳定输入可重复结算"),
-    "C": ("test_dual_engine_evidence", "H3", "损坏明细在写入和回读时均拒绝。十天空记录计为零天"),
-    "C-control": (
-        "test_dual_engine_observation::test_window_complete_requires_ten_consecutive_valid_natural_days",
-        "H3",
-        "隔离样例中十个连续有效交易日完成窗口",
-    ),
+    "C": ("test_validation_evidence_contract", "H3", "拒绝空结果、双方同时漏项和统计输入篡改，完整合成样本通过"),
     "impact": ("test_review_impact", "H1 H2 H2+ M01", "只读扫描标记受影响与不可核记录，保留原始记录"),
 }
 
@@ -41,7 +36,6 @@ def main():
         "dirty": bool(git("status", "--porcelain")),
         "reviewer": args.reviewer,
         "input": "synthetic",
-        "natural_days_added": 0,
         "checks": {},
     }
     env = {k: v for k, v in os.environ.items() if not k.startswith(("QP_", "PG", "PYTEST_"))}
@@ -73,9 +67,7 @@ def main():
                         continue
                     problem = next((x.tag for x in case if x.tag in ("failure", "error", "skipped")), None)
                     valid = valid and problem is None
-                    report["checks"][group]["cases"].append(
-                        {"name": case.get("name"), "status": problem or "PASS"}
-                    )
+                    report["checks"][group]["cases"].append({"name": case.get("name"), "status": problem or "PASS"})
         for item in report["checks"].values():
             passed = bool(item["cases"]) and all(case["status"] == "PASS" for case in item["cases"])
             valid = valid and passed

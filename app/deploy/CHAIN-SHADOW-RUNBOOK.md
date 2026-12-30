@@ -1,7 +1,6 @@
-# 记录链影子窗口与切换 Runbook
+# 信号记录链与日常核对
 
-状态（2026-11-15）：P1–P5 已上线；**P6 影子窗口 2026-11-16 ~ 11-20**；P7 受控切换未开始。
-设计冻结与数据字典见 mirasim 文档 `f7744dd34a`。
+2026-12-31 起，信号链直接显示已有快照与逐项差异。取消固定天数的等待与评级。
 
 ## 1. 每日时间表（Mon–Fri，CST）
 
@@ -13,7 +12,6 @@
 | 15:48 | EOD 重试（仅 data_unavailable 且零信号） | qp timer |
 | 15:55 | 记录链快照（`signals.chain_snapshot`，含 compare） | qp timer |
 | 16:05 | 对账自动化（`qp-chain-shadow-check-20261116`） | mirasim 自动化 |
-| 16:12 | 5 日窗口表（`signals.chain_window`） | qp timer |
 | 16:15 / 16:45 | 影子结果（`signals.shadow_outcomes`） | qp timer |
 | 16:30 | 指数收盘 | qp timer |
 | 17:40 | 日报合并投递（`daily-combined`） | qp timer |
@@ -22,10 +20,6 @@
 ## 2. 每日核对命令
 
 ```bash
-# 窗口表（FAIL 时退出码 1；IN_PROGRESS/待运行退出码 0）
-sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
-  /opt/qp/current/venv/bin/qp chain window --markdown'
-
 # 当日快照与对账
 sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
   /opt/qp/current/venv/bin/qp chain compare --date YYYY-MM-DD'
@@ -43,10 +37,7 @@ sudo -u qp bash -c 'set -a; . /etc/qp/qp.env; set +a; \
 截至周末已可见的各持有期入场信息冲突时，该条结果待核对，不计入模拟收益。只有短期结果的仍算缺少 20 日结果。
 详细绩效可在「信号 → 策略对比」查看，逐条模拟结果可在「信号 → 影子样本」查看。
 
-PASS 条件：当天 EOD run 已到终态（`success`/`partial` 且 `finished_at` 非空）、快照 `status=complete`、
-五项漏斗计数与 `target_decision` 一致、`loss` 三项为 0；未到 16:12 的当天显示“待运行/进行中”，
-不提前给 PASS/FAIL。5 个计划交易日全部评估后才给最终结论；窗口未满 5 日时 `verdict=IN_PROGRESS`，
-页面显示“已通过 x/5 个计划交易日”。`engineeringLoss` 非零即 FAIL，先定位再补证。
+核对 EOD 批次状态、快照完整性和漏斗计数。出现数据缺失或计数不一致时按原始批次排查。
 
 ### PR #166 升级兼容检查
 
@@ -57,7 +48,7 @@ PASS 条件：当天 EOD run 已到终态（`success`/`partial` 且 `finished_at
 `snapshot_identity` 差异。不得用相同的漏斗数量或后来一次补跑替它通过。
 
 迁移 `0019` 保留按来源决策唯一的约束，移除影子样本按日期和代码唯一的约束。
-同日再次触发时，旧样本和结算记录保留供审计，汇总、列表、采集和窗口按当时有效的
+同日再次触发时，旧样本和结算记录保留供审计，汇总、列表、采集按当时有效的
 定时尝试取数。旧样本若没有运行号，必须能通过源决策外键确认身份。
 升级演练时先核对迁移版本和旧样本数量，再验证同日重试后的有效样本与旧结算隔离。
 存在同日同代码的多条历史时，降级会拒绝恢复原唯一约束，避免丢失审计数据。
@@ -118,45 +109,7 @@ PASS 条件：当天 EOD run 已到终态（`success`/`partial` 且 `finished_at
 历史影子记录即使留有收益值，若解释标为价格口径冲突或 `computed=false`，页面不显示收益。
 审计历史原样保留，不能按原始二值风险标记单独计算放行数。
 
-## 3. 验收矩阵
-
-| 分支 | 隔离证据（CI，Linux） | 自然运行状态 |
-|---|---|---|
-| 身份唯一 / 重试不增决策 | `test_register_run_materialises_only_allowed`、`test_retry_appends_attempts_not_decisions`、`test_register_run_is_idempotent_across_sessions` | 待 11-16 起观察 |
-| 多持有期同身份 | `test_register_run_materialises_only_allowed`（5 个 horizon 同一 uid） | 待观察 |
-| 部分失败批次 | 历史 4 条 `run_incomplete`；`test_history_import...` 的 partial 日 | 历史已覆盖，自然待 |
-| 风险拦截 | 历史 10 条 `risk_blocked` + 影子样本页 | 历史已覆盖，自然待 |
-| 未成交 / 到期未采集 | `test_expired_reconciliation_appends_revision`、`test_due_queue_skips...` | 自然未覆盖 |
-| 归属未知（UNKNOWN） | `test_snapshot_flags_unknown_attribution` | 自然未覆盖（当前全部 confirmed） |
-| 规则 / 标的池切换 | `test_snapshot_ignores_other_policy_versions`、`test_universe_version_follows_trade_date` | 自然未覆盖 |
-| 快照重放 / digest 稳定 | `test_snapshot_build_buckets_and_replay` | 待观察 |
-| 历史导入幂等 / 原业务日期 | `test_history_import_dry_run_then_apply_is_idempotent` + migration `0013` | 已完成（4,860 行回填） |
-| 并发写入 | 以跨 session 重复写入覆盖；无真实多线程压测 | 自然未覆盖 |
-
-自然期间未出现的分支，在切换申请里按“隔离回归已覆盖、自然运行未覆盖”标注，不得写成已验证。
-
-## 4. P7 受控切换清单
-
-**读取开关（已实现，默认关）**：`/etc/qp/qp.env` 设 `QP_CHAIN_READS=1` 并重启 `qp-api`，ETF 研究池改为读当日记录链快照（响应 `source=chain`，页面顶部提示快照 id/状态）；该日无快照时默认回退旧表，响应标记 `source=legacy_fallback`、`fallback=true`、`stale_or_fallback=true`，页面显示警告。设 `QP_CHAIN_READS_FALLBACK=0` 可恢复严格空列表（`source=chain`、`snapshot=null`）。收盘字段记录链不存储，显示为 `—`；信号列改用触发数。回退：置 `0` 重启，无需数据回滚。开关只在下列条件全部满足后打开。
-
-1. 窗口 5/5 PASS（`qp chain window` 退出码 0，`days_pass == days_total`）。
-2. 冻结精确镜像：release、`RELEASE_SHA`、`QP_RECORD_CHAIN`、资格/统计策略版本、标的池版本。
-3. ETF 研究池页签改为读快照（`/api/signals/chain/*`），旧 `target_decision` 读取降级为兼容视图；保留 `signal_compare` 历史口径对照。
-4. 写集只增不改：不回填、不重算历史收益、不恢复旧生产者。
-5. 回退：切回旧读取入口（页面配置），新增记录保留供调查；不做数据回滚。
-6. 切换后首个交易日核对：页面/API/窗口表同一快照计数一致。
-
-## 5. 边界与说明（截至 2026-11-15）
-
-- 历史 1,160 条决策的尝试已按 `target_decision.run_id → eod_run` 回填（`engine_version=legacy.v0`，`source_decision_id` 指向源行）；旧系统没有更细的执行时间，`started_at/completed_at` 取对应 run。
-- `input_evidence_sha256` 为决策输入的稳定摘要（run|日期|代码|数据状态|触发数|信号数|收盘），native 与历史导入写入，migration `0014` 回填；可用同一表达式在 SQL 重算核对。
-- `chain_evidence_link` 已接线：`register_run` 为每条 native 决策写一条 `sidecar_kind=db_row` 的证据链接，`sidecar_path=signals.target_decision:run=<id>:code=<code>`；`expected_sha256` 取决策输入摘要，`observed_sha256` 从 `target_decision` 行重算。行存在且一致为 `db_state=present / sidecar_state=verified`，行缺失为 `missing / pending`，字段变化为 `present / failed`。该表只增不改；同一决策重跑不会重复插入。
-- 外部副档（非数据库行）仍预留：未来接入时新增 `sidecar_kind` 与路径，不改现有 `db_row` 语义。详情 API `/api/signals/chain/decision/{uid}` 与页面抽屉展示证据链接。
-- 详情 API 只在**单条决策**上按 `db_row` 证据只读展开 legacy `target_decision` / `trend_signal`，返回 `legacy_evidence`（`source=legacy_target_decision`、`chain_native=false`、`verified` 取证据状态）；快照和列表不加载明细，主链保持轻量。证据行缺失时返回 `available=false` 和原因，不伪造信号。
-- 日报链路已按需求删除，方案中的“日报读同一快照”不再适用；窗口表与页面承担展示。
-- P6 影子窗口（11-16 ~ 11-20）与 P7 切读仍未完成，切换条件见 §3/§4。
-
-## 6. v2 规则影子（M13，2026-11-15）
+## 3. v2 规则影子（M13，2026-11-15）
 
 离线回测显示当前周线 MACD 无稳定 edge，2 倍量日线突破（R4b）是唯一在非 2024 年份为正的规则。
 v2 先以影子方式并行，**不改变实盘决策与通知**。
@@ -168,17 +121,3 @@ v2 先以影子方式并行，**不改变实盘决策与通知**。
 - `qp signals rule-shadow --outcomes` 结算定时样本，追加 `--replay` 只结算手工回放。若不同期限的入场事实矛盾，暂停写入冲突结果并记录 `target_entry_conflict`。
 - 页面：信号 → 规则影子；API `/api/signals/rule-shadow`。
 - 晋级：成熟样本 ≥30、5/10 日超额中位数为正、胜率 >50%，且 2024-09-24 类事件单独标注后仍为正；不达标淘汰，不直接上 live。
-
-### 限期观察
-
-从 2026-12-23 到 2027-01-06 共 10 个交易日。每天上海时间 17:00 后用只读快照核验，异常时报告具体日期、任务、标的和原因。到期汇总后给出去留建议，不自动改变实盘、删除样本或延长观察。
-
-```bash
-cd /
-sudo -u qp /opt/qp/current/venv/bin/python -I -B -m qp.signals.rule_shadow_review \
-  --start 2026-12-23 --end 2027-01-06
-```
-
-- 每个交易日须有当日定时收盘批次，40 只 ETF 均可计算。首源行情过期、历史不足或量无效时逐源重试，使用同一来源的完整序列。覆盖不足撤回当批写入，记录 `rule_shadow_incomplete_coverage`。完整检查且 `triggered=0` 属于正常结果。
-- 单独统计首轮异常后恢复的日期。新样本按 `generation_job_id` 和 `eod_run_id` 核对，排除手工录入、历史回填与补绑。结算按实际交易日检查 T+1/3/5/10/20，缺报价的到期窗口保持待采，已有结果保持不变。
-- `issues` 表示存在异常，命令退出码为 1。`pending` 表示尚未到期且未发现异常，`healthy` 表示观察期的运行检查通过。首日样本的 T+10 最早在 2027-01-07 到期，期内仅评估运行质量与实际触发情况，未成熟与未成交均不计入收益样本。

@@ -86,20 +86,6 @@ def seed(engine, *, manual: bool = False) -> None:
             "market.health",
             {"checks": {"db": "ok", "qlib.current": "ok"}, "alerts": {"firing": 0}},
         )
-        _add_job(
-            session,
-            "signals.chain_window",
-            {
-                "rows": [
-                    {
-                        "date": DAY.isoformat(),
-                        "status": "PASS",
-                        "run_status": "success",
-                        "run_outcome": "blocked",
-                    }
-                ]
-            },
-        )
         acceptance = _add_job(
             session,
             "signals.acceptance",
@@ -462,28 +448,25 @@ def test_overview_requires_auth(client):
     assert client.get("/api/overview").status_code == 401
 
 
-def test_overview_chain_window_presence_is_today_job_not_today_row(engine, client, monkeypatch):
+def test_retired_chain_receipts_neither_block_signals_nor_certify_data_quality(engine, client, monkeypatch):
     monkeypatch.setattr("qp.api.overview._now", lambda: NOW)
-    monkeypatch.setattr("qp.research.etf_score.expected_session", lambda _: DAY)
     cleanup(engine)
     try:
         seed(engine)
         with Session(engine) as session:
-            job = session.scalar(select(JobRun).where(JobRun.job_name == "signals.chain_window"))
-            assert job is not None
-            job.result = {
-                "verdict": "PASS",
-                "rows": [{"date": (DAY - dt.timedelta(days=4)).isoformat(), "status": "PASS"}],
-            }
+            _add_job(session, "signals.chain_window", {"verdict": "FAIL", "rows": []})
             session.commit()
         data = _get(client, engine, ["signals:read"])
-        assert not any(issue["id"] == "signals:chain_window_missing" for issue in data["pending"])
-
+        signals = data["modules"]["signals"]
+        assert signals["status"] == "ok"
+        assert "chain_window" not in signals["metrics"]
+        assert "chain_window_job_run_id" not in signals["evidence"]
+        assert all("chain_window" not in row for row in data["recent_quality"])
         with Session(engine) as session:
-            session.execute(delete(JobRun).where(JobRun.job_name == "signals.chain_window"))
+            session.execute(delete(JobRun).where(JobRun.job_name == "signals.acceptance"))
             session.commit()
         data = _get(client, engine, ["signals:read"])
-        assert any(issue["id"] == "signals:chain_window_missing" for issue in data["pending"])
+        assert "acceptance_missing" in data["modules"]["signals"]["gaps"]
     finally:
         cleanup(engine)
 

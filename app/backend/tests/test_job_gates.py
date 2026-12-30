@@ -9,8 +9,6 @@ from sqlalchemy.orm import Session
 
 from qp.jobs import JOBS, run_job
 from qp.jobs.gates import require_job_success
-from qp.jobs.registry import JobContext
-from qp.jobs.signals import chain_window_job
 from qp.models.ops import JobRun
 
 
@@ -157,7 +155,7 @@ def test_gate_accepts_today_success(engine, monkeypatch):
         _clean(engine)
 
 
-def test_successful_job_records_adopted_upstream_evidence(engine, monkeypatch):
+def test_successful_gate_records_adopted_upstream_evidence(engine, monkeypatch):
     monkeypatch.setenv("QP_JOB_GATES", "1")
     _clean(engine, "signals.chain_snapshot")
     now = dt.datetime.now(dt.UTC).astimezone(dt.timezone(dt.timedelta(hours=8)))
@@ -174,10 +172,10 @@ def test_successful_job_records_adopted_upstream_evidence(engine, monkeypatch):
         )
         s.commit()
     try:
-        out = chain_window_job(JobContext(engine=engine, run_id=0, name="test"))
-        assert out["upstream_gate"]["ok"] is True
-        assert out["upstream_gate"]["upstream_run_id"]
-        assert out["upstream_gate"]["artifact_date"] == now.date().isoformat()
+        out = require_job_success(engine, "signals.chain_snapshot", expected_date=now.date(), now=now)
+        assert out["ok"] is True
+        assert out["upstream_run_id"]
+        assert out["artifact_date"] == now.date().isoformat()
     finally:
         _clean(engine, "signals.chain_snapshot")
 

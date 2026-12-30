@@ -1,6 +1,6 @@
 """Shadow comparison for the record chain: snapshot funnel vs legacy signals tables.
 
-Used during the shadow window; a difference is only acceptable when it is
+A difference is only acceptable when it is
 explained (for example ``admitted`` excludes decisions whose run was not a
 success while the legacy ``allowed`` column does not know about runs).
 """
@@ -72,7 +72,7 @@ def compare(session: Session, business_date: dt.date, *, snapshot_id: str | None
 
 
 def compare_snapshot(session: Session, snapshot: ChainSnapshot, run: EodRun | None) -> dict[str, Any]:
-    """Compare the exact envelope and attempt selected for the window row."""
+    """Compare the exact snapshot envelope and selected scheduled attempt."""
     business_date = snapshot.business_date
     funnel = (snapshot.body or {}).get("funnel") or {}
     legacy = _legacy_counts(session, business_date, run)

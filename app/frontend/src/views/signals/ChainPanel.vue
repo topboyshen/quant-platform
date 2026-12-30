@@ -1,22 +1,5 @@
 <template>
   <n-space vertical size="large">
-    <n-card size="small">
-      <template #header>
-        <n-space align="center" :wrap="true">
-          <span>记录链 5 日窗口</span>
-          <n-tag v-if="win" size="small" :type="win.verdict === 'PASS' ? 'success' : win.verdict === 'FAIL' ? 'error' : win.verdict === 'IN_PROGRESS' ? 'warning' : 'default'">
-            {{ WIN_LABEL[win.verdict] || win.verdict }}
-          </n-tag>
-          <n-text v-if="win && win.days_total" depth="3">
-            已通过 {{ win.days_pass }}/{{ win.days_total }} 个计划交易日 · 已评估 {{ win.days_evaluated }}
-            · 待运行/进行中 {{ win.days_pending }} · {{ win.window_start }} → {{ win.window_end }}
-          </n-text>
-          <n-text v-else depth="3">窗口从首个 native 批次（周一 EOD）开始</n-text>
-        </n-space>
-      </template>
-      <n-data-table v-if="win?.rows?.length" size="small" :columns="windowCols" :data="win?.rows || []" :pagination="false" />
-      <n-text v-else depth="3">首份快照生成后，这里逐日显示 PASS/FAIL。</n-text>
-    </n-card>
     <n-card title="绩效归因（20 日）" size="small">
       <AsyncState :loading="attrLoading" :error="attrError" :empty="!attrLoading && !attrError && !attr"
                   empty-text="还没有可归因的成熟结果">
@@ -215,15 +198,6 @@ interface Detail { selected?: Row | null; decision: { decision_uid: string; code
       title: string; detail: Record<string, unknown>; confidence: number | null }[]
   } }
 
-interface WindowRow { date: string; status: string; status_label?: string;
-  run_status: string | null; run_finished?: string | null; snapshot_status: string | null;
-  snapshot_complete?: boolean; compare_ok: boolean | null; decisions: number;
-  allowed: number; blocked: number; shadow_samples: number; shadow_outcomes: number;
-  reason: string; reason_label?: string }
-interface WindowData { verdict: string; verdict_label?: string; days_total: number;
-  days_evaluated: number; days_pass: number; days_failed: number; days_pending: number;
-  final: boolean; window_start: string | null; window_end: string | null; rows: WindowRow[] }
-
 interface AttrStats { n: number; eligible_n: number; win_rate: number | null;
   avg_net_return: number | null; median_net_return: number | null;
   avg_excess_return: number | null; median_excess_return: number | null;
@@ -235,28 +209,6 @@ interface AttrReport { as_of: string; horizon: number; start: string | null; end
     native_matured: number; legacy_matured: number; signal_type_known: number; signal_type_unknown: number };
   groups: Record<string, AttrGroup[]>; overlap?: Record<string, boolean>;
   warnings: { code: string; message: string }[] }
-
-const WIN_LABEL: Record<string, string> = { PASS: '通过', FAIL: '未通过', IN_PROGRESS: '观察中', NOT_STARTED: '未开始' }
-const ROW_LABEL: Record<string, string> = { PASS: '通过', FAIL: '未通过', PENDING: '待运行', RUNNING: '进行中' }
-const rowTagType = (status: string): 'success' | 'error' | 'warning' | 'default' =>
-  status === 'PASS' ? 'success' : status === 'FAIL' ? 'error' : status === 'RUNNING' ? 'warning' : 'default'
-const win = ref<WindowData | null>(null)
-const windowCols = [
-  { title: '日期', key: 'date', width: 110 },
-  { title: '结果', key: 'status', width: 90,
-    render: (r: WindowRow) => h(NTag, { size: 'small', type: rowTagType(r.status) },
-      { default: () => (r.status_label || ROW_LABEL[r.status] || r.status) }) },
-  { title: 'EOD', key: 'run_status', width: 90 },
-  { title: '快照', key: 'snapshot_status', width: 90 },
-  { title: '一致', key: 'compare_ok', width: 70,
-    render: (r: WindowRow) => (r.compare_ok === null ? '—' : r.compare_ok ? '是' : '否') },
-  { title: '决策', key: 'decisions', width: 70 },
-  { title: '放行', key: 'allowed', width: 70 },
-  { title: '拦截', key: 'blocked', width: 70 },
-  { title: '样本/结果', key: 'shadow_samples', width: 110,
-    render: (r: WindowRow) => `${r.shadow_samples}/${r.shadow_outcomes}` },
-  { title: '说明', key: 'reason', minWidth: 120 },
-]
 
 const ts = ref<number | null>(null)
 const snap = ref<Snap | null>(null)
@@ -445,9 +397,6 @@ function rowProps(row: Row) {
     }
   } }
 }
-async function loadWindow() {
-  try { win.value = await api<WindowData>('/signals/chain/window') } catch { /* 非关键：快照区域仍可用 */ }
-}
 async function loadAttribution() {
   attrLoading.value = true; attrError.value = ''
   try {
@@ -457,5 +406,5 @@ async function loadAttribution() {
   finally { attrLoading.value = false }
 }
 
-onMounted(() => { void loadWindow(); void load(); void loadAttribution() })
+onMounted(() => { void load(); void loadAttribution() })
 </script>

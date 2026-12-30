@@ -1,5 +1,5 @@
 [Unit]
-Description=quant-platform natural daily research freeze snapshot (Mon-Fri 18:15 CST, before 18:30 dual-engine reconciliation)
+Description=quant-platform natural daily research freeze snapshot (Mon-Fri 18:15 CST)
 
 [Timer]
 OnCalendar=Mon..Fri *-*-* 18:15:00 Asia/Shanghai

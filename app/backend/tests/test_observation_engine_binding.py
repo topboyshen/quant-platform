@@ -1,16 +1,14 @@
-"""The original observation protocol must run and replay its actual frozen code."""
+"""Manual reports and their verification require the installed engine sources."""
 
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
 import json
-import runpy
 from pathlib import Path
 
 import pytest
 from _dual_engine_archive_support import observation_writer  # noqa: F401
-from _dual_engine_provenance_support import make_provenance
 from _research_validation_support import build_c13_dataset
 
 from qp.research import dualengine, validation
@@ -19,11 +17,8 @@ from qp.research.freeze import open_frozen_dataset
 from qp.signals.return_convention import RETURN_CONVENTION_VERSION
 
 BACKEND = Path(__file__).resolve().parents[1]
-FROZEN = BACKEND / "qp/research/dualengine/validation_20261223"
+CURRENT = BACKEND / "qp/research/validation"
 DAY = dt.date(2026, 12, 30)
-START = dt.date(2026, 12, 23)
-END = dt.date(2027, 1, 6)
-PIN = "16192f48780c9b8a25e4ec11fdcee4ac43959e5f0ec97a1e1260c4b8a52809e8"
 
 
 def independent_identity(directory):
@@ -49,30 +44,20 @@ def independent_identity(directory):
 
 
 @pytest.mark.assets
-def test_reader_and_writer_use_same_exact_sources_and_preserve_current_validation():
-    baseline = independent_identity(FROZEN)
-    assert len(baseline["modules"]) == 20
-    reader = runpy.run_path(str(BACKEND.parent / "deploy/observation/daily-check.py"))
-    assert baseline["fingerprint_sha256"] == PIN == reader["fp"]
-    assert reader["engine_fingerprint"]() == baseline == dualengine.engine_fingerprint()
-    current = independent_identity(BACKEND / "qp/research/validation")
-    for day in (START, DAY, END):
-        assert dualengine.engine_fingerprint(observed_on=day) == baseline
-        assert dualengine.engine_fingerprint(observed_on=day, trigger="manual") == current
-    for day in (START - dt.timedelta(days=1), END + dt.timedelta(days=1)):
-        assert dualengine.engine_fingerprint(observed_on=day) == current
-    frozen = common.validation_package(frozen=True)
-    assert validation is common.validation_package(frozen=False)
-    assert validation is not frozen and hasattr(validation.sql_c13, "_required_row")
+def test_current_engine_identity_matches_independent_source_digest():
+    identity = independent_identity(CURRENT)
+    assert identity == dualengine.engine_fingerprint()
+    assert len(identity["legacy_engines"]) == 4
     for module in (
-        frozen.runner,
-        frozen.runner_c13,
-        frozen.python_engine,
-        frozen.python_c13,
-        frozen.sql_c3,
-        frozen.sql_c13,
+        validation.runner,
+        validation.runner_c13,
+        validation.python_engine,
+        validation.python_c13,
+        validation.sql_c3,
+        validation.sql_c13,
     ):
-        assert Path(module.__file__).resolve().parent == FROZEN
+        assert Path(module.__file__).resolve().parent == CURRENT
+    common.verify_engine_imports(identity)
 
 
 @pytest.fixture(scope="module")
@@ -87,19 +72,9 @@ def synthetic(tmp_path_factory):
     return open_frozen_dataset(f["out_dir"])
 
 
-def record(dataset, root):
-    return dualengine.run_observation(
-        dataset,
-        root=root,
-        trigger="natural",
-        calendar=dualengine.calendar_from_dataset(dataset),
-        now=dt.datetime.combine(DAY, dt.time(18, 30, 30), tzinfo=common.CST),
-        schedule_provenance=make_provenance(DAY),
-    )
+def test_writer_and_reader_use_current_engines(synthetic, tmp_path, monkeypatch):
+    from qp.research.dualengine import evidence
 
-
-def test_isolated_writer_and_reader_execute_both_frozen_engines(synthetic, tmp_path, monkeypatch):
-    frozen = common.validation_package(frozen=True)
     calls = []
 
     def trace(module, name):
@@ -111,24 +86,20 @@ def test_isolated_writer_and_reader_execute_both_frozen_engines(synthetic, tmp_p
 
         monkeypatch.setattr(module, name, wrapped)
 
-    def wrong(*args, **kwargs):
-        pytest.fail("current engine used for the frozen window")
-
-    for name in ("run_c3_reconciliation", "run_c13_reconciliation"):
-        monkeypatch.setattr(validation, name, wrong)
-        trace(frozen, name)
     for module, name in [
-        (frozen.runner, "run_c3_sql"),
-        (frozen.runner_c13, "run_c13_sql"),
-        (frozen.python_engine, "run_c3_python"),
-        (frozen.python_c13, "run_c13_python"),
-        (frozen, "reconcile_results"),
+        (validation, "run_c3_reconciliation"),
+        (validation, "run_c13_reconciliation"),
+        (validation.runner, "run_c3_sql"),
+        (validation.runner_c13, "run_c13_sql"),
+        (evidence, "run_c3_python"),
+        (evidence, "run_c13_python"),
+        (evidence, "reconcile_results"),
     ]:
         trace(module, name)
-    root = tmp_path / "isolation"
-    result = record(synthetic, root)
+    root = tmp_path / "current"
+    result = dualengine.run_observation(synthetic, root=root)
     assert result["status"] == "succeeded", result["error"]
-    assert result["parameters"]["engine"] == independent_identity(FROZEN)
+    assert result["parameters"]["engine"] == independent_identity(CURRENT)
     assert set(calls) == {
         "run_c3_reconciliation",
         "run_c13_reconciliation",
@@ -141,94 +112,60 @@ def test_isolated_writer_and_reader_execute_both_frozen_engines(synthetic, tmp_p
     calls.clear()
     assert dualengine.verify_observations(root)["ok"]
     assert set(calls) == {"run_c3_python", "run_c13_python", "reconcile_results"}
-    with pytest.raises(dualengine.ObservationConflictError):
-        record(synthetic, root)
+    assert not (root / "natural_claims").exists()
 
 
-@pytest.mark.parametrize("problem", ["sql_c13.py", "return_convention.py", "legacy", "missing", "unexpected"])
-def test_any_drift_fails_before_writing_a_claim(synthetic, tmp_path, monkeypatch, problem):
-    original = common.sha256_file
-    frozen = common.validation_package(frozen=True)
-    if problem == "legacy":
-        monkeypatch.setattr(frozen.common, "engine_version_hashes", lambda: {})
-    elif problem in ("missing", "unexpected"):
-        glob = Path.glob
-
-        def changed(path, pattern):
-            files = list(glob(path, pattern))
-            if path == FROZEN and pattern == "*.py":
-                if problem == "missing":
-                    files.remove(FROZEN / "compare.py")
-                else:
-                    files.append(Path(__file__))
-            return iter(files)
-
-        monkeypatch.setattr(Path, "glob", changed)
+@pytest.mark.parametrize("trigger", ["manual", "natural"])
+@pytest.mark.parametrize("component", ["module", "script", "convention", "version"])
+def test_other_engine_is_rejected_before_replaying_any_report(
+    synthetic, tmp_path, write_observation, monkeypatch, component, trigger
+):
+    root = tmp_path / "other"
+    other = independent_identity(CURRENT)
+    if component == "module":
+        other["modules"]["qp/research/validation/compare.py"] = "0" * 64
+    elif component == "script":
+        other["legacy_engines"]["quality_analysis"] = "0" * 64
+    elif component == "convention":
+        other["modules"]["qp/signals/return_convention.py"] = "0" * 64
     else:
-        monkeypatch.setattr(common, "sha256_file", lambda path: "0" * 64 if path.name == problem else original(path))
-    root = tmp_path / "never-created"
-    with pytest.raises(dualengine.DualEngineInputError, match="engine changed"):
-        record(synthetic, root)
-    assert not root.exists()
+        other["return_convention"] = "other"
+    other.pop("fingerprint_sha256")
+    other["fingerprint_sha256"] = hashlib.sha256(common.canonical_json_bytes(other)).hexdigest()
+    write_observation(root, DAY, frozen=synthetic, engine=other, trigger=trigger)
+
+    def wrong(*args, **kwargs):
+        pytest.fail("current engine used to replay an incompatible report")
+
+    monkeypatch.setattr("qp.research.dualengine.store.verify_report_evidence", wrong)
+    verified = dualengine.verify_observations(root)
+    assert not verified["ok"]
+    assert {e["code"] for e in verified["errors"]} == {"engine_version_changed"}
+    assert "different engine sources" in verified["errors"][0]["message"]
 
 
-@pytest.mark.parametrize("failure", ["module_cache", "missing_root", "shadowed_module"])
-def test_broken_imports_leave_the_natural_day_unclaimed(synthetic, tmp_path, monkeypatch, failure):
-    frozen = common.validation_package(frozen=True)
+@pytest.mark.parametrize("failure", ["module_cache", "missing_root", "shadowed_module", "missing_script"])
+def test_unavailable_or_shadowed_sources_stop_writes_and_verification(
+    synthetic, tmp_path, monkeypatch, failure, write_observation
+):
+    existing = tmp_path / "existing"
+    write_observation(existing, DAY, frozen=synthetic)
     if failure == "module_cache":
-        monkeypatch.setattr(frozen.common, "_MODULE_CACHE", {})
+        monkeypatch.setattr(validation.common, "_MODULE_CACHE", {})
     elif failure == "missing_root":
 
         def unavailable():
-            raise frozen.ValidationEngineError("missing archive")
+            raise validation.ValidationEngineError("missing archive")
 
-        monkeypatch.setattr(frozen.common, "research_root", unavailable)
+        monkeypatch.setattr(validation.common, "research_root", unavailable)
+    elif failure == "missing_script":
+        monkeypatch.setattr(validation.common, "engine_version_hashes", lambda: {})
     else:
-        monkeypatch.setattr(frozen, "runner", validation.runner)
-    root = tmp_path / "unclaimed"
-    with pytest.raises(dualengine.DualEngineInputError, match="legacy research|unexpected source"):
-        record(synthetic, root)
+        monkeypatch.setattr(validation, "runner", validation.runner_c13)
+    root = tmp_path / "never-created"
+    with pytest.raises(dualengine.DualEngineInputError):
+        dualengine.run_observation(synthetic, root=root)
     assert not root.exists()
-
-
-def test_a_wrong_but_self_consistent_first_record_cannot_pass_a_subwindow(
-    synthetic, tmp_path, write_observation, monkeypatch
-):
-    root = tmp_path / "foreign"
-    other = independent_identity(BACKEND / "qp/research/validation")
-    write_observation(root, DAY, frozen=synthetic, engine=other)
-
-    def wrong(*args, **kwargs):
-        pytest.fail("mismatched archive selected the current implementation")
-
-    monkeypatch.setattr(validation, "reconcile_results", wrong)
-    verified = dualengine.verify_observations(root)
+    verified = dualengine.verify_observations(existing)
     assert not verified["ok"]
-    assert "engine_version_changed" in {e["code"] for e in verified["errors"]}
-    for start in (None, DAY):
-        result = dualengine.evaluate_window(
-            root, calendar=dualengine.calendar_from_dataset(synthetic), start=start, as_of=DAY
-        )
-        assert result["status"] == "failed" and not result["observed_days"]
-        assert "engine_version_changed" in result["failed_days"][0]["errors"]
-
-
-def test_manual_research_within_window_still_uses_current_sources(synthetic, tmp_path, monkeypatch):
-    def wrong(*args, **kwargs):
-        pytest.fail("manual run used the natural window engine")
-
-    frozen = common.validation_package(frozen=True)
-    for name in ("run_c3_reconciliation", "run_c13_reconciliation", "reconcile_results"):
-        monkeypatch.setattr(frozen, name, wrong)
-    root = tmp_path / "manual"
-    result = dualengine.run_observation(
-        synthetic, root=root, trigger="manual", calendar=dualengine.calendar_from_dataset(synthetic)
-    )
-    assert result["status"] == "succeeded", result["error"]
-    assert result["parameters"]["engine"] == independent_identity(BACKEND / "qp/research/validation")
-    assert dualengine.verify_observations(root)["ok"]
-    assert not list(root.glob("natural_claims/*.json"))
-    summary = dualengine.evaluate_window(
-        root, calendar=dualengine.calendar_from_dataset(synthetic), start=DAY, as_of=DAY
-    )
-    assert not summary["observed_days"]
+    assert "engine_unavailable" in {e["code"] for e in verified["errors"]}

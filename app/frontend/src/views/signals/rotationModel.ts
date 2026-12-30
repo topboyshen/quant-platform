@@ -132,11 +132,11 @@ export function weight(value: MaybeNumber): string { return percent(value) }
 export function indexText(value: MaybeNumber): string { return numberText(value, 4) }
 
 export function phaseLabel(phase: RotationPhase): string {
-  return phase === 'replay' ? '历史回放 · 仅对照' : '前向观察'
+  return phase === 'replay' ? '历史回放 · 仅对照' : '前向模拟'
 }
 
 export function dayLabel(phase: RotationPhase): string {
-  return phase === 'replay' ? '回放交易日（不计前向）' : '前向交易日'
+  return phase === 'replay' ? '回放截止日' : '最近模拟估值日'
 }
 
 export function statusLabel(status: string | null | undefined): string {

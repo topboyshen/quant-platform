@@ -245,7 +245,7 @@ onMounted(() => { void read(props.embedded) })
           <div class="ls-after">
             <b v-if="confirmed">第 {{ confirmed.offset }} 日首次连续退潮。按规则从第 {{ confirmed.offset + 1 }} 日开盘尝试整组退出。</b>
             <b v-else-if="reviews.length">截至第 {{ reviews[step].offset }} 日，未触发连续退潮退出。</b>
-            <b v-else>区间已结束，还没有到首次观察日。</b>
+            <b v-else>历史区间未覆盖首次复查日期。</b>
             <span>R 和 D 都只响应第一次连续退潮，受阻逐日重试。没有触发时，第 21 日开盘尝试退出。未获配只作价格观察。</span>
           </div>
           <button class="ls-jump" data-testid="reveal" :aria-expanded="reveal" @click="reveal = !reveal">
@@ -253,7 +253,7 @@ onMounted(() => { void read(props.embedded) })
           </button>
           <div v-if="reveal" class="ls-after outcomes" data-testid="outcomes">
             <h3>完整观察记录</h3>
-            <span>{{ event.reviews.map(r => '第 ' + r.offset + ' 日 ' + states[r.regime]).join(' → ') || '未到观察日' }}</span>
+            <span>{{ event.reviews.map(r => '第 ' + r.offset + ' 日 ' + states[r.regime]).join(' → ') || '区间内无复查数据' }}</span>
             <div class="ls-table">
               <table aria-label="本次机会分段涨幅">
                 <thead><tr><th>开盘区间</th><th>分段</th><th>自第 1 日起</th></tr></thead>

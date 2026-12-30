@@ -45,11 +45,6 @@ def test_card_does_not_resurrect_withdrawn_results(db):
     assert card["sample_size"] == 0 and card["metrics"] is None
 
 
-def _pass_window(s):
-    window = ac._job(s, "signals.chain_window", "timer", ac.SLOT - dt.timedelta(hours=1))
-    window.result = {"verdict": "PASS", "rows": []}
-
-
 def test_overview_timer_blocked_without_date_cannot_be_replaced_by_manual_pass(conn):
     key = ac._attempt(conn, 1)
     ac._deliver(conn, key)
@@ -61,7 +56,6 @@ def test_overview_timer_blocked_without_date_cannot_be_replaced_by_manual_pass(c
         result = acceptance.evaluate(s, ac.DAY, today=ac.DAY, evaluation_run_id=manual.id)
         assert result["verdict"] == "PASS"
         manual.result = {**result, "ok": True}
-        _pass_window(s)
         s.flush()
         assert "acceptance" in data_quality.review(s, as_of=ac.DAY)["issues"]
         mod = _signals_module(s, ac.DAY, True)
@@ -77,7 +71,6 @@ def test_overview_pass_must_belong_to_selected_timer_attempt(conn):
         timer = ac._job(s, "signals.acceptance", "timer", ac.SLOT)
         result = acceptance.evaluate(s, ac.DAY, today=ac.DAY, evaluation_run_id=timer.id)
         timer.result = {**result, "ok": True, "generated_at": ac.SLOT.isoformat()}
-        _pass_window(s)
         s.commit()
         assert _signals_module(s, ac.DAY, True)["metrics"]["natural_pass"]
     second = ac._attempt(conn, 2)
@@ -140,7 +133,6 @@ def test_overview_does_not_promote_unproven_timer_results(conn, change):
             timer.status = "running"
             timer.finished_at = None
         timer.result = {**result, "ok": True, "generated_at": timer.started_at.isoformat()}
-        _pass_window(s)
         s.flush()
         mod = _signals_module(s, ac.DAY, True)
         assert mod["status"] != "ok" and not mod["metrics"]["natural_pass"]
@@ -213,8 +205,8 @@ def test_daily_and_weekly_summaries_reject_late_entry_even_if_claimed_exit_is_ex
     assert attribution.report(db, as_of=gl.EXIT)["overall"]["n"] == 0
 
 
-@pytest.mark.parametrize("change", ["manual_window", "blocked_window", "failed_window", "later_failure", "late_finish"])
-def test_overview_requires_a_completed_scheduled_window_and_acceptance(conn, change):
+@pytest.mark.parametrize("change", ["later_failure", "late_finish"])
+def test_overview_requires_a_completed_scheduled_acceptance(conn, change):
     key = ac._attempt(conn, 1)
     ac._deliver(conn, key)
     with Session(conn) as s:
@@ -222,17 +214,7 @@ def test_overview_requires_a_completed_scheduled_window_and_acceptance(conn, cha
         evidence = acceptance.evaluate(s, ac.DAY, today=ac.DAY, evaluation_run_id=job.id)
         assert evidence["natural_pass"]
         job.result = {**evidence, "ok": True, "generated_at": ac.SLOT.isoformat()}
-        window = ac._job(s, "signals.chain_window", "timer", ac.SLOT - dt.timedelta(hours=1))
-        window.result = {"verdict": "PASS", "rows": []}
-        if change == "manual_window":
-            window.status = "failed"
-            window.result = {"verdict": "FAIL", "rows": []}
-            manual = ac._job(s, "signals.chain_window", "manual", ac.SLOT)
-            manual.result = {"verdict": "PASS", "rows": []}
-        elif change in ("blocked_window", "failed_window"):
-            window.status = change.split("_")[0]
-            window.result = {"ok": False, "blocked": "upstream_gate"}
-        elif change == "later_failure":
+        if change == "later_failure":
             other = ac._job(s, "signals.acceptance", "timer", ac.SLOT + dt.timedelta(minutes=2))
             other.status, other.result = "failed", {"ok": False}
         elif change == "late_finish":
@@ -241,12 +223,8 @@ def test_overview_requires_a_completed_scheduled_window_and_acceptance(conn, cha
         s.flush()
         mod = _signals_module(s, ac.DAY, True)
         assert mod["status"] != "ok"
-        if change.endswith("_window"):
-            assert mod["evidence"]["chain_window_job_run_id"] == window.id
-            assert "chain_window_fail" in mod["gaps"]
-        else:
-            assert "acceptance" in data_quality.review(s, as_of=ac.DAY)["issues"]
-            assert not mod["metrics"]["natural_pass"]
+        assert "acceptance" in data_quality.review(s, as_of=ac.DAY)["issues"]
+        assert not mod["metrics"]["natural_pass"]
 
 
 @pytest.mark.parametrize("available_at_decision", [True, False])

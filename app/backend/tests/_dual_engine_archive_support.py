@@ -1,4 +1,4 @@
-"""Real frozen reports, shared across isolated scheduling and archive tests."""
+"""Synthetic archive construction for tests of the retired scheduled writer."""
 
 from __future__ import annotations
 
@@ -13,17 +13,35 @@ import pytest
 from _dual_engine_provenance_support import make_provenance
 from _research_validation_support import build_c13_dataset
 
-from qp.research.dualengine import ObservationConflictError, ObservationStore
+from qp.research import validation
+from qp.research.dualengine import ObservationStore
 from qp.research.dualengine.common import (
     CST,
     OBSERVATION_FORMAT,
     OBSERVATION_SCHEMA_VERSION,
     REPORT_SUMMARY_FIELDS,
-    WINDOW_FINGERPRINT,
     engine_fingerprint,
-    validation_package,
 )
 from qp.research.freeze import ExperimentStore
+
+
+def write_claim(root, day, *, claimed_at, schedule_provenance=None):
+    """Reproduce the original JSON format without a production claim writer."""
+    store = ObservationStore(root)
+    store.ensure_root_identity()
+    store.claims_dir.mkdir(exist_ok=True)
+    payload = {
+        "format": "qp-research-dual-engine-natural-claim",
+        "schema_version": "1.0" if schedule_provenance is None else "1.1",
+        "observed_on": day.isoformat(),
+        "claimed_at": claimed_at.astimezone(CST).isoformat(),
+    }
+    if schedule_provenance is not None:
+        payload["schedule_provenance"] = schedule_provenance
+    path = store.claims_dir / f"{day.isoformat()}.json"
+    with path.open("x", encoding="utf-8") as handle:
+        json.dump(payload, handle, sort_keys=True)
+    return path
 
 
 @pytest.fixture(scope="session", name="write_observation")
@@ -31,10 +49,9 @@ def observation_writer(tmp_path_factory):
     inputs = tmp_path_factory.mktemp("dual-engine-evidence")
 
     @cache
-    def real_reports(start, day, supplied, use_snapshot):
+    def real_reports(start, day, supplied):
         dataset = supplied or build_c13_dataset(inputs, start=start, end=day, subdir=f"{start}-{day}")["dataset"]
-        package = validation_package(frozen=use_snapshot)
-        reports = {"c3": package.run_c3_reconciliation(dataset), "c13": package.run_c13_reconciliation(dataset)}
+        reports = {"c3": validation.run_c3_reconciliation(dataset), "c13": validation.run_c13_reconciliation(dataset)}
         assert all(report["summary"]["accepted"] for report in reports.values())
         return dataset, reports
 
@@ -51,16 +68,14 @@ def observation_writer(tmp_path_factory):
         mutate=None,
         frozen=None,
     ) -> dict:
-        engine = engine or engine_fingerprint(observed_on=day, trigger=trigger)
-        dataset, originals = real_reports(
-            dataset_start, day, frozen, engine.get("fingerprint_sha256") == WINDOW_FINGERPRINT
-        )
+        engine = engine or engine_fingerprint()
+        dataset, originals = real_reports(dataset_start, day, frozen)
         executed = executed_at or dt.datetime.combine(day, dt.time(18, 30, 30), tzinfo=CST)
         provenance = make_provenance(day) if trigger == "natural" else None
         if trigger == "natural":
             try:
-                ObservationStore(root).claim_natural_day(day, claimed_at=executed, schedule_provenance=provenance)
-            except ObservationConflictError:
+                write_claim(root, day, claimed_at=executed, schedule_provenance=provenance)
+            except FileExistsError:
                 if not experiment_id:
                     raise
         artifacts = {}

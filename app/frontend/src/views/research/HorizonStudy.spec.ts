@@ -196,7 +196,7 @@ it('shows only the chosen close, resets outcomes and removes stale results on a 
     await reveal()
     await click('下一次')
     hidden()
-    expect(w.text()).toContain('还没有到首次观察日')
+    expect(w.text()).toContain('历史区间未覆盖首次复查日期')
     await reveal()
     expect(w.get('[data-testid=outcomes]').text()).toContain('未到期')
     await click('资金复用')

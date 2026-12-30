@@ -11,8 +11,7 @@ There are two lock files, generated from the same resolver and kept in sync by
 The runtime pins are a strict subset of the test lock. The current runtime lock
 hash is `7256f1c59f74746f225c739679d8dfffdefeecb5fa4b5fa8a290891ec8796da5`
 (28 pins). 2026-12-17 adds `duckdb==2.0.1` and `pyarrow==26.0.1` to the runtime
-pins because the `research.freeze_daily` / `research.dual_engine` jobs import the
-frozen-dataset reader and independent DuckDB validation engines; both exact pins
+pins for daily dataset freezes and on-demand reconciliation. Both pins
 were already present in the test lock. Update this hash when activating the
 release that ships the new runtime lock.
 

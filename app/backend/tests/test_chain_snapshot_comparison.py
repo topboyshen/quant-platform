@@ -1,4 +1,4 @@
-"""M12 record-chain shadow window table (first native sessions, PASS/FAIL per day)."""
+"""Single-snapshot checks and regression guards for the retired observation schedule."""
 
 from __future__ import annotations
 
@@ -13,10 +13,10 @@ from sqlalchemy.orm import Session
 from qp.jobs.registry import JOBS
 from qp.models.market import TradingDay
 from qp.models.signals import EodRun, ShadowOutcome, ShadowSignal, TargetDecision
-from qp.signals import chain, chain_window
+from qp.signals import chain, chain_compare
+from qp.signals.chain_snapshot import latest_snapshot
 
 DAY = dt.date(2026, 6, 1)  # Monday, outside the fixture calendar
-DAY2 = dt.date(2026, 6, 2)
 CST = dt.timezone(dt.timedelta(hours=8))
 
 
@@ -204,35 +204,23 @@ def _finish_run(engine, run_id: int, day: dt.date) -> None:
         session.commit()
 
 
-def test_window_not_started_without_native_batch(engine):
-    with Session(engine) as session:
-        out = chain_window.report(session, end=dt.date(2020, 1, 1))
-    assert out["verdict"] == "NOT_STARTED" and out["rows"] == []
-
-
-def test_window_passes_for_a_native_day(engine, chain_on):
+def test_native_snapshot_can_be_compared_immediately(engine, chain_on):
     _wipe(engine)
     _cleanup_day(engine, DAY)
     _calendar(engine, DAY)
     try:
         _seed_day(engine, DAY)
         with Session(engine) as session:
-            out = chain_window.report(session, end=DAY, sessions=1, now=_at(DAY, 16, 30))
-        assert out["verdict"] == "PASS", out
-        assert out["days_pass"] == 1 and out["days_total"] == 1
-        assert out["days_evaluated"] == 1 and out["days_pending"] == 0
-        assert out["final"] is True
-        row = out["rows"][0]
-        assert (row["status"], row["compare_ok"], row["reason"]) == ("PASS", True, "ok")
-        assert row["decisions"] == 3 and row["allowed"] == 1 and row["blocked"] == 1
-        assert row["funnel"]["checked"] == 3 and row["funnel"]["admitted"] == 1
-        assert row["run_finished"] is not None and row["snapshot_complete"] is True
+            out = chain_compare.compare(session, DAY)
+            assert out["ok"] and out["status"] == "complete"
+            assert out["legacy"]["checked"] == 3
+            assert out["legacy"]["risk_allowed"] == out["legacy"]["risk_blocked"] == 1
     finally:
         _cleanup_day(engine, DAY)
         _wipe(engine)
 
 
-def test_window_fails_on_compare_diff(engine, chain_on):
+def test_extra_target_is_detected_by_the_snapshot_comparison(engine, chain_on):
     _wipe(engine)
     _cleanup_day(engine, DAY)
     _calendar(engine, DAY)
@@ -258,25 +246,23 @@ def test_window_fails_on_compare_diff(engine, chain_on):
                 )
             )
             session.commit()
-            out = chain_window.report(session, end=DAY, sessions=1, now=_at(DAY, 16, 30))
-        assert out["verdict"] == "FAIL"
-        assert out["rows"][0]["status"] == "FAIL"
-        assert "checked" in out["rows"][0]["diffs"]
+            out = chain_compare.compare(session, DAY)
+        assert not out["ok"]
+        assert "checked" in out["diffs"]
     finally:
         _cleanup_day(engine, DAY)
         _wipe(engine)
 
 
-def test_window_fails_without_snapshot(engine, chain_on):
+def test_comparison_rejects_missing_snapshot(engine, chain_on):
     _wipe(engine)
     _cleanup_day(engine, DAY)
     _calendar(engine, DAY)
     try:
         _seed_day(engine, DAY, snapshot=False)
         with Session(engine) as session:
-            out = chain_window.report(session, end=DAY, sessions=1, now=_at(DAY, 16, 30))
-        assert out["verdict"] == "FAIL"
-        assert out["rows"][0]["reason"] == "no_snapshot"
+            out = chain_compare.compare(session, DAY)
+        assert not out["ok"] and out["reason"] == "no_snapshot"
     finally:
         _cleanup_day(engine, DAY)
         _wipe(engine)
@@ -318,7 +304,7 @@ def _insert_snapshot_with_loss(engine, day: dt.date) -> None:
         session.commit()
 
 
-def test_window_fails_on_incomplete_snapshot(engine, chain_on):
+def test_incomplete_snapshot_stays_incomplete_when_run_finishes(engine, chain_on):
     _wipe(engine)
     _cleanup_day(engine, DAY)
     _calendar(engine, DAY)
@@ -326,16 +312,14 @@ def test_window_fails_on_incomplete_snapshot(engine, chain_on):
         run_id = _seed_day(engine, DAY, run_status="running", finished=False)
         _finish_run(engine, run_id, DAY)
         with Session(engine) as session:
-            out = chain_window.report(session, end=DAY, sessions=1, now=_at(DAY, 16, 30))
-        assert out["verdict"] == "FAIL"
-        assert out["rows"][0]["status"] == "FAIL"
-        assert out["rows"][0]["reason"] == "snapshot_incomplete"
+            snap = latest_snapshot(session, DAY)
+            assert snap.body["status"] == "incomplete"
     finally:
         _cleanup_day(engine, DAY)
         _wipe(engine)
 
 
-def test_window_fails_on_engineering_loss(engine, chain_on):
+def test_snapshot_api_preserves_engineering_loss(engine, chain_on):
     _wipe(engine)
     _cleanup_day(engine, DAY)
     _calendar(engine, DAY)
@@ -343,65 +327,16 @@ def test_window_fails_on_engineering_loss(engine, chain_on):
         _seed_day(engine, DAY)
         _insert_snapshot_with_loss(engine, DAY)
         with Session(engine) as session:
-            out = chain_window.report(session, end=DAY, sessions=1, now=_at(DAY, 16, 30))
-        assert out["verdict"] == "FAIL"
-        assert out["rows"][0]["status"] == "FAIL"
-        assert out["rows"][0]["reason"] == "engineering_loss"
-        assert out["rows"][0]["loss_total"] == 1
+            from qp.api.chain import chain_snapshot
+
+            out = chain_snapshot(date=DAY, db=session)
+            assert out["body"]["loss"]["universe_members_without_decision"] == 1
     finally:
         _cleanup_day(engine, DAY)
         _wipe(engine)
 
 
-def test_window_pending_before_eod(engine, chain_on):
-    _wipe(engine)
-    _cleanup_day(engine, DAY)
-    _calendar(engine, DAY)
-    try:
-        with Session(engine) as session:
-            out = chain_window.report(session, start=DAY, end=DAY, sessions=1, now=_at(DAY, 15, 0))
-        assert out["verdict"] == "IN_PROGRESS"
-        assert out["days_pending"] == 1 and out["days_pass"] == 0
-        assert out["rows"][0]["status"] == "PENDING"
-        assert out["rows"][0]["reason"] == "before_eod"
-    finally:
-        _cleanup_day(engine, DAY)
-        _wipe(engine)
-
-
-def test_window_running_after_eod_before_due(engine, chain_on):
-    _wipe(engine)
-    _cleanup_day(engine, DAY)
-    _calendar(engine, DAY)
-    try:
-        _seed_day(engine, DAY)
-        with Session(engine) as session:
-            out = chain_window.report(session, end=DAY, sessions=1, now=_at(DAY, 15, 40))
-        assert out["verdict"] == "IN_PROGRESS"
-        assert out["rows"][0]["status"] == "RUNNING"
-        assert out["rows"][0]["reason"] in {"awaiting_snapshot", "eod_window"}
-    finally:
-        _cleanup_day(engine, DAY)
-        _wipe(engine)
-
-
-def test_window_running_when_run_not_terminal(engine, chain_on):
-    _wipe(engine)
-    _cleanup_day(engine, DAY)
-    _calendar(engine, DAY)
-    try:
-        _seed_day(engine, DAY, run_status="running", finished=False)
-        with Session(engine) as session:
-            out = chain_window.report(session, end=DAY, sessions=1, now=_at(DAY, 16, 30))
-        assert out["verdict"] == "IN_PROGRESS"
-        assert out["rows"][0]["status"] == "RUNNING"
-        assert out["rows"][0]["reason"] == "run_running"
-    finally:
-        _cleanup_day(engine, DAY)
-        _wipe(engine)
-
-
-def test_window_terminal_partial_passes(engine, chain_on):
+def test_partial_run_can_be_compared(engine, chain_on):
     _wipe(engine)
     _cleanup_day(engine, DAY)
     _calendar(engine, DAY)
@@ -411,85 +346,32 @@ def test_window_terminal_partial_passes(engine, chain_on):
             run = session.get(EodRun, run_id)
             run.status = "partial"
             session.commit()
-            out = chain_window.report(session, end=DAY, sessions=1, now=_at(DAY, 16, 30))
-        assert out["verdict"] == "PASS"
-        assert out["rows"][0]["run_status"] == "partial"
+            assert chain_compare.compare(session, DAY)["ok"]
     finally:
         _cleanup_day(engine, DAY)
         _wipe(engine)
 
 
-def test_window_two_of_five_is_in_progress(engine, chain_on):
-    _wipe(engine)
-    _cleanup_day(engine, DAY)
-    _cleanup_day(engine, DAY2)
-    _calendar(engine, DAY)
-    try:
-        _seed_day(engine, DAY)
-        _seed_day(engine, DAY2)
-        with Session(engine) as session:
-            out = chain_window.report(session, end=DAY2, sessions=5, now=_at(DAY2, 16, 30))
-        assert out["verdict"] == "IN_PROGRESS"
-        assert out["final"] is False
-        assert out["days_total"] == 5
-        assert out["days_pass"] == 2
-        assert out["days_evaluated"] == 2
-        assert out["days_pending"] == 3
-        assert out["days_failed"] == 0
-        assert out["window_start"] == DAY.isoformat()
-        assert out["window_end"] == "2026-06-05"
-        assert [row["status"] for row in out["rows"]] == ["PASS", "PASS", "PENDING", "PENDING", "PENDING"]
-    finally:
-        _cleanup_day(engine, DAY)
-        _cleanup_day(engine, DAY2)
-        _wipe(engine)
-
-
-def test_cli_window_markdown_and_exit_codes(engine, chain_on, capsys):
+def test_chain_commands_and_routes_do_not_offer_daily_observation(capsys):
+    from qp.api.main import app
     from qp.cli import main
 
-    _wipe(engine)
-    _cleanup_day(engine, DAY)
-    _calendar(engine, DAY)
-    try:
-        _seed_day(engine, DAY)
-        code = main(
-            ["chain", "window", "--start", DAY.isoformat(), "--end", DAY.isoformat(), "--sessions", "1", "--markdown"]
-        )
-        out = capsys.readouterr().out
-        assert code == 0
-        assert "记录链影子窗口" in out and "| 日期 |" in out and "通过" in out
-        assert "已通过 1/1 个计划交易日" in out
-    finally:
-        _cleanup_day(engine, DAY)
-        _wipe(engine)
+    paths = set(app.openapi()["paths"])
+    assert "/api/signals/chain/window" not in paths
+    assert {"/api/signals/chain/snapshot", "/api/signals/chain/attribution"} <= paths
+    assert "signals.chain_window" not in JOBS
+    assert {"signals.chain_snapshot", "signals.acceptance", "signals.shadow_outcomes"} <= JOBS.keys()
+    with pytest.raises(SystemExit) as rejected:
+        main(["chain", "window"])
+    assert rejected.value.code == 2
+    assert "invalid choice" in capsys.readouterr().err
 
 
-def test_api_returns_window(engine, chain_on):
-    from fastapi.testclient import TestClient
+@pytest.mark.assets
+def test_chain_timer_is_retired_and_snapshot_and_acceptance_remain():
+    from pathlib import Path
 
-    from qp.api.main import app
-    from qp.auth.sessions import create_service_token
-
-    _wipe(engine)
-    _cleanup_day(engine, DAY)
-    _calendar(engine, DAY)
-    try:
-        _seed_day(engine, DAY)
-        with Session(engine) as session:
-            token = create_service_token(session, f"m12-window-{dt.datetime.now().timestamp()}", ["signals:read"])
-            session.commit()
-        client = TestClient(app, base_url="https://testserver")
-        response = client.get(
-            f"/api/signals/chain/window?start={DAY}&end={DAY}&sessions=1", headers={"authorization": f"Bearer {token}"}
-        )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["verdict"] == "PASS" and body["rows"][0]["date"] == DAY.isoformat()
-    finally:
-        _cleanup_day(engine, DAY)
-        _wipe(engine)
-
-
-def test_window_job_registered():
-    assert JOBS["signals.chain_window"].schedule_hint.startswith("Mon-Fri 16:12 CST")
+    units = Path(__file__).resolve().parents[2] / "deploy/systemd"
+    assert not (units / "qp-signals-chain-window.timer").exists()
+    assert (units / "qp-signals-chain-snapshot.timer").is_file()
+    assert (units / "qp-signals-acceptance.timer").is_file()

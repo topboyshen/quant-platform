@@ -17,7 +17,9 @@ from qp.api.signals import _pool_from_chain
 from qp.jobs import signals
 from qp.models.chain import ChainEligibility, ChainSnapshot
 from qp.models.market import TradingDay
-from qp.signals import chain, chain_compare, chain_window, eod
+from qp.signals import chain, chain_compare, eod, shadow
+from qp.signals.chain_base import scheduled_run
+from qp.signals.chain_snapshot import latest_snapshot
 from qp.signals.universe import Target
 
 
@@ -53,18 +55,13 @@ def test_newer_failed_timer_between_gate_and_publication_blocks_snapshot(ctx, mo
     assert not out["ok"]
 
 
-@pytest.mark.parametrize("reader", ["compare", "window"])
-def test_equal_counts_do_not_validate_a_snapshot_from_an_earlier_run(db, reader):
+def test_equal_counts_do_not_validate_a_snapshot_from_an_earlier_run(db):
     first = _batch(db)
     snap = chain.build_snapshot(db, business_date=DAY, now=first.finished_at)
     assert snap["body"]["eod_run_ids"] == [first.run_id]
     _batch(db, attempt=2)
-    if reader == "compare":
-        assert not chain_compare.compare(db, DAY)["ok"]
-    else:
-        report = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 17))
-        assert report["rows"][0]["run_attempt"] == 2
-        assert report["verdict"] == "FAIL"
+    assert scheduled_run(db, DAY).attempt_no == 2
+    assert not chain_compare.compare(db, DAY)["ok"]
 
 
 @pytest.mark.parametrize("when", [_at(DAY, 18), _at(DAY + ONE, 10)])
@@ -142,7 +139,6 @@ def test_unverifiable_snapshot_identity_cannot_pass_comparison(db, change):
     db.add(ChainSnapshot(**values))
     db.flush()
     assert not chain_compare.compare(db, DAY)["ok"]
-    assert chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 18))["verdict"] == "FAIL"
 
 
 def test_legacy_v2_snapshot_remains_readable_without_rewriting_its_digest(db):
@@ -343,32 +339,32 @@ def test_unsnapshotted_detail_agrees_with_listing_after_failed_retry(db):
     assert len(detail["attempts"]) == 2
 
 
-def test_window_cannot_pass_from_a_snapshot_generated_after_report_time(db):
+def test_snapshot_generated_after_cutoff_is_invisible(db):
     _batch(db)
     snap = chain.build_snapshot(db, business_date=DAY, now=_at(DAY, 18))
-    before = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 17))
-    assert before["verdict"] == "FAIL" and before["rows"][0]["snapshot_id"] is None
-    after = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 18))
-    assert after["verdict"] == "PASS" and after["rows"][0]["snapshot_id"] == snap["snapshot_id"]
+    assert latest_snapshot(db, DAY, generated_through=_at(DAY, 17)) is None
+    assert latest_snapshot(db, DAY, generated_through=_at(DAY, 18)).snapshot_id == snap["snapshot_id"]
 
 
-def test_window_does_not_replace_prior_evidence_with_a_future_rerun(db):
+def test_snapshot_comparison_does_not_replace_prior_evidence_with_a_future_rerun(db):
     _batch(db)
     snap = chain.build_snapshot(db, business_date=DAY, now=_at(DAY, 17))
     retry = _batch(db, attempt=2, finish=_at(DAY, 19), state="no_trigger")
     retry.started_at = _at(DAY, 18)
     db.flush()
-    replay = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 17))
-    assert replay["verdict"] == "PASS" and replay["rows"][0]["snapshot_id"] == snap["snapshot_id"]
-    during = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 18))
-    assert during["rows"][0]["status"] == "RUNNING"
-    assert during["rows"][0]["run_finished"] is None
+    visible = scheduled_run(db, DAY, started_through=_at(DAY, 17))
+    published = latest_snapshot(db, DAY, generated_through=_at(DAY, 17))
+    assert published.snapshot_id == snap["snapshot_id"]
+    assert chain_compare.compare_snapshot(db, published, visible)["ok"]
+    during = scheduled_run(db, DAY, started_through=_at(DAY, 18))
+    assert during.run_id == retry.run_id and during.finished_at > _at(DAY, 18)
+    assert not chain_compare.compare_snapshot(db, published, during)["ok"]
 
 
 def test_early_snapshot_collection_uses_only_collections_already_visible(db):
     import datetime as dt
 
-    from test_m12_chain_window import _seed_day
+    from test_chain_snapshot_comparison import _seed_day
 
     prior = _batch(db)
     _revise(db, prior, collected=_at(EXIT, 15) + dt.timedelta(minutes=45))
@@ -379,7 +375,7 @@ def test_early_snapshot_collection_uses_only_collections_already_visible(db):
     assert on_time["body"]["collection"]["matured"] == 1
 
 
-def test_window_excludes_future_shadow_samples_and_returns(db):
+def test_shadow_samples_and_returns_are_accounted_for_independently(db):
     from qp.models.signals import ShadowOutcome, ShadowSignal, TargetDecision
 
     run = _batch(db, state="blocked")
@@ -393,22 +389,22 @@ def test_window_excludes_future_shadow_samples_and_returns(db):
         source_run_id=run.run_id,
         recorded_at=_at(DAY, 18),
     )
+
+    def counts():
+        summary = shadow.summary(db)
+        return summary["samples"], summary["outcomes"]
+
+    assert counts() == (0, 0)
     db.add(sample)
     db.flush()
+    assert counts() == (1, 0)
     db.add(ShadowOutcome(shadow_id=sample.id, horizon_sessions=1, created_at=_at(DAY + ONE, 16)))
     db.flush()
-
-    def counts(now):
-        row = chain_window.report(db, start=DAY, end=now.date(), sessions=1, now=now)["rows"][0]
-        return row["shadow_samples"], row["shadow_outcomes"]
-
-    assert counts(_at(DAY, 17)) == (0, 0)
-    assert counts(_at(DAY, 19)) == (1, 0)
-    assert counts(_at(DAY + ONE, 17)) == (1, 1)
+    assert counts() == (1, 1)
 
 
 @pytest.mark.parametrize("has_timer", [False, True])
-def test_window_rejects_an_unbound_or_misattributed_manual_shadow(db, has_timer):
+def test_summary_rejects_an_unbound_or_misattributed_manual_shadow(db, has_timer):
     from qp.models.signals import ShadowSignal, TargetDecision
 
     timer = _batch(db) if has_timer else None
@@ -425,13 +421,4 @@ def test_window_rejects_an_unbound_or_misattributed_manual_shadow(db, has_timer)
         )
     )
     db.flush()
-    row = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=_at(DAY, 18))["rows"][0]
-    assert row["shadow_samples"] == 0
-
-
-def test_window_during_unfinished_attempt_reports_running_before_due_time(db):
-    _batch(db, finish=_at(DAY, 17))
-    now = _at(DAY, 16).replace(minute=5)
-    row = chain_window.report(db, start=DAY, end=DAY, sessions=1, now=now)["rows"][0]
-    assert row["run_status"] == "running"
-    assert row["reason"] == "run_running"
+    assert shadow.summary(db)["samples"] == 0
