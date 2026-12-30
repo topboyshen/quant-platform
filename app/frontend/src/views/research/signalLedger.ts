@@ -1,3 +1,5 @@
+import type { Valuation } from './ledgerValuation'
+
 export interface Leg {
   price: number; fill: number; shares: number; amount: number; fee: number; slippage: number
 }
@@ -14,6 +16,7 @@ export interface LedgerRow {
 }
 export interface Ledger {
   as_of: string
+  valuation?: Valuation | null
   coverage: { first_day: string | null; last_day: string | null; runs: number; incomplete_runs: number; invalid_sources: number }
   rules: {
     capital: number; notional: number; lot_size: number; horizon: number; commission_rate: number

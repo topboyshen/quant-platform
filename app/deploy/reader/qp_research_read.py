@@ -351,10 +351,12 @@ def session_view(request: Request) -> JSONResponse:
 
 def ledger(db: Session, now: dt.datetime) -> dict[str, Any]:
     # A missing ledger dependency during an upgrade must not affect /session.
-    from qp.signals.account_ledger import build_ledger
-    from qp.signals.ledger_source import read_ledger_source
+    from qp.signals.valuation import account_inputs, value_account
 
-    return build_ledger(read_ledger_source(db, now=now), now=now)
+    result, window = account_inputs(db, now)
+    if window is not None:
+        result["valuation"] = value_account(result, window, now=now)
+    return result
 
 
 @app.get("/ledger")

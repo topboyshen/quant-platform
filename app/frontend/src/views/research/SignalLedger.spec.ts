@@ -1,7 +1,10 @@
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { api } from '../../api/client'
+import { useRouter, useRoute } from 'vue-router'
+import { api, ApiError } from '../../api/client'
+import { setAuthed } from '../../router'
 import { fields, receipts } from './ledgerReceipts'
+import { readValuation, type Valuation } from './ledgerValuation'
 import { gain } from './resultLibrary'
 import { readLedger, type Ledger, type LedgerRow } from './signalLedger'
 import SignalLedger from './SignalLedger.vue'
@@ -11,6 +14,7 @@ vi.mock('../../router', () => ({ setAuthed: vi.fn() }))
 vi.mock('vue-router', () => ({ useRoute: vi.fn(), useRouter: vi.fn() }))
 enableAutoUnmount(afterEach)
 beforeEach(() => { vi.mocked(api).mockReset() })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 const event = '510880:weekly_macd_golden_cross:2025-02-06'
 function leg(price: number, sale: boolean) {
@@ -95,7 +99,7 @@ it('requires both expense assumptions, keeps account cash independent and clears
   expect(view.find('[data-testid=simulation]').exists()).toBe(false)
 })
 
-it('shows paid buy costs once and traces repeats to the still open position', async () => {
+function holding() {
   const data = sample()
   const r = data.rows[1]
   const cost = r.buy!.amount + r.buy!.fee
@@ -106,7 +110,11 @@ it('shows paid buy costs once and traces repeats to the still open position', as
   Object.assign(data.counts, { settled: 0, holding: 1 })
   data.account = { cash: 300000 - cost, open_cost: cost, reserved: 0, gross: 0, fees: 0, slippage: 0, net: 0,
     complete: true, matched: 0, benchmark_net: null, excess: null }
-  const view = await page(data)
+  return data
+}
+
+it('shows paid buy costs once and traces repeats to the still open position', async () => {
+  const view = await page(holding())
   const banner = view.get('[data-testid=simulation]').text()
   expect(banner).toContain('暂无结算')
   expect(banner).toContain('本期 2 条提醒，其中新增 1 个信号、重复 1 条')
@@ -256,4 +264,213 @@ it('invalidates file reads in progress when leaving the page', async () => {
   finish(csv)
   await flushPromises()
   expect(view.text()).toContain('尚无实盘盈亏')
+})
+
+const stamp = (time: string) => '2025-02-10T' + time + '+08:00'
+const portfolio = '/market/portfolio', ledgerPath = '/research-library/ledger.json'
+function snapshot(live = true) {
+  const data = holding(), previous = '2025-02-07', today = '2025-02-10'
+  data.as_of = stamp('10:00:00')
+  data.coverage.last_day = previous
+  const price = live ? .99 : 1.01, value = 99900 * price, floating = value - data.account.open_cost
+  const sale = leg(price, true), after = sale.amount - sale.fee - data.account.open_cost
+  const peak = data.account.cash + 99900 * 1.01, equity = data.account.cash + value
+  const basis = live ? today : previous
+  const valuation: Valuation = {
+    as_of: data.as_of, mode: live ? 'live' : 'close', phase: 'trading', basis_day: basis, issues: [],
+    refresh_at: live ? stamp('10:01:00') : data.as_of, expires_at: live ? stamp('10:01:45') : null,
+    market_value: value, floating, equity, pnl: floating, liquidation_pnl: after,
+    series: [{ day: previous, equity: peak }],
+    maximum: { peak, peak_day: previous, trough: peak, trough_day: previous, amount: 0, ratio: 0 },
+    drawdown: { peak, peak_day: previous, trough: equity, trough_day: basis, amount: peak - equity, ratio: (peak - equity) / peak },
+    positions: [{
+      event_id: event, alert: 'planned', remaining: 18, message: '距计划退出还有 18 个交易日',
+      at: live ? stamp('09:59:45') : previous + 'T15:00:00+08:00',
+      source: live ? 'tencent' : 'eod', run_id: live ? null : 2, outcome_uid: live ? null : 'o1',
+      price, value, floating, liquidation_pnl: after,
+    }],
+  }
+  return { ...data, valuation }
+}
+
+function clock() {
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] })
+  return vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+}
+
+it('reconciles each open event, hypothetical sale, session, source timestamp and both drawdowns', () => {
+  for (const live of [true, false]) {
+    const data = snapshot(live)
+    expect(readValuation(readLedger(data))).toBe(data.valuation)
+  }
+  for (const corrupt of [
+    (v: Valuation) => { v.positions.length = 0 },
+    (v: Valuation) => v.positions.push(v.positions[0]),
+    (v: Valuation) => v.positions[0].at = stamp('09:58:00'),
+    (v: Valuation) => v.positions[0].at = stamp('10:00:01'),
+    (v: Valuation) => v.positions[0].remaining = 1,
+    (v: Valuation) => v.positions[0].value! += .01,
+    (v: Valuation) => v.positions[0].liquidation_pnl! += .01,
+    (v: Valuation) => v.phase = 'lunch',
+    (v: Valuation) => v.mode = 'close',
+    (v: Valuation) => v.expires_at = null,
+    (v: Valuation) => v.expires_at = stamp('10:01:46'),
+    (v: Valuation) => v.market_value! += .01,
+    (v: Valuation) => v.pnl! += .01,
+    (v: Valuation) => v.liquidation_pnl! += .01,
+    (v: Valuation) => v.drawdown!.amount += .01,
+    (v: Valuation) => v.drawdown!.peak_day = null,
+    (v: Valuation) => v.maximum!.ratio += .01,
+    (v: Valuation) => v.series[0].equity = null,
+  ]) {
+    const data = snapshot()
+    corrupt(data.valuation)
+    expect(() => readValuation(data)).toThrow()
+  }
+})
+
+it('compares live to prior close, links exits to original buys and preserves local receipts on polling', async () => {
+  clock()
+  const view = await page(snapshot(false))
+  expect(view.get('[data-testid=valuation]').text()).toContain('前收盘参考，非盘中价')
+  expect(view.get('[data-testid=position]').text()).toContain('同日高精度收盘价')
+  const [cash] = view.findAll('.costs input')
+  await cash.setValue('100')
+  const input = view.get('input[type=file]')
+  const contents = fields + '\n' + buy
+  Object.defineProperty(input.element, 'files', { value: [{ text: async () => contents, size: contents.length }] })
+  await input.trigger('change')
+  await flushPromises()
+  const latest = snapshot()
+  vi.mocked(api).mockResolvedValueOnce(latest)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(vi.mocked(api).mock.calls.map(a => a[0])).toEqual([ledgerPath, portfolio])
+  expect(view.get('[data-testid=valuation]').text()).toContain('盘中估值')
+  expect(view.get('[data-testid=valuation]').text()).toContain(gain(latest.valuation.liquidation_pnl!))
+  expect(view.get('[data-testid=drawdown]').text()).toContain('1,998.00 元')
+  expect(view.get('[data-testid=position]').text()).toContain('剩 18 个交易日')
+  expect(view.get('[data-testid=position]').text()).toContain(gain(latest.valuation.floating!))
+  expect(view.text()).toContain('持有 100 份')
+  expect((cash.element as HTMLInputElement).value).toBe('100')
+  await view.get('[data-testid=position] button').trigger('click')
+  expect(view.findAll('.entry')).toHaveLength(1)
+  expect(view.get('.entry[open]').text()).toContain(event)
+  vi.mocked(api).mockRejectedValueOnce(new Error('offline'))
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(view.get('[role=alert]').text()).toContain('估值已失效')
+  expect(view.find('[data-testid=valuation]').exists()).toBe(false)
+  expect(view.text()).toContain('持有 100 份')
+  expect(view.get('[data-testid=positions]').text()).toContain('2025-03-06')
+})
+
+it('keeps due reminders without price or equity and never fills a gap in the closing history', async () => {
+  const data = snapshot(false), v = data.valuation
+  data.rows[1].expected_exit = '2025-02-10'
+  Object.assign(v.positions[0], { at: null, source: null, run_id: null, outcome_uid: null, price: null, value: null,
+    floating: null, liquidation_pnl: null, alert: 'today', remaining: 0, message: '计划今天收盘退出' })
+  Object.assign(v, { mode: 'unavailable', market_value: null, floating: null, equity: null, pnl: null, liquidation_pnl: null,
+    maximum: null, drawdown: null, refresh_at: null })
+  v.series[0].equity = null
+  const view = await page(data)
+  expect(view.get('[data-alert=today]').text()).toContain('今日到期')
+  expect(view.get('[data-testid=position]').text()).toContain('暂无报价')
+  expect(view.get('[data-testid=drawdown]').text()).toContain('暂不能计算')
+  expect(view.get('.history').text()).toContain('缺少可用估值')
+  expect(view.findAll('[data-testid=valuation] .pub-summary strong').map(el => el.text()))
+    .toEqual(['待核对', '待核对', '待核对', '待核对'])
+})
+
+it.each([false, true])('expires single quotes even with incomplete account coverage (%s)', async incomplete => {
+  clock()
+  const data = snapshot()
+  data.valuation.refresh_at = null
+  if (incomplete) {
+    data.coverage.incomplete_runs = 1
+    data.account.complete = false
+    Object.assign(data.valuation, { mode: 'unavailable', equity: null, market_value: null, floating: null, pnl: null,
+      liquidation_pnl: null, drawdown: null, maximum: null })
+    data.valuation.series[0].equity = null
+  }
+  const view = await page(data)
+  expect(view.get('[data-testid=position]').text()).toContain('0.99 元')
+  await vi.advanceTimersByTimeAsync(105_000)
+  expect(view.get('[role=alert]').text()).toContain('盘中报价已过期')
+  expect(view.get('[data-testid=position]').text()).toContain('暂无报价')
+  expect(view.get('[data-testid=positions]').text()).toContain('2025-02-10 10:00:00')
+  expect(view.get('[data-testid=positions]').text()).toContain('2025-03-06')
+  expect(api).toHaveBeenCalledTimes(1)
+})
+
+it('recovers missing or invalid marks with bounded read-only retries, then stops on unmount', async () => {
+  clock()
+  const view = await page(holding())
+  const data = snapshot(false)
+  data.as_of = data.valuation.as_of = stamp('16:00:01')
+  data.valuation.phase = 'closed'
+  data.valuation.refresh_at = null
+  const broken = structuredClone(data)
+  broken.valuation.equity! += 50
+  vi.mocked(api).mockResolvedValueOnce(broken).mockResolvedValueOnce(data)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(view.get('[role=alert]').text()).toContain('估值未核平')
+  expect(view.find('[data-testid=simulation]').exists()).toBe(true)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(view.get('[data-testid=valuation]').text()).toContain('收盘参考')
+  view.unmount()
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(vi.mocked(api).mock.calls.map(a => a[0])).toEqual([ledgerPath, ledgerPath, ledgerPath])
+})
+
+it('aborts a hidden request, checks the schedule on return and ignores a superseded response', async () => {
+  const hidden = clock()
+  const view = await page(snapshot(false))
+  let finish!: (v: Ledger) => void
+  vi.mocked(api).mockReturnValueOnce(new Promise<Ledger>(resolve => { finish = resolve }))
+  await vi.advanceTimersByTimeAsync(0)
+  const signal = vi.mocked(api).mock.calls[1][1]!.signal!
+  hidden.mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  expect(signal.aborted).toBe(true)
+  await vi.advanceTimersByTimeAsync(180_000)
+  expect(api).toHaveBeenCalledTimes(2)
+  const lunch = snapshot(false)
+  lunch.as_of = lunch.valuation.as_of = stamp('12:00:00')
+  lunch.valuation.phase = 'lunch'
+  lunch.valuation.refresh_at = stamp('13:00:00')
+  vi.mocked(api).mockResolvedValueOnce(lunch)
+  hidden.mockReturnValue(false)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await flushPromises()
+  finish(snapshot())
+  await flushPromises()
+  expect(view.get('[data-testid=valuation]').text()).toContain('午间休市')
+  await vi.advanceTimersByTimeAsync(3_599_000)
+  expect(vi.mocked(api).mock.calls.map(a => a[0])).toEqual([ledgerPath, portfolio, ledgerPath])
+})
+
+it('disables all quote and retry requests for the standalone report', async () => {
+  clock()
+  const marker = document.createElement('script')
+  marker.id = 'positions'
+  document.body.appendChild(marker)
+  try {
+    const view = await page(snapshot(false))
+    expect(view.get('[data-testid=valuation]').text()).toContain('离线快照')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(api).toHaveBeenCalledTimes(1)
+  } finally { marker.remove() }
+})
+
+it('clears account data and redirects to login when authorization expires during a poll', async () => {
+  clock()
+  const replace = vi.fn()
+  vi.mocked(useRouter).mockReturnValue({ replace } as unknown as ReturnType<typeof useRouter>)
+  vi.mocked(useRoute).mockReturnValue({ fullPath: '/research/ledger' } as ReturnType<typeof useRoute>)
+  const view = await page(snapshot(false))
+  vi.mocked(api).mockRejectedValueOnce(Object.assign(new ApiError(401, 'login'), { status: 401 }))
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(setAuthed).toHaveBeenCalledWith(false)
+  expect(replace).toHaveBeenCalledWith({ name: 'login', query: { redirect: '/research/ledger' } })
+  expect(view.find('[data-testid=simulation]').exists()).toBe(false)
+  expect(api).toHaveBeenCalledTimes(2)
 })

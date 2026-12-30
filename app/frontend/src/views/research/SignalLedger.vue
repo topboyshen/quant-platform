@@ -1,17 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { api, ApiError } from '../../api/client'
-import { setAuthed } from '../../router'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import LedgerLine from './LedgerLine.vue'
 import LedgerReceipts from './LedgerReceipts.vue'
+import LedgerValuation from './LedgerValuation.vue'
 import { gain, money } from './resultLibrary'
-import { readLedger, states, type Ledger } from './signalLedger'
+import { states } from './signalLedger'
+import { useLedgerFeed } from './useLedgerFeed'
 import './publication.css'
 
-const route = useRoute(), router = useRouter()
-const result = shallowRef<Ledger>()
-const busy = ref(false), error = ref('')
+const { result, valuation, offline, busy, error, warning, load } = useLedgerFeed()
 const account = computed(() => result.value?.account)
 const rules = computed(() => result.value?.rules)
 const openCosts = computed(() => {
@@ -37,50 +34,36 @@ const entries = computed(() => {
 const cash = ref(''), time = ref('')
 const extra = computed(() => [cash.value, time.value].every(s => /^\d{1,8}(\.\d{1,2})?$/.test(s))
   ? Number(cash.value) + Number(time.value) : null)
-let request: AbortController | undefined
-async function load() {
-  if (busy.value) return
-  busy.value = true
-  error.value = ''
-  result.value = undefined
-  cash.value = time.value = ''
-  limit.value = 20
-  request = new AbortController()
-  try {
-    const ledger = await api<Ledger>('/research-library/ledger.json', {
-      signal: request.signal, cache: 'no-store', redirect: 'error',
-    })
-    if (!request.signal.aborted) result.value = readLedger(ledger)
-  } catch (e) {
-    if (request.signal.aborted) return
-    if (e instanceof ApiError && e.status === 401) {
-      setAuthed(false)
-      await router.replace({ name: 'login', query: { redirect: route.fullPath } })
-    } else error.value = '暂时无法读取或核对账本。请稍后刷新，仍可单独查看最新信号。'
-  } finally {
-    busy.value = false
-  }
+const records = ref<HTMLElement>()
+async function trace(event: string) {
+  search.value = event
+  filter.value = 'holding'
+  await nextTick()
+  const entry = records.value?.querySelector<HTMLDetailsElement>('details.entry')
+  if (!entry) return
+  entry.open = true
+  entry.querySelector('summary')?.focus()
+  entry.scrollIntoView?.({ block: 'start' })
 }
 onMounted(() => {
   document.querySelector('.n-layout-scroll-container')?.scrollTo?.(0, 0)
-  void load()
 })
-onBeforeUnmount(() => request?.abort())
 </script>
 
 <template>
   <main class="qp-publication ledger">
     <div class="pub-row">
       <h1>信号账本</h1>
-      <div class="pub-links">
+      <div v-if="!offline" class="pub-links">
         <router-link to="/research/next">查看最新信号 →</router-link>
         <button type="button" :disabled="busy" @click="load">刷新账本</button>
       </div>
     </div>
-    <p v-if="busy" class="pub-state" role="status">正在核对信号与模拟账户…</p>
+    <p v-if="busy && !result" class="pub-state" role="status">正在核对信号与模拟账户…</p>
     <p v-else-if="error" class="pub-state" role="alert">{{ error }}</p>
     <template v-else-if="result && account && rules">
-      <section class="pub-banner" data-testid="simulation">
+      <LedgerValuation :ledger="result" :marks="valuation" :warning="warning" :busy="busy" :offline="offline" @trace="trace" />
+      <section class="pub-panel settlement" data-testid="simulation">
         <div class="pub-row">
           <h2>ETF 模拟账户 · 本金 {{ money(rules.capital) }} 元</h2>
           <span>{{ result.coverage.first_day || '暂无记录' }} {{ result.coverage.last_day ? '至 ' + result.coverage.last_day : '' }}</span>
@@ -90,7 +73,7 @@ onBeforeUnmount(() => request?.abort())
         <p v-if="result.rows.length" class="activity">本期 {{ result.rows.length }} 条提醒，其中新增 {{ result.counts.new }} 个信号、重复 {{ result.counts.repeat }} 条。未成交 {{ result.counts.unfilled }} 笔，已结算 {{ result.counts.settled }} 笔。</p>
         <div class="pub-summary">
           <div>已结算净盈亏（元）
-            <strong v-if="result.counts.settled" :class="account.net >= 0 ? 'pub-plus' : 'pub-minus'">{{ gain(account.net) }}</strong>
+            <strong v-if="result.counts.settled" :class="account.net >= 0 ? 'pub-profit' : 'pub-loss'">{{ gain(account.net) }}</strong>
             <strong v-else>暂无结算</strong>
           </div>
           <div>可用现金（元）<strong>{{ money(account.cash) }}</strong></div>
@@ -105,7 +88,7 @@ onBeforeUnmount(() => request?.abort())
             同期买入 {{ rules.benchmark_code }} 净盈亏 {{ gain(account.benchmark_net) }} 元，模拟信号相差 {{ gain(account.excess) }} 元。
           </p>
           <p v-else-if="result.counts.settled">仅 {{ account.matched }} / {{ result.counts.settled }} 笔有同期对照，暂不合计差额。</p>
-          <p>可用现金 ＋ 持仓成本 ＋ 暂留资金 ＝ 本金 ＋ 已结算净盈亏。未计算浮动盈亏和个人开支。</p>
+          <p>可用现金 ＋ 持仓成本 ＋ 暂留资金 ＝ 本金 ＋ 已结算净盈亏。此处按持仓成本记账，不含浮动盈亏和个人开支。</p>
         </div>
       </section>
 
@@ -123,7 +106,7 @@ onBeforeUnmount(() => request?.abort())
           </details>
           <details>
             <summary>扣除个人开支后还剩多少？{{ extra === null ? '（待填写）' : '' }}</summary>
-            <p>仅试算本区间合计开支，不改变模拟账户。未填项待核算，无开支请填 0。刷新后清除。</p>
+            <p>仅试算本区间合计开支，不改变模拟账户。未填项待核算，无开支请填 0。重新加载网页后清除。</p>
             <div class="pub-links costs">
               <label>现金开支（元）<input v-model.trim="cash" inputmode="decimal" autocomplete="off"></label>
               <label>时间折价（元）<input v-model.trim="time" inputmode="decimal" autocomplete="off"></label>
@@ -136,7 +119,7 @@ onBeforeUnmount(() => request?.abort())
         <LedgerReceipts :ledger="result" />
       </div>
 
-      <section class="pub-panel records">
+      <section ref="records" class="pub-panel records">
         <div class="pub-row">
           <h2>逐笔明细</h2>
           <input v-model="search" type="search" aria-label="筛选明细" placeholder="代码、名称或事件编号">
@@ -159,8 +142,10 @@ onBeforeUnmount(() => request?.abort())
 
 <style scoped>
 .ledger { overflow-wrap:anywhere }
-.pub-banner .activity { color:white; font-size:15px }
-.pub-banner .pub-status { color:#704907; font-weight:550 }
+.settlement .activity,.settlement .pub-summary,.settlement .pub-summary strong { color:var(--ink) }
+.settlement .pub-summary .pub-profit { color:var(--accent) }
+.settlement .pub-summary .pub-loss { color:#a5492e }
+.settlement .pub-status { color:#704907 }
 input { padding:7px 10px; border:1px solid #bfd0d8; border-radius:7px; font-size:16px; color:var(--ink); max-width:100% }
 .costs { margin-top:10px }
 .costs label { display:grid; gap:4px; max-width:100% }
