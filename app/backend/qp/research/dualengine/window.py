@@ -7,6 +7,8 @@ from typing import Any
 
 from .common import (
     REQUIRED_NATURAL_DAYS,
+    WINDOW_FINGERPRINT,
+    WINDOW_START,
     now_cst,
     parse_date_text,
     validate_trigger,
@@ -14,7 +16,8 @@ from .common import (
 from .errors import DualEngineInputError
 from .store import LEGACY_PROVENANCE_DAY, ObservationStore
 
-_NATURAL_CLOCK_CODES = {
+_NATURAL_EVIDENCE_CODES = {
+    "engine_version_changed",
     "natural_after_close_required",
     "natural_wrong_day",
     "natural_claim_missing",
@@ -183,7 +186,9 @@ def evaluate_window(
         params = record["parameters"]
         day_errors: list[str] = []
         verification = record["verification"]
-        specific = [item["code"] for item in verification.get("errors", []) if item.get("code") in _NATURAL_CLOCK_CODES]
+        specific = [
+            item["code"] for item in verification.get("errors", []) if item.get("code") in _NATURAL_EVIDENCE_CODES
+        ]
         day_errors.extend(specific)
         if not verification["ok"] and "invalid_observation" not in day_errors:
             day_errors.append("invalid_observation")
@@ -202,9 +207,9 @@ def evaluate_window(
             continue
         record_fp = (params.get("engine") or {}).get("fingerprint_sha256")
         record_dataset_start = ((params.get("dataset") or {}).get("research_window") or {}).get("start")
-        if engine_fp is None:
-            engine_fp = record_fp
-        elif record_fp != engine_fp:
+        if (start_day == WINDOW_START and record_fp != WINDOW_FINGERPRINT) or (
+            engine_fp is not None and record_fp != engine_fp
+        ):
             failed_days.append(
                 {
                     "date": day.isoformat(),
@@ -213,6 +218,8 @@ def evaluate_window(
                 }
             )
             continue
+        if engine_fp is None:
+            engine_fp = record_fp
         if dataset_start is None:
             dataset_start = record_dataset_start
         elif record_dataset_start != dataset_start:

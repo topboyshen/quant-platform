@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import importlib
 import json
 import math
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -272,32 +274,97 @@ def _backend_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
-def engine_fingerprint() -> dict[str, Any]:
-    """Hash the independent validation engine sources and return-convention version."""
+# The installed window checker uses the no-argument API. It must keep
+# reporting the engine for this protocol, even when run after the window.
+WINDOW_START = dt.date(2026, 12, 23)
+WINDOW_END = dt.date(2027, 1, 6)
+WINDOW_FINGERPRINT = "16192f48780c9b8a25e4ec11fdcee4ac43959e5f0ec97a1e1260c4b8a52809e8"
+WINDOW_PACKAGE = "qp.research.dualengine.validation_20261223"
+CURRENT_PACKAGE = "qp.research.validation"
 
-    backend = _backend_root()
-    validation_dir = backend / "qp" / "research" / "validation"
-    files = sorted(validation_dir.glob("*.py"))
-    return_convention = backend / "qp" / "signals" / "return_convention.py"
-    if not return_convention.is_file():
-        raise DualEngineInputError("return_convention.py is unavailable for engine fingerprint")
-    modules = {
-        str(path.relative_to(backend)): sha256_file(path) for path in [*files, return_convention] if path.is_file()
-    }
-    legacy: dict[str, str] = {}
+
+def window_engine(observed_on: dt.date, trigger: str) -> bool:
+    return trigger == "natural" and WINDOW_START <= observed_on <= WINDOW_END
+
+
+def validation_package(*, frozen: bool) -> ModuleType:
+    """Only local, versioned packages can supply the observation implementation."""
     try:
-        from qp.research.validation.common import engine_version_hashes
+        if frozen:
+            return importlib.import_module(WINDOW_PACKAGE)
+        from qp.research import validation
 
-        legacy = dict(engine_version_hashes())
-    except Exception:
-        # The runner will report a concrete engine error if legacy scripts are missing.
-        legacy = {}
+        return validation
+    except (ImportError, SyntaxError) as exc:
+        raise DualEngineInputError(f"cannot import validation package: {exc}") from exc
+
+
+def engine_fingerprint(*, observed_on: dt.date = WINDOW_START, trigger: str = "natural") -> dict[str, Any]:
+    """Hash the selected implementation, preserving v1's logical file names.
+
+    The deployment checker calls without arguments for the original window.
+    Writers always supply both the dataset date and the execution trigger.
+    """
+    frozen = window_engine(observed_on, validate_trigger(trigger))
+    backend = _backend_root()
+    name = WINDOW_PACKAGE if frozen else CURRENT_PACKAGE
+    directory = backend.joinpath(*name.split("."))
+    convention = backend / "qp" / "signals" / "return_convention.py"
+    try:
+        files = sorted(directory.glob("*.py"))
+        if not files or not convention.is_file():
+            raise DualEngineInputError("missing validation sources or return_convention.py")
+        modules = {f"qp/research/validation/{path.name}": sha256_file(path) for path in files}
+        modules["qp/signals/return_convention.py"] = sha256_file(convention)
+        package = validation_package(frozen=frozen)
+        if Path(package.__file__ or "").resolve() != directory / "__init__.py":
+            raise DualEngineInputError("validation package loaded from a different installation")
+        try:
+            legacy = dict(package.common.engine_version_hashes())
+        except package.ValidationEngineError as exc:
+            raise DualEngineInputError(f"missing legacy research scripts: {exc}") from exc
+    except DualEngineInputError:
+        raise
+    except (OSError, ValueError, AttributeError, RuntimeError) as exc:
+        raise DualEngineInputError(f"cannot resolve validation sources: {exc}") from exc
     material = {
         "return_convention": RETURN_CONVENTION_VERSION,
         "modules": modules,
         "legacy_engines": legacy,
     }
-    return {
-        **material,
-        "fingerprint_sha256": sha256_bytes(canonical_json_bytes(material)),
-    }
+    digest = sha256_bytes(canonical_json_bytes(material))
+    if frozen and digest != WINDOW_FINGERPRINT:
+        raise DualEngineInputError(f"natural window engine changed: {digest}, expected {WINDOW_FINGERPRINT}")
+    return {**material, "fingerprint_sha256": digest}
+
+
+def verify_window_imports(package: ModuleType, engine: Mapping[str, Any]) -> None:
+    """Reject shadowed modules before claiming the one allowed natural attempt."""
+    try:
+        scripts = package.common.research_modules()
+        if scripts.keys() != engine["legacy_engines"].keys():
+            raise DualEngineInputError("incomplete legacy research imports")
+        for name, module in scripts.items():
+            if sha256_file(Path(module.__file__)) != engine["legacy_engines"][name]:
+                raise DualEngineInputError(f"unexpected research script for {name}")
+        directory = _backend_root().joinpath(*WINDOW_PACKAGE.split("."))
+        for name in (
+            "common",
+            "expected",
+            "parameters",
+            "runner",
+            "runner_c13",
+            "python_engine",
+            "python_c13",
+            "sql_c3",
+            "sql_c13",
+            "compare",
+        ):
+            module = getattr(package, name)
+            path = Path(module.__file__).resolve()
+            if path != directory / f"{name}.py" or (
+                sha256_file(path) != engine["modules"][f"qp/research/validation/{name}.py"]
+            ):
+                raise DualEngineInputError(f"unexpected source for {name}")
+    except (ImportError, KeyError, OSError, TypeError, AttributeError) as exc:
+        raise DualEngineInputError(f"incomplete natural window implementation: {exc}") from exc

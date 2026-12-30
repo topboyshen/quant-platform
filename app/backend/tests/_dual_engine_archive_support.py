@@ -19,10 +19,11 @@ from qp.research.dualengine.common import (
     OBSERVATION_FORMAT,
     OBSERVATION_SCHEMA_VERSION,
     REPORT_SUMMARY_FIELDS,
+    WINDOW_FINGERPRINT,
     engine_fingerprint,
+    validation_package,
 )
 from qp.research.freeze import ExperimentStore
-from qp.research.validation import run_c3_reconciliation, run_c13_reconciliation
 
 
 @pytest.fixture(scope="session", name="write_observation")
@@ -30,9 +31,10 @@ def observation_writer(tmp_path_factory):
     inputs = tmp_path_factory.mktemp("dual-engine-evidence")
 
     @cache
-    def real_reports(start, day, supplied):
+    def real_reports(start, day, supplied, use_snapshot):
         dataset = supplied or build_c13_dataset(inputs, start=start, end=day, subdir=f"{start}-{day}")["dataset"]
-        reports = {"c3": run_c3_reconciliation(dataset), "c13": run_c13_reconciliation(dataset)}
+        package = validation_package(frozen=use_snapshot)
+        reports = {"c3": package.run_c3_reconciliation(dataset), "c13": package.run_c13_reconciliation(dataset)}
         assert all(report["summary"]["accepted"] for report in reports.values())
         return dataset, reports
 
@@ -49,8 +51,10 @@ def observation_writer(tmp_path_factory):
         mutate=None,
         frozen=None,
     ) -> dict:
-        dataset, originals = real_reports(dataset_start, day, frozen)
-        engine = engine or engine_fingerprint()
+        engine = engine or engine_fingerprint(observed_on=day, trigger=trigger)
+        dataset, originals = real_reports(
+            dataset_start, day, frozen, engine.get("fingerprint_sha256") == WINDOW_FINGERPRINT
+        )
         executed = executed_at or dt.datetime.combine(day, dt.time(18, 30, 30), tzinfo=CST)
         provenance = make_provenance(day) if trigger == "natural" else None
         if trigger == "natural":

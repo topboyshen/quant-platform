@@ -12,7 +12,6 @@ from typing import Any
 from qp.research.experiments.common import ensure_root_dir
 from qp.research.freeze import FrozenDataset, open_frozen_dataset
 from qp.research.freeze.errors import FreezeError
-from qp.research.validation import run_c3_reconciliation, run_c13_reconciliation
 
 from .common import (
     CST,
@@ -31,6 +30,9 @@ from .common import (
     strict_json_dumps,
     validate_json_value,
     validate_trigger,
+    validation_package,
+    verify_window_imports,
+    window_engine,
 )
 from .errors import DualEngineError, DualEngineInputError
 from .evidence import verify_report_evidence
@@ -136,6 +138,14 @@ def run_observation(
             raise DualEngineInputError(f"invalid natural schedule provenance: {detail}")
         verified_provenance = dict(schedule_provenance)
 
+    # Check the exact source set before any root, anchor or daily claim is
+    # created. A bad release must not consume the one natural attempt.
+    engine = engine_fingerprint(observed_on=target_day, trigger=trigger)
+    frozen = window_engine(target_day, trigger)
+    package = validation_package(frozen=frozen)
+    if frozen:
+        verify_window_imports(package, engine)
+
     try:
         ensure_root_dir(Path(root))
     except Exception as exc:
@@ -149,7 +159,6 @@ def run_observation(
             schedule_provenance=schedule_provenance,
         )
 
-    engine = engine_fingerprint()
     dataset_info = _dataset_info(handle, window_start, window_end)
     temp_dir = Path(tempfile.mkdtemp(prefix="qp-dual-reports-"))
     infos: dict[str, dict[str, Any] | None] = {"c3": None, "c13": None}
@@ -157,8 +166,8 @@ def run_observation(
     errors: list[str] = []
     try:
         for key, func, expected_case in (
-            ("c3", run_c3_reconciliation, EXPECTED_CASES["c3"]),
-            ("c13", run_c13_reconciliation, EXPECTED_CASES["c13"]),
+            ("c3", package.run_c3_reconciliation, EXPECTED_CASES["c3"]),
+            ("c13", package.run_c13_reconciliation, EXPECTED_CASES["c13"]),
         ):
             try:
                 report = func(handle)
@@ -178,7 +187,7 @@ def run_observation(
                 if not _report_matches_dataset(report, dataset_info):
                     raise ValueError("reconciliation report dataset does not match frozen input")
                 if summary["accepted"]:
-                    verify_report_evidence(handle, key, report)
+                    verify_report_evidence(handle, key, report, package=package)
                 filename = f"{key}_report.json"
                 report_path = temp_dir / filename
                 payload = (strict_json_dumps(report, indent=2) + "\n").encode("utf-8")
