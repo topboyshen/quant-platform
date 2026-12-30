@@ -1516,13 +1516,13 @@ def run_current_day(run_id, started_monotonic):
     snapshot_contract.assert_core_history(policy, core_db_path)
     if snapshot_contract.select(policy, datetime.datetime.now(snapshot_contract.CST)) != snapshot_contract.LEGACY:
         raise SnapshotDeferredError("full_contract_not_active")
-    from calendar_evidence import load_calendar_evidence
+    from calendar_evidence import load_configured_calendar_evidence
     from core_contract import validate_calendar_evidence
     now = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=8)))
     root = os.environ.get("RESEARCH_DATA_CORE_CALENDAR_PROJECT_ROOT", "/home/ubuntu/AStock_AI_System")
     try:
-        evidence = load_calendar_evidence(root, now)
-        calendar = validate_calendar_evidence(evidence, now)
+        evidence = load_configured_calendar_evidence(root, now)
+        calendar = validate_calendar_evidence(evidence, now, for_write=True)
     except (OSError, ValueError, TypeError, KeyError, SnapshotDeferredError):
         raise SnapshotDeferredError("independent_expected_day_unavailable") from None
     if calendar["status"] == "closed":

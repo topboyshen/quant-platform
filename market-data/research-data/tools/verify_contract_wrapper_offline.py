@@ -34,6 +34,7 @@ elif args[0].endswith(("daily_snapshot.py","core_market.py")):
     state.mkdir(parents=True,exist_ok=True)
     (state/"last-run.json").write_text(json.dumps({"status":os.environ.get("STUB_STATUS","inserted"),"timestamp":"2026-09-28T22:30:00+08:00","runId":"fixed-stub"}))
     (root/"dispatch.json").write_text(json.dumps(args))
+    (root/"calendar-file.txt").write_text(os.environ.get("RESEARCH_DATA_CALENDAR_FILE", ""))
     raise SystemExit(int(os.environ.get("STUB_EXIT","0")))
 else:
     raise AssertionError("unexpected command: "+args[0])
@@ -86,6 +87,21 @@ class WrapperFixtureTests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "dispatch.json").read_text()), [str(self.root / "daily_snapshot.py")])
         self.assertFalse((self.root / "state/core-market").exists())
         self.assertEqual(result.stdout, "")
+
+    def test_calendar_file_is_opt_in_for_both_contracts(self):
+        self.env["HOME"] = str(self.root)
+        self.env.pop("RESEARCH_DATA_CALENDAR_FILE", None)
+        self.assertEqual(self.run_wrapper().returncode, 0)
+        target = self.root / "calendar-file.txt"
+        self.assertEqual(target.read_text(), "")
+        self.env["RESEARCH_DATA_CALENDAR_FILE"] = str(self.root / "explicit.json")
+        self.assertEqual(self.run_wrapper().returncode, 0)
+        self.assertEqual(target.read_text(), self.env["RESEARCH_DATA_CALENDAR_FILE"])
+        self.policy_core("2026-09-28")
+        for override in (str(self.root / "custom.json"), ""):
+            self.env["RESEARCH_DATA_CALENDAR_FILE"] = override
+            self.assertEqual(self.run_wrapper().returncode, 0)
+            self.assertEqual(target.read_text(), override)
 
     def test_future_policy_stays_legacy(self):
         self.policy_core("2026-09-29")

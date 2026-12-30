@@ -12,6 +12,7 @@ readonly LOG="${RD_ROOT}/snapshot.log"
 LAST_RUN="${HOME}/.local/state/research-data/last-run.json"
 readonly CONTRACT_POLICY="${RD_ROOT}/config/snapshot-contract.json"
 readonly CALENDAR_PROJECT_ROOT="${RESEARCH_DATA_CORE_CALENDAR_PROJECT_ROOT:-/home/ubuntu/AStock_AI_System}"
+# Only an explicit RESEARCH_DATA_CALENDAR_FILE overrides the project reader.
 readonly HERMES_PYTHON="${HERMES_PYTHON:-/home/ubuntu/.hermes/hermes-agent/venv/bin/python}"
 
 usage() {

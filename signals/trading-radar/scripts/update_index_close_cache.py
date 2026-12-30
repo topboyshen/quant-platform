@@ -26,6 +26,7 @@ if str(ROOT) not in sys.path:
 from radar.core.scan_scheduler import HolidayCalendar
 from scripts.update_trading_calendar import _write_atomic
 from scripts import index_close_cache_contract as contract
+from scripts import index_close_host_probe as host_probe
 
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 CACHE_PATH = ROOT / "data" / "index_closes_latest.json"
@@ -63,6 +64,38 @@ def expected_market_as_of(now: datetime | None = None) -> str:
                 return candidate.isoformat()
         candidate -= timedelta(days=1)
     raise RuntimeError("unable to resolve expected A-share trading date")
+
+
+def _run_host_probe(expected_as_of: str) -> dict[str, Any]:
+    try:
+        return host_probe.collect_closes(expected_as_of)
+    except Exception as exc:
+        exc.stage = "host_probe"
+        raise
+
+
+def _backend_available() -> bool:
+    try:
+        found = subprocess.run(
+            ["docker", "inspect", BACKEND_CONTAINER],
+            capture_output=True, text=True, timeout=5, check=False)
+    except Exception:
+        return False
+    return found.returncode == 0
+
+
+def _run_probe(expected_as_of: str) -> dict[str, Any]:
+    """Prefer the host Sina probe; keep the old container probe only as fallback."""
+    try:
+        return _run_host_probe(expected_as_of)
+    except Exception as host_exc:
+        if not _backend_available():
+            raise
+        try:
+            return _run_backend_probe(expected_as_of)
+        except Exception as backend_exc:
+            backend_exc.stage = "backend_probe"
+            raise backend_exc from host_exc
 
 
 def _run_backend_probe(
@@ -296,7 +329,8 @@ def _collect(probe, expected_as_of, fetched_at):
     try:
         payload = probe(expected_as_of)
     except Exception as exc:
-        exc.stage = "backend_probe"
+        if not getattr(exc, "stage", None):
+            exc.stage = "source_probe"
         raise
     try:
         cache = build_cache(payload, expected_as_of, fetched_at)
@@ -347,7 +381,7 @@ def refresh(
     *,
     now: datetime | None = None,
     source_smoke: bool = False,
-    probe: Callable[[str], dict[str, Any]] = _run_backend_probe,
+    probe: Callable[[str], dict[str, Any]] = _run_probe,
 ) -> dict[str, Any]:
     fetched_at = now or _now()
     expected_as_of = expected_market_as_of(fetched_at)
@@ -376,7 +410,7 @@ def repair_if_stale(
     output: Path = CACHE_PATH,
     *,
     now: datetime | None = None,
-    probe: Callable[[str], dict[str, Any]] = _run_backend_probe,
+    probe: Callable[[str], dict[str, Any]] = _run_probe,
 ) -> dict[str, Any]:
     """Repair only an invalid/stale cache; never fetch for an exact-date LKG."""
     fetched_at = now or _now()

@@ -1,6 +1,7 @@
 """Pure local calendar evidence reader shared by writers and the audit.
 No collector imports, business execution, network requests or writes.
 """
+import bisect
 import hashlib
 import datetime as dt
 import importlib.util
@@ -411,6 +412,91 @@ def load_calendar_evidence(path, now):
         return evidence
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         raise ValueError("independent trading calendar evidence invalid or stale") from None
+
+
+def _calendar_file_dates(payload, today):
+    """Validate the Radar open-session list before using gaps as closed days."""
+    if (not isinstance(payload, dict) or type(payload.get("schema_version")) is not int
+            or payload["schema_version"] != 1 or payload.get("source") != _contract.CALENDAR_FILE_SOURCE):
+        raise ValueError("invalid calendar file source")
+    dates = payload.get("trading_dates")
+    if (not isinstance(dates, list) or not 100 <= len(dates) <= 100_000
+            or type(payload.get("count")) is not int or payload["count"] != len(dates)
+            or payload.get("min_date") != dates[0] or payload.get("max_date") != dates[-1]):
+        raise ValueError("invalid calendar file coverage")
+    sessions = [dt.date.fromisoformat(_contract.date(day)) for day in dates]
+    if (sessions != sorted(set(sessions)) or not sessions[0] < today < sessions[-1]
+            or (sessions[-1] - today).days > 550):
+        raise ValueError("calendar file does not bracket today")
+    # One side of a gap may be entirely outside the density window. Check
+    # the true adjacent sessions, including today when it is an open day.
+    left = bisect.bisect_left(sessions, today)
+    right = bisect.bisect_right(sessions, today)
+    if any((sessions[i] - sessions[i - 1]).days > 14 for i in range(left, right + 1)):
+        raise ValueError("calendar file has a gap around today")
+    # Match Radar's local coverage checks. A truncated or sparse list is not
+    # evidence of an exchange closure. Never invent a session from a weekday.
+    for anchor in (today, sessions[-1]):
+        nearby = [day for day in sessions if abs((day - anchor).days) <= 60]
+        if (len(nearby) < 20 or any(day.weekday() >= 5 for day in nearby)
+                or any((right - left).days > 14 for left, right in zip(nearby, nearby[1:]))):
+            raise ValueError("invalid calendar file density")
+    return sessions
+
+
+def load_calendar_file_evidence(path, now):
+    """Use a local Radar calendar without fetching data or running a producer."""
+    path = Path(path)
+    if not path.is_absolute() or ".." in path.parts or not path.name or now.tzinfo is None:
+        raise ValueError("calendar file requires absolute path and zoned clock")
+
+    def read():
+        try:
+            raw = _optional_file(Path(path.anchor), path.relative_to(path.anchor), 4 * 1024 * 1024)
+        except OSError:
+            raise ValueError("calendar file unavailable") from None
+        if not raw:
+            raise ValueError("calendar file unavailable")
+        return raw
+
+    raw = read()
+    payload = strict_json(raw)
+    today = now.astimezone(snapshot_contract.CST).date()
+    sessions = _calendar_file_dates(payload, today)
+    if not isinstance(payload.get("generated_at"), str):
+        raise ValueError("missing calendar file timestamp")
+    generated = _instant(payload["generated_at"]).astimezone(snapshot_contract.CST)
+    if not dt.timedelta(0) <= now - generated <= _contract.CALENDAR_FILE_MAX_AGE:
+        raise ValueError("calendar file invalid or stale")
+    # Bind the first instant this file applies to this Shanghai day, not the
+    # read time. Retries and later audits must agree on an unchanged file.
+    cutoff = max(generated, dt.datetime.combine(today, dt.time.min, snapshot_contract.CST))
+    until = min(generated + _contract.CALENDAR_FILE_MAX_AGE,
+                dt.datetime.combine(today, dt.time.max, snapshot_contract.CST))
+    i = bisect.bisect_left(sessions, today)
+    is_open = sessions[i] == today
+    document = {"schemaVersion": 1, "targetDate": today.isoformat(), "status": "open" if is_open else "closed",
+                "previousTradingDate": sessions[i - 1].isoformat(),
+                "nextTradingDate": sessions[i + 1 if is_open else i].isoformat(),
+                "sourceIds": [payload["source"], "akshare:sina:trade-calendar"],
+                "observedAt": generated.isoformat(), "validUntil": until.isoformat()}
+    binding = {"kind": "validated_calendar_file", "sourcePath": str(path),
+               "fileSha256": hashlib.sha256(raw).hexdigest(),
+               "sourceGeneratedAt": generated.isoformat(), "cutoffInstant": cutoff.isoformat()}
+    evidence = {"document": document, "binding": binding}
+    evidence["sha256"] = digest(evidence)
+    validate_calendar_evidence(evidence, now, for_write=True)
+    if read() != raw:
+        raise ValueError("calendar file changed during read")
+    return evidence
+
+
+def load_configured_calendar_evidence(root, now):
+    """Never fall back to a different source when the selected file is invalid."""
+    path = os.environ.get("RESEARCH_DATA_CALENDAR_FILE")
+    if path:
+        return load_calendar_file_evidence(path, now)
+    return load_calendar_evidence(root, now)
 
 
 def archived_open_days(project_root, since, before, *, required_previous, expected_next=None,

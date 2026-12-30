@@ -1114,7 +1114,7 @@ def audit(db, qlib, stages, last_run, mode, since, monitor_since, now, baseline=
     calendar_load_failed = False
     if calendar_project is not None:
         try:
-            expected_evidence = _calendar_evidence.load_calendar_evidence(calendar_project, now)
+            expected_evidence = _calendar_evidence.load_configured_calendar_evidence(calendar_project, now)
             expected_calendar = _core_contract.validate_calendar_evidence(expected_evidence, now)
             expected = (expected_calendar["targetDate"] if expected_calendar["status"] == "open"
                         else expected_calendar["previousTradingDate"])

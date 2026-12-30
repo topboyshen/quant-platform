@@ -31,11 +31,11 @@ def build_core(qlib, *, run_id, generated_at, calendar_evidence):
         "qlib": qlib,
         "calendarEvidence": calendar_evidence,
     }))
-    return validate_core(record)
+    return validate_core(record, for_write=True)
 
 
 def load_calendar_evidence(path, now):
-    from calendar_evidence import load_calendar_evidence as read_calendar
+    from calendar_evidence import load_configured_calendar_evidence as read_calendar
     try:
         return read_calendar(path, now)
     except (ValueError, OSError, TypeError, KeyError):
@@ -111,7 +111,7 @@ def run_core(*, db_path=CORE_DB, run_id=None, now=None, effective_trade_date=Non
         raise runtime.SnapshotDeferredError("core_supervised_day_rolled_over", target=expected_run_day)
     runtime._supervised_soft_deadline("core Qlib scan")
     try:
-        decision = validate_calendar_evidence(calendar_evidence, _instant(generated_at))
+        decision = validate_calendar_evidence(calendar_evidence, _instant(generated_at), for_write=True)
     except (ValueError, TypeError, KeyError):
         raise runtime.SnapshotDeferredError("independent trading calendar evidence invalid or stale") from None
     expected = decision["targetDate"]

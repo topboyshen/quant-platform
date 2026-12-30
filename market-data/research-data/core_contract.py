@@ -7,6 +7,12 @@ import re
 SCHEMA = "research.core-market.v1"
 LEGACY_SCHEMA = "research.full-snapshot.v1"
 CORE_SOURCES = ["qlib"]
+CALENDAR_FILE_SOURCE = "akshare.tool_trade_date_hist_sina"
+HISTORICAL_CALENDAR_FILE_SOURCES = (
+    CALENDAR_FILE_SOURCE + "+derived",
+    CALENDAR_FILE_SOURCE + "+derived.state_council_2027",
+)
+CALENDAR_FILE_MAX_AGE = dt.timedelta(days=7)
 APPENDIX_SOURCES = ["akshareMarket", "lhb", "spot", "fundFlow", "lhbOfficial", "mootdx", "tencent",
                     "baostock", "announcements", "news", "northbound", "concepts",
                     "insiders", "hotStocks", "globalMarkets"]
@@ -33,7 +39,7 @@ def instant(value):
     return parsed
 
 
-def validate_calendar_evidence(evidence, now):
+def validate_calendar_evidence(evidence, now, *, for_write=False):
     """Validate frozen local calendar identity/freshness, not its remote provider."""
     if not isinstance(evidence, dict) or set(evidence) != {"document", "binding", "sha256"}:
         raise ValueError("calendar evidence binding missing")
@@ -47,6 +53,7 @@ def validate_calendar_evidence(evidence, now):
         raise ValueError("invalid calendar binding")
     if binding.get("kind") == "validated_closed_interval":
         return _validate_closed_interval(evidence, now)
+    max_observation_age = dt.timedelta(hours=24)
     if set(binding) == {"archiveDate", "inputSha256", "cutoffInstant", "publishedStatus"}:
         if (binding["publishedStatus"] != "sealed" or doc["status"] != "open"
                 or not isinstance(binding["inputSha256"], str)
@@ -67,6 +74,27 @@ def validate_calendar_evidence(evidence, now):
                        for k in ("contextSha256", "lastRunSha256", "stateSha256"))):
             raise ValueError("invalid calendar skip binding")
         bound_date, cutoff = binding["targetDate"], instant(binding["completedAt"])
+    elif set(binding) == {"kind", "sourcePath", "fileSha256", "sourceGeneratedAt", "cutoffInstant"}:
+        primary = [CALENDAR_FILE_SOURCE, "akshare:sina:trade-calendar"]
+        legacy = any(doc["sourceIds"] == [source, "akshare:sina:trade-calendar"]
+                     for source in HISTORICAL_CALENDAR_FILE_SOURCES)
+        if (binding["kind"] != "validated_calendar_file"
+                or not isinstance(binding["sourcePath"], str)
+                or not binding["sourcePath"].startswith("/")
+                or ".." in binding["sourcePath"].split("/")
+                or not isinstance(binding["fileSha256"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", binding["fileSha256"])
+                or (doc["sourceIds"] != primary and (for_write or not legacy))):
+            raise ValueError("invalid calendar file binding")
+        bound_date, cutoff = doc["targetDate"], instant(binding["cutoffInstant"])
+        generated = instant(binding["sourceGeneratedAt"])
+        # Older file evidence used the assembly time as observedAt. In both
+        # formats the cache lifetime runs from the original provider time.
+        observed = instant(doc["observedAt"])
+        if (observed not in (generated, cutoff) or (legacy and observed != cutoff)
+                or generated > cutoff or now - generated > CALENDAR_FILE_MAX_AGE):
+            raise ValueError("invalid calendar file time")
+        max_observation_age = CALENDAR_FILE_MAX_AGE
     elif set(binding) - {"stateSchemaVersion", "stateFrozenCutoffInstant"} == {"kind", "targetDate", "contextSha256", "lastRunSha256", "stateSha256",
                            "invocationId", "cutoffInstant", "occurrenceStartedAt", "occurrenceCompletedAt",
                            "runStartedAt", "runCompletedAt", "stateStatus", "runStatus", "childExitCode"}:
@@ -109,7 +137,7 @@ def validate_calendar_evidence(evidence, now):
         raise ValueError("invalid calendar day/source identity")
     observed, until = instant(doc["observedAt"]), instant(doc["validUntil"])
     if (bound_date != target or cutoff.astimezone(dt.timezone(dt.timedelta(hours=8))).date().isoformat() != target
-            or now.tzinfo is None or not observed <= cutoff <= now <= until or now - observed > dt.timedelta(hours=24)):
+            or now.tzinfo is None or not observed <= cutoff <= now <= until or now - observed > max_observation_age):
         raise ValueError("calendar evidence stale or clock invalid")
     if now.astimezone(dt.timezone(dt.timedelta(hours=8))).date().isoformat() != target:
         raise ValueError("calendar evidence is not for current Shanghai day")
@@ -128,7 +156,7 @@ def _validate_closed_interval(evidence, now):
         raise ValueError("invalid closed interval binding")
     source = binding["sourceEvidence"]
     if (not isinstance(source, dict) or not isinstance(source.get("binding"), dict)
-            or source["binding"].get("kind") == "validated_closed_interval"):
+            or source["binding"].get("kind") in ("validated_closed_interval", "validated_calendar_file")):
         raise ValueError("nested or missing interval source")
     original_binding = source["binding"]
     # A terminal context includes completion after its frozen cutoff. Validate
@@ -160,7 +188,7 @@ def _validate_closed_interval(evidence, now):
     return doc
 
 
-def validate_core(record):
+def validate_core(record, *, for_write=False):
     if not isinstance(record, dict) or set(record) != {
         "schema", "scope", "fullSnapshot", "date", "generatedAt", "runId",
         "requiredSources", "appendix", "qlib", "artifactKind", "includesCompletePriceArchive", "calendarEvidence",
@@ -172,7 +200,7 @@ def validate_core(record):
             or record["appendix"] != {"status": "not_requested", "sources": APPENDIX_SOURCES}):
         raise ValueError("core scope declaration mismatch")
     day, generated = date(record["date"]), instant(record["generatedAt"])
-    calendar = validate_calendar_evidence(record["calendarEvidence"], generated)
+    calendar = validate_calendar_evidence(record["calendarEvidence"], generated, for_write=for_write)
     if calendar["status"] != "open" or calendar["targetDate"] != day:
         raise ValueError("core target not authorized by open calendar evidence")
     if not isinstance(record["runId"], str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", record["runId"]):

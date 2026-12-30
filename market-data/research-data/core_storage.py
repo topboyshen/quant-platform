@@ -42,7 +42,7 @@ def read_core(day, db_path=CORE_DB):
     return record
 
 def store_core(record, db_path=CORE_DB):
-    validate_core(record)
+    validate_core(record, for_write=True)
     _write_gate(record)
     path = Path(db_path)
     if path.is_symlink():
