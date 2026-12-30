@@ -100,11 +100,21 @@ drop-in directory and reload the user manager. Release trees stay sealed.
 ### Retain scheduling evidence
 
 This observer covers the existing ten-session window from 2026-12-23
-through 2027-01-06 in Shanghai time. Keep the original engine fingerprint
-and study start pinned for this window. Merging these files does not switch
-the host. A release with different engine sources fails the fingerprint
-check even when its application tests pass. Keep the compatible frozen
-release during observation. Do not rerun jobs to replace missing evidence.
+through 2027-01-06 in Shanghai time. Keep its study start, ten distinct
+sessions and original engine fingerprint fixed. The no-argument
+`engine_fingerprint()` call in the installed checker always resolves this
+window, including later reviews. Natural writes select the same engine
+using the dataset end date and trigger. Manual runs and natural dates
+outside the interval use the current research implementation.
+
+The [frozen engine](../backend/qp/research/dualengine/validation_20261223)
+contains the 19 validation modules from `0c52205e` byte for byte. Keep the
+four original scripts under `research/` in the release tree alongside the
+installed backend. The package alone cannot supply them. Source and wheel
+installations must both reproduce the [original identity](CONTINUOUS-DUAL-ENGINE-RECONCILIATION-2026-12-16.md).
+A mismatch stops a natural write before it can claim a day. Preserve the
+original records, anchors, calendar and timer. Merging does not activate a
+release. Do not rerun jobs to replace missing evidence.
 
 The existing evening and release reviews share three files in
 `/usr/local/lib/qp-test-169/`. Maintain them together as root-owned files

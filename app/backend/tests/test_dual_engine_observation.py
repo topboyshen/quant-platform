@@ -77,7 +77,7 @@ def test_runner_writes_accepted_observation_with_real_engines(tmp_path):
     assert params["reports"]["c3"]["summary"]["n_unexplained"] == 0
     assert params["reports"]["c13"]["summary"]["integrity_errors"] == []
     assert params["dataset"]["research_window"]["end"] == observed_on.isoformat()
-    assert params["engine"]["fingerprint_sha256"] == params["engine"]["fingerprint_sha256"]
+    assert params["engine"] == engine_fingerprint(observed_on=observed_on)
     report_dir = Path(recorded["path"]) / "artifacts"
     assert (report_dir / "c3_report.json").is_file()
     assert (report_dir / "c13_report.json").is_file()
@@ -169,7 +169,7 @@ def test_failed_reconciliation_is_archived_and_blocks_window(tmp_path, monkeypat
     def boom(_dataset):
         raise ValidationError("synthetic engine failure")
 
-    monkeypatch.setattr("qp.research.dualengine.runner.run_c3_reconciliation", boom)
+    monkeypatch.setattr("qp.research.validation.run_c3_reconciliation", boom)
     now = dt.datetime.combine(observed_on, dt.time(18, 30, 30), tzinfo=CST)
     failed = run_observation(
         dataset,
@@ -234,7 +234,7 @@ def test_window_complete_requires_ten_consecutive_valid_natural_days(tmp_path, w
     assert window["window_start"] == days[0].isoformat()
     assert window["window_end"] == days[-1].isoformat()
     assert window["as_of"] == days[-1].isoformat()
-    assert window["engine_fingerprint_sha256"] == engine_fingerprint()["fingerprint_sha256"]
+    assert window["engine_fingerprint_sha256"] == engine_fingerprint(observed_on=days[0])["fingerprint_sha256"]
 
     early = evaluate_window(root, calendar=cal, start=days[0], as_of=days[2])
     assert early["status"] == "pending" and early["observed_days"] == 3
@@ -291,13 +291,15 @@ def test_window_rejects_duplicates_engine_drift_dataset_window_clock_and_calenda
     # Mixed engine fingerprints invalidate continuous evidence.
     from qp.research.dualengine.common import canonical_json_bytes
 
-    alt_engine = engine_fingerprint()
+    alt_engine = engine_fingerprint(observed_on=days[0])
     alt_engine.pop("fingerprint_sha256")
     alt_engine["modules"]["engine.py"] = "f" * 64
     alt_engine["fingerprint_sha256"] = hashlib.sha256(canonical_json_bytes(alt_engine)).hexdigest()
     root_engine = tmp_path / "engine"
     for day in days:
-        write_observation(root_engine, day, engine=engine_fingerprint() if day != days[5] else alt_engine)
+        write_observation(
+            root_engine, day, engine=engine_fingerprint(observed_on=day) if day != days[5] else alt_engine
+        )
     mixed = evaluate_window(root_engine, calendar=_calendar(days), start=days[0], as_of=days[-1])
     assert mixed["status"] == "failed"
     item = next(row for row in mixed["failed_days"] if row["date"] == days[5].isoformat())
@@ -449,7 +451,7 @@ def test_runner_rejects_report_with_accepted_flag_but_unexplained_or_bad_types(t
     fixture = build_c13_dataset(tmp_path, subdir="bad-summary")
     dataset = open_frozen_dataset(fixture["out_dir"])
     observed_on = dt.date.fromisoformat(dataset.manifest["parameters"]["research_window"]["end"])
-    real_c3 = __import__("qp.research.dualengine.runner", fromlist=["run_c3_reconciliation"]).run_c3_reconciliation
+    real_c3 = __import__("qp.research.validation", fromlist=["run_c3_reconciliation"]).run_c3_reconciliation
     base_report = real_c3(dataset)
 
     def inconsistent(_dataset):
@@ -458,7 +460,7 @@ def test_runner_rejects_report_with_accepted_flag_but_unexplained_or_bad_types(t
         report["summary"]["n_unexplained"] = 1
         return report
 
-    monkeypatch.setattr("qp.research.dualengine.runner.run_c3_reconciliation", inconsistent)
+    monkeypatch.setattr("qp.research.validation.run_c3_reconciliation", inconsistent)
     root = tmp_path / "bad-summary-root"
     recorded = run_observation(
         dataset,

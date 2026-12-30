@@ -6,6 +6,11 @@ packages. The second checks every module in jobs and signals and reports
 errors in imported project code, including research, collection, morning and
 notification modules.
 
+The active `qp.research.validation` package remains in the import graph.
+The [original observation snapshot](CONTINUOUS-DUAL-ENGINE-RECONCILIATION-2026-12-16.md)
+is loaded separately and checked against its recorded source hashes.
+Keep the regression probe below pointed at the active package.
+
 ## Reproduce the checks
 
 From `app/backend`, use the Python 3.12 environment prepared with

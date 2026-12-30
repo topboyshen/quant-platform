@@ -23,6 +23,7 @@ from .common import (
     OBSERVATION_FORMAT,
     OBSERVATION_SCHEMA_VERSION,
     REPORT_SUMMARY_FIELDS,
+    WINDOW_FINGERPRINT,
     canonical_json_bytes,
     is_digest,
     parse_aware_timestamp,
@@ -33,6 +34,7 @@ from .common import (
     strict_json_dumps,
     strict_json_loads,
     validate_trigger,
+    window_engine,
 )
 from .errors import DualEngineInputError, ObservationConflictError, ObservationIntegrityError
 from .evidence import verify_report_evidence
@@ -544,6 +546,16 @@ class ObservationStore:
         engine = params.get("engine")
         for problem in engine_problems(engine):
             errors.append(_error("engine_invalid", problem))
+        # Verify each dated observation even when inspecting a subwindow
+        # or a single archive with no earlier record to compare against.
+        wrong_window_engine = (
+            trigger is not None
+            and observed_on is not None
+            and window_engine(observed_on, trigger)
+            and (not isinstance(engine, Mapping) or engine.get("fingerprint_sha256") != WINDOW_FINGERPRINT)
+        )
+        if wrong_window_engine:
+            errors.append(_error("engine_version_changed", "natural record differs from the pinned window engine"))
         if isinstance(engine, Mapping) and metadata.get("code_version") != engine:
             errors.append(_error("engine_invalid", "snapshot code_version does not match engine metadata"))
 
@@ -639,7 +651,8 @@ class ObservationStore:
                 errors.append(_error("report_invalid", f"{key} report summary metadata does not match report file"))
             if info.get("accepted") != summary.get("accepted"):
                 errors.append(_error("report_invalid", f"{key} report accepted metadata mismatch"))
-            if summary["accepted"]:
+            # Reject a mismatched identity without replaying the wrong engine.
+            if summary["accepted"] and not wrong_window_engine:
                 try:
                     if frozen is None:
                         frozen = open_frozen_dataset(Path(dataset["path"]))

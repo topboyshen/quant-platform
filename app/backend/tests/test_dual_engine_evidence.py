@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from _dual_engine_archive_support import observation_writer  # noqa: F401
 
+from qp.research import validation
 from qp.research.dualengine import ExplicitCalendar, evaluate_window, run_observation, verify_observations
-from qp.research.dualengine import runner as observation_runner
 
 
 def _damage(report, issue):
@@ -116,7 +116,7 @@ def test_semantic_defects_fail_before_archive_and_after_rehash(case, issue, writ
     # Feed the same bytes back at the producer boundary.
     for key in ("c3", "c13"):
         report = json.loads((Path(recorded["path"]) / "artifacts" / f"{key}_report.json").read_bytes())
-        monkeypatch.setattr(observation_runner, f"run_{key}_reconciliation", lambda _, data=report: data)
+        monkeypatch.setattr(validation, f"run_{key}_reconciliation", lambda _, data=report: data)
     result = run_observation(recorded["dataset_path"], root=tmp_path / "new")
     assert result["status"] == "failed"
     if issue == "both-edited":
