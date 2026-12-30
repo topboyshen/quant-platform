@@ -13,6 +13,19 @@ test("literal official rows retain source units, PDF page and real comparative c
   assert.match(documentComparisonLabel(stock, doc), /缺少前份封存/);
 });
 
+for (const version of ["6.18.1", "6.21.4", "7.4.2"]) {
+  test(`pypdf ${version} preserves provenance and rejects tampered page text`, () => {
+    const { stock, doc, source } = documentFixture();
+    doc.libraryVersion = version;
+    const verified = verifiedFinancialDocument(stock, [source], cutoff);
+    assert.equal(verified.doc, doc);
+    assert.equal(verified.doc.libraryVersion, version);
+    assert.equal(verified.source, source);
+    doc.pages[1].text += " altered";
+    assert.throws(() => verifiedFinancialDocument(stock, [source], cutoff), /原文证据/);
+  });
+}
+
 test("same amount still disagrees when supplier yoy is not the official column ratio", () => {
   const { stock, doc } = documentFixture();
   stock.financials.revenue = 2000;
@@ -33,7 +46,10 @@ for (const [name, mutate] of [
   ["invented publication instant", ({ doc }) => { doc.publishedAt = "2026-08-26T00:00:00+08:00"; }],
   ["unit changed without row evidence", ({ doc }) => { doc.metrics[0].unitLabel = "万元"; }],
   ["PDF source hash mismatch", ({ doc }) => { doc.pdfSha256 = "b".repeat(64); }],
-  ["unsupported parser version", ({ doc }) => { doc.libraryVersion = "unknown"; }],
+  ["unsupported parser version", ({ doc }) => { doc.parserVersion = "cninfo-pdf-2"; }],
+  ["unknown PDF library version", ({ doc }) => { doc.libraryVersion = "unknown"; }],
+  ["unreviewed pypdf 6.21.5", ({ doc }) => { doc.libraryVersion = "6.21.5"; }],
+  ["unreviewed pypdf 7.4.3", ({ doc }) => { doc.libraryVersion = "7.4.3"; }],
   ["wrong reporting period", ({ doc }) => { doc.comparisonReportDate = "2024-06-30"; }],
   ["query date detached from PDF", ({ doc }) => { doc.queryRecord.date = "2026-08-27"; }],
   ["query observed after PDF", ({ doc }) => { doc.queryRecord.observedAt = "2026-09-13T00:00:00Z"; }],

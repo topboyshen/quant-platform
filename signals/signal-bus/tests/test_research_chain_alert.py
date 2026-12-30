@@ -599,6 +599,31 @@ class StateSafetyTests(unittest.TestCase):
                   for line in (state / "research-chain-alert.log").read_text().splitlines()]
         self.assertIn("same_day_suppressed", events)
 
+        # Reopening the state must preserve the original confirmed generation
+        # alert, even after a second downstream hold with a different reason.
+        predecessor = saved["transition"]["suppression"]["confirmed"]
+        self.assertEqual(predecessor["attempt"]["outcome"], "confirmed")
+        for reason in ("timestamp_invalid", "research_seal_missing", "research_seal_missing"):
+            with self.subTest(reason=reason):
+                held = rca.classify(facts(occurrence=occurrence(), last_run=last_run(), report_exists=True,
+                                          report_sha256=REPORT_SHA, seal=seal(),
+                                          delivery=receipt(status="held", reason=reason),
+                                          now=POST, data_date="2026-09-19", telegram_state="confirmed"))
+                summary = rca.process(held, state, POST, date=DATE, sender=sender)
+                self.assertEqual((summary["skipped"], summary["paused"]), (1, 0))
+                self.assertEqual(len(sender.sent), 1)
+                saved = json.loads((state / f"research-chain-alert-{DATE}.json").read_text())
+                self.assertIn(f"{DATE}|relay_blocked|{reason}", saved["businessAtoms"])
+                self.assertEqual(saved["transition"]["suppression"]["confirmed"], predecessor)
+                self.assertEqual(saved["transition"]["attempts"], [])
+
+        saved["transition"]["suppression"]["confirmed"]["attempt"]["outcome"] = "failed"
+        (state / f"research-chain-alert-{DATE}.json").write_text(json.dumps(saved))
+        summary = rca.process(relay, state, POST, date=DATE, sender=sender)
+        self.assertEqual(summary["paused"], 1)
+        self.assertIn("state_corrupt_paused", summary["problems"])
+        self.assertEqual(len(sender.sent), 1)
+
     def test_missing_attempts_or_null_causes_pause_instead_of_raising(self):
         for broken in ({"incident": {"key": f"{DATE}:research_chain"}},
                        {"incident": {"key": f"{DATE}:research_chain", "attempts": [], "causes": None}},

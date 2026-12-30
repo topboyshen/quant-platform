@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { REVIEWED_PDF_LIBRARY_VERSIONS } from "../src/document-evidence.mjs";
 import {
   checkInstalledDataPackages,
   compareDataPackages,
@@ -8,6 +9,12 @@ import {
 } from "../src/data-dependencies.mjs";
 
 const manifest = await readFile(new URL("../requirements.txt", import.meta.url), "utf8");
+
+test("the pinned PDF worker produces a reviewed evidence version", () => {
+  const version = dataPackagePins(manifest).get("pypdf");
+  assert.ok(REVIEWED_PDF_LIBRARY_VERSIONS.includes(version),
+    `Review evidence from pypdf ${version} before changing the worker pin`);
+});
 
 test("the data bridge checks every direct distribution in the project manifest", () => {
   const pins = dataPackagePins(manifest);
