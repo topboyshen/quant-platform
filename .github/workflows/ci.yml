@@ -28,6 +28,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.lock
           pip install --no-deps -e .
+      - name: Research reader, observation chain and report accounting
+        run: python -m unittest discover -s ../deploy/tests -p 'test_research*.py' -v
       - name: Test
         env:
           QP_TEST_PGDATA: ${{ runner.temp }}/qp-pgdata

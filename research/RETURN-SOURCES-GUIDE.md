@@ -51,6 +51,8 @@ npm run export:sources -- "$LOCAL"/run-01/sources-*.json.gz "$LOCAL/return-sourc
 
 原[联合观察协议](ATTRIBUTION.md)独立比较 A 和 G。事前封存缺失时停止跨期归因。评分回退保留真实模拟仓位、交易费用及连续收益。仅完整且评分有效的非重叠周期增加计数。首个周期只对账，首次评审固定在第 12 个有效期末。
 
+将 `OBSERVER_PROTOCOL` 设为登记时协议原件的绝对路径。使用[独立观察器](../app/deploy/attribution/README.md)准备的运行包时，取包内 `ATTRIBUTION.md`。后续编辑过的说明页无法通过原登记摘要核对。
+
 以下命令只读取按原协议保存的文件。设置 `OBS` 为含有登记文件、启动脚本和正式记录的目录，`OBSERVER_SOURCE` 为登记时封存的 Python 目录，`REGISTRATION_SHA256` 为独立保管的登记摘要，`BASELINE` 为含 `inputs.json`、`result.json` 的原诊断目录。`AS_OF` 采用上海时间当日观察结束后的日期，格式为 YYYY-MM-DD。归档中不能包含晚于该日期的正式记录。
 
 ```bash
@@ -58,7 +60,7 @@ ROOT=$(pwd)
 cd "$ROOT/app/backend"
 "$ROOT/.venv/bin/python" -m qp.research.return_sources.forward \
   --observations "${OBS:?}" --registration-sha256 "${REGISTRATION_SHA256:?}" \
-  --source "${OBSERVER_SOURCE:?}" --protocol "$ROOT/research/ATTRIBUTION.md" \
+  --source "${OBSERVER_SOURCE:?}" --protocol "${OBSERVER_PROTOCOL:?}" \
   --baseline "${BASELINE:?}" --as-of "${AS_OF:?}"
 ```
 

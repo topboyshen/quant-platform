@@ -132,6 +132,9 @@ onBeforeUnmount(() => {
         <p v-if="result.state === 'calendar'">交易日历未覆盖，暂时无法确定下一个交易日。</p>
         <template v-else>
           <p v-if="result.state === 'waiting'">{{ result.close_day }} 的收盘任务通常在 15:30 开始，结果生成后即可查看。</p>
+          <p v-else-if="result.state === 'unverified' && result.issue === 'signal_source'">
+            请核对信号的来源日期、类型和数量。日线必须对应 {{ result.close_day }}，周线可以沿用上次的日期。
+          </p>
           <p v-else>{{ result.close_day }} 的收盘数据或风控记录不完整，已清除旧名单。</p>
           <p>此页在前台时每分钟刷新一次，也可点击「刷新信号」。</p>
         </template>

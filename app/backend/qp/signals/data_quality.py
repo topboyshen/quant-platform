@@ -27,6 +27,30 @@ MACRO_FIELDS = frozenset({"vix", "us_10y", "crude_oil"})
 HORIZON = 20
 
 
+def signal_source(signal: object, trade_date: dt.date) -> tuple[str, dt.date] | None:
+    """Daily bars belong to the close. A weekly bar can repeat on later closes."""
+    if not isinstance(signal, dict):
+        return None
+    kind, detail = signal.get("signal_type"), signal.get("detail")
+    if not isinstance(kind, str) or not (kind := kind.strip()):
+        return None
+    outer = signal.get("data_date")
+    inner = detail.get("data_date") if isinstance(detail, dict) else None
+    if inner is not None and outer is not None and inner != outer:
+        return None
+    stamp = inner if inner is not None else outer
+    if not isinstance(stamp, str):
+        return None
+    try:
+        day = dt.date.fromisoformat(stamp)
+    except ValueError:
+        return None
+    daily = kind == "volume_breakout_ma60" or signal.get("period") == "D"
+    if day.isoformat() != stamp or day > trade_date or (daily and day != trade_date):
+        return None
+    return kind, day
+
+
 def _event_keys(row: Mapping[str, Any]) -> set[EventKey]:
     """Collapse daily decisions to unique signal events."""
     keys: set[EventKey] = set()
@@ -34,20 +58,11 @@ def _event_keys(row: Mapping[str, Any]) -> set[EventKey]:
     if not isinstance(raw, list) or len(raw) != row["raw_trigger_count"]:
         return set()
     for signal in raw:
-        if not isinstance(signal, dict):
+        source = signal_source(signal, row["trade_date"])
+        if source is None:
             return set()
-        signal_type = signal.get("signal_type")
-        detail = signal.get("detail")
-        stamp = (detail.get("data_date") if isinstance(detail, dict) else None) or signal.get("data_date")
-        if not isinstance(stamp, str):
-            return set()
-        try:
-            data_date = dt.date.fromisoformat(stamp)
-        except ValueError:
-            return set()
-        if not isinstance(signal_type, str) or not signal_type.strip() or data_date > row["trade_date"]:
-            return set()
-        keys.add((row["code"], signal_type.strip(), data_date.isoformat()))
+        kind, day = source
+        keys.add((row["code"], kind, day.isoformat()))
     return keys
 
 

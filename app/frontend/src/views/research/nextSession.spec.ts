@@ -49,7 +49,9 @@ it('expires old observations at the exchange close and checks the local timestam
 })
 it('allows two distinct triggers on one ETF but rejects duplicates and inconsistent counts', () => {
   const b = sample(), s = b.watch[0]
-  const two = { ...b, scanned: 2, watch: [s, { ...s, kind: 'volume_breakout_ma60' }] }
+  const daily = { ...s, kind: 'volume_breakout_ma60' }
+  expect(() => verifyBrief({ ...b, watch: [{ ...daily, first: b.close_day }] })).toThrow()
+  const two = { ...b, scanned: 2, watch: [s, { ...daily, first: b.close_day, source: b.close_day }] }
   expect(verifyBrief(two).state).toBe('ready')
   expect(() => verifyBrief({ ...two, watch: [s, s] })).toThrow()
   expect(() => verifyBrief({ ...two, blocked_count: 2 })).toThrow()
@@ -84,6 +86,15 @@ describe('visible next-session page', () => {
     expect(view.getComponent(RouterLinkStub).props('to')).toEqual({ path: '/signals', query: { run: 1 } })
     expect(view.text()).not.toMatch(/验证进度|暂不开新仓|新增实盘投入|准入/)
     expect(view.get('.trade-costs').isVisible()).toBe(true)
+  })
+  it('explains a mismatched source without presenting it as a zero-signal day', async () => {
+    vi.mocked(api).mockResolvedValue({ ...sample(), state: 'unverified', issue: 'signal_source', watch: [] })
+    const view = page()
+    await flushPromises()
+    expect(view.text()).toContain('来源日期')
+    expect(view.text()).toContain('日线必须对应 2025-01-06')
+    expect(view.findAll('.watch-row')).toHaveLength(0)
+    expect(view.text()).not.toContain('本次没有可列出的信号')
   })
   it('clears old candidates at the close and refreshes only while visible', async () => {
     const afterClose = {

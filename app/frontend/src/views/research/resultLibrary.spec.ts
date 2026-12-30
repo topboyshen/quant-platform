@@ -6,7 +6,7 @@ const signal = new AbortController().signal
 function index(): Catalog {
   return {
     version: 1, combined: digest, conclusion: 'sample', assumptions: 'example', mechanics: 'example',
-    highlights: bands.map(band => ({ band, start: 'a', end: 'b', net: 0, drop: 0, dd: 0, cashDrop: 0, fundNet: 0, covered: 1, windows: 1 })),
+    highlights: bands.map(band => ({ band, start: '2025-01-02', end: '2025-01-03', net: 0, drop: 0, dd: 0, cashDrop: 0, fundNet: 0, covered: 1, windows: 1 })),
     stages: stages.map(slug => ({ slug, title: slug, sha256: digest, value: '1', metric: 'm', finding: 'f', action: 'note' })),
   }
 }
@@ -17,10 +17,12 @@ function mockBody(data: unknown, status = 200) {
 }
 function mockPlan() {
   const period = () => ({
-    dates: ['a', 'b'], count: 1, gap: 0, covered: 1,
+    dates: ['2025-01-02', '2025-01-03'], count: 1, gap: 0, covered: 1,
     scenarios: Object.keys(models).map(model => ({
-      model, start: 'a', end: 'b', n: 2, net: 0, drop: 0, dd: 0, account_drop: 0, etf: 150000, stocks: 150000,
-      reserve: 0, gross: 0, frictions: 0, overhead: 0, time_cost: 0, economic: 300000, curve: [300000, 300000],
+      model, start: '2025-01-02', end: '2025-01-03', n: 2, net: 0, drop: 0, dd: 0, account_drop: 0, etf: 150000, stocks: 150000,
+      reserve: 0, gross: 0, wealth: 300000, account_dd: 0, etf_gain: 0, stock_gain: 0,
+      initial: 0, monthly: 0, months: 0, wins: 0, cagr: 0, med_month: 0, mean_invested: 0, due: 0,
+      etf_comm: 0, etf_slip: 0, stock_commission: 0, stock_stamp: 0, stock_slippage: 0, stock_tax: 0, stock_transfer: 0, frictions: 0, overhead: 0, time_cost: 0, economic: 300000, curve: [300000, 300000],
     })),
   })
   vi.stubGlobal('crypto', { subtle: { digest: async () => new Uint8Array(32).buffer } })
@@ -67,4 +69,29 @@ it('rejects a cost discrepancy, missing days and a duplicate scenario', async ()
     mockBody(data)
     await expect(portfolio(index(), signal)).rejects.toThrow()
   }
+})
+
+it('identifies changed balances, fees, dates, drawdowns and impossible withdrawals', async () => {
+  for (const [patch, field] of [
+    [{ wealth: 300001 }, '期末余额'],
+    [{ etf_comm: 1 }, '费用分项'],
+    [{ stock_stamp: 2, stock_tax: -2 }, '期初资金或费用'],
+    [{ time_cost: 1 }, '月度开支'],
+    [{ curve: [298000, 300000] }, '最大回撤'],
+  ] as const) {
+    const data = mockPlan()
+    Object.assign(data.recent.scenarios[1], patch)
+    mockBody(data)
+    await expect(portfolio(index(), signal)).rejects.toThrow(field)
+  }
+  for (const gap of [-1, 360001]) {
+    const data = mockPlan()
+    data.early.gap = gap
+    mockBody(data)
+    await expect(portfolio(index(), signal)).rejects.toThrow('年度提款缺口')
+  }
+  const data = mockPlan()
+  data.early.dates[0] = data.early.dates[1]
+  mockBody(data)
+  await expect(portfolio(index(), signal)).rejects.toThrow('交易日期')
 })

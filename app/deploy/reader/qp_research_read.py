@@ -27,7 +27,7 @@ from qp.signals.chain_base import (
     scheduled_run,
     scheduled_run_filter,
 )
-from qp.signals.data_quality import MACRO_FIELDS, missing_macro
+from qp.signals.data_quality import MACRO_FIELDS, missing_macro, signal_source
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -62,21 +62,10 @@ def signal_keys(row: TargetDecision) -> set[Key] | None:
         return None
     keys: set[Key] = set()
     for raw in signals:
-        if not isinstance(raw, dict):
+        source = signal_source(raw, row.decision_date)
+        if source is None:
             return None
-        kind, detail = raw.get("signal_type"), raw.get("detail")
-        stamp = (
-            detail.get("data_date") if isinstance(detail, dict) else None
-        ) or raw.get("data_date")
-        if not isinstance(kind, str) or not kind.strip() or not isinstance(stamp, str):
-            return None
-        try:
-            day = dt.date.fromisoformat(stamp)
-        except ValueError:
-            return None
-        if day > row.decision_date:
-            return None
-        keys.add((row.code, kind.strip(), day))
+        keys.add((row.code, *source))
     return keys
 
 
@@ -318,8 +307,11 @@ def brief(db: Session, now: dt.datetime) -> dict[str, Any]:
     )
     if snapshot is None or MACRO_FIELDS <= set(missing_macro(snapshot, now)):
         return answer
-    signals = closing_signals(run, *current_rows(db, run, now))
+    rows, universe = current_rows(db, run, now)
+    signals = closing_signals(run, rows, universe)
     if signals is None:
+        if any(signal_keys(row) is None for row in rows):
+            answer["issue"] = "signal_source"
         return answer
     current, blocked = signals
     answer.update(
