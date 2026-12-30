@@ -9,6 +9,7 @@ use [app/](../app/README.md).
 | Module | Path | Source on nnG8 | Import mode | Import and inventory notes |
 |---|---|---|---|---|
 | market data | [`market-data/research-data`](../market-data/research-data/) | `~/research-data` (git fabed60) | history + deployed-tree overlay | active legacy source |
+| governance | [Candidate policy](../market-data/research-data/policy/) | candidate-engine | policy and offline guards | generation and execution remain frozen |
 | market data | [`market-data/qlib-scripts`](../market-data/qlib-scripts/) | `~/qlib/scripts` (non-git) | snapshot | active legacy |
 | research | [`research/astock`](../research/astock/) | `~/AStock_AI_System` (topboyshen/AStock_AI_System 14e8216) | snapshot (history had gitleaks findings) | morning producer inactive in inventory |
 | research | [`research/research-ledger`](../research/research-ledger/) | `/opt/research-ledger` (git 7255251) | history + overlay | frozen snapshot, active read-only source in inventory |
@@ -29,6 +30,20 @@ runtime/, models, archives, node_modules, venvs, release evidence, files > 5 MB.
 Original repositories have independent histories and deployments.
 The upstream QuantDinger project, qlib and hermes-agent stay
 external.
+
+## Legacy research sources
+
+The Phase2 source, protocol and tests are in [research-system-phase2](../research/research-system-phase2/).
+For [Ledger](../research/research-ledger/), keep the later runtime health check and
+alert receipt checks in this tree. The two local dashboard services still supply
+the read-only import jobs. A source archive does not change their units, database
+paths or backup policy.
+
+The [candidate policy](../market-data/research-data/policy/EDGE_POLICY.md) is frozen.
+Run `python -m unittest discover -s market-data/research-data/policy/tests` from the
+repository root to check the policy and both guards. The scheduler operation and its
+original receipt stay in the private source history. The offline checks never invoke
+the scheduler or read a live account.
 
 ## Before editing or moving an import
 
