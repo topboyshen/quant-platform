@@ -12,7 +12,7 @@ it('keeps the research tabs in sync with the available pages', async () => {
   })
   try {
     expect(wrapper.findAll('.n-tabs-tab').map(tab => tab.text())).toEqual([
-      '下一交易日', '成果总览', '30 万元组合', '回测', '个人月结', '收益来源', '全成本', '市场趋势', '行业主线', '个股强度', '持续与衰竭', '退潮与回调', '二次启动', '启动前兆', '领涨接力', '持有与退出', '大行情捕获', '蓄势与加速', '等待与时间止损', '主线资金竞争', 'AI 分析', '研究项目', 'ETF 评分',
+      '下一交易日', '信号账本', '成果总览', '30 万元组合', '回测', '个人月结', '收益来源', '全成本', '市场趋势', '行业主线', '个股强度', '持续与衰竭', '退潮与回调', '二次启动', '启动前兆', '领涨接力', '持有与退出', '大行情捕获', '蓄势与加速', '等待与时间止损', '主线资金竞争', 'AI 分析', '研究项目', 'ETF 评分',
     ])
     expect(navigation.currentRoute.value.name).toBe('research-backtests')
     expect(navigation.getRoutes().map(route => route.path)).not.toContain('/research/profit')
@@ -24,7 +24,7 @@ it('keeps the research tabs in sync with the available pages', async () => {
 // Load each lazy route separately so a cold transform of an earlier page
 // cannot consume the timeout budget for every subsequent page.
 it.each([
-  'next', 'results', 'combined', 'account', 'sources', 'costs', 'trend', 'industry', 'leaders', 'persistence', 'rotation',
+  'next', 'ledger', 'results', 'combined', 'account', 'sources', 'costs', 'trend', 'industry', 'leaders', 'persistence', 'rotation',
   'restart', 'precursor', 'relay', 'horizon', 'capture', 'rebound', 'patience', 'competition',
 ])('opens the %s research route', async name => {
   const navigation = createRouter({ history: createMemoryHistory(), routes: router.options.routes })

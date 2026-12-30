@@ -1,3 +1,7 @@
+export const kinds: Record<string, string> = {
+  weekly_macd_golden_cross: '周线 MACD 金叉', volume_breakout_ma60: '日线放量突破 60 日均线',
+}
+
 export type Observation = { name: string; code: string; kind: string; source: string; first: string }
 type Base = {
   as_of: string; close_day: string | null; for_day: string | null; run_id: number | null

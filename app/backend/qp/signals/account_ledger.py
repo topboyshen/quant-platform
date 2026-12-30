@@ -1,0 +1,314 @@
+"""Cash-constrained projection of scheduled ETF alerts. No writes or trading.
+
+A source event owns exactly its first allowed attempt, even if it didn't fill.
+Compute purchases independently in decimal without synthesizing a sale. Check
+each settlement against both the production convention and the recorded return.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+from collections import Counter
+from decimal import Decimal
+from typing import Any
+from urllib.parse import quote
+
+from qp.signals.chain_base import CST
+from qp.signals.data_quality import HORIZON
+from qp.signals.outcome_core import OutcomeSettings
+from qp.signals.return_convention import compute_ledger
+
+Row = dict[str, Any]
+SETTINGS = OutcomeSettings()
+CAPITAL = Decimal(300_000)
+BUDGET = Decimal(str(SETTINGS.notional))
+COMMISSION = Decimal(str(SETTINGS.commission_rate))
+MINIMUM = Decimal(str(SETTINGS.min_commission))
+SLIP = Decimal(str(SETTINGS.slippage_rate))
+STAMP = Decimal(str(SETTINGS.stamp_duty_rate))
+
+_REASONS = {
+    "late_reminder": "信号就绪时已错过首次开盘",
+    "awaiting_open": "等待下个交易日开盘",
+    "calendar_unknown": "交易日历不完整，暂不能确认成交日期",
+    "entry_missing": "缺少可核对的开盘成交记录",
+    "entry_conflict": "不同持有期的买入记录互相矛盾",
+    "unverified_outcome": "成交或持有期记录无法核实",
+    "price_basis_conflict": "报价口径不一致",
+    "queue_uncertain": "排队成交情况不明",
+    "decision_reference_close_missing": "缺少信号日参考收盘价",
+    "limit_up_no_executable_liquidity": "涨停无法买入",
+    "suspended_or_no_next_session_bar": "停牌或缺少下一交易日行情",
+    "notional_below_one_board_lot": "单笔预算不足一手",
+    "entry_bar_invalid": "开盘行情异常，未成交",
+    "awaiting_exit": "已模拟买入，等待持有期结束",
+    "exit_missing": "已买入，缺少到期卖出记录",
+    "limit_down_no_executable_liquidity": "已买入，跌停无法卖出",
+}
+
+
+def _price(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float, Decimal))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and 0.0001 <= value < 1e14
+    )
+
+
+def _leg(price: Decimal, shares: int, *, sale: bool = False) -> Row:
+    fill = price * (1 - SLIP if sale else 1 + SLIP)
+    amount = fill * shares
+    fee = max(MINIMUM, amount * COMMISSION) + (amount * STAMP if sale else 0)
+    return dict(price=price, fill=fill, shares=shares, amount=amount, fee=fee, slippage=shares * price * SLIP)
+
+
+def _purchase(price: Decimal) -> Row | None:
+    # The order must meet both the minimum fee and the proportional fee.
+    cost = price * SETTINGS.lot_size * (1 + SLIP)
+    lots = min((BUDGET - MINIMUM) // cost, BUDGET // (cost * (1 + COMMISSION)))
+    return _leg(price, int(lots) * SETTINGS.lot_size) if lots >= 1 else None
+
+
+def _round_trip(buy: Row, close: Any, recorded: Any) -> Row | None:
+    if not _price(close) or recorded is None or not math.isfinite(recorded):
+        return None
+    canonical = compute_ledger(
+        float(buy["price"]),
+        float(close),
+        notional=SETTINGS.notional,
+        lot_size=SETTINGS.lot_size,
+        commission_rate=SETTINGS.commission_rate,
+        min_commission=SETTINGS.min_commission,
+        slippage_rate=SETTINGS.slippage_rate,
+        stamp_duty_rate=SETTINGS.stamp_duty_rate,
+    )
+    if canonical is None or canonical.shares != buy["shares"]:
+        return None
+    sell = _leg(Decimal(str(close)), canonical.shares, sale=True)
+    gross = (sell["price"] - buy["price"]) * canonical.shares
+    fees = buy["fee"] + sell["fee"]
+    slippage = buy["slippage"] + sell["slippage"]
+    net = gross - fees - slippage
+    # Persisted chain rates have eight fractional digits. No cent rounding
+    # between legs, no second deduction of the slippage embedded in fills.
+    if not math.isclose(canonical.net_return, float(net / BUDGET), abs_tol=1e-12, rel_tol=0):
+        return None
+    if not math.isclose(float(recorded), float(net / BUDGET), abs_tol=5.001e-9, rel_tol=0):
+        return None
+    return dict(sell=sell, gross=gross, fees=fees, slippage=slippage, net=net)
+
+
+def _benchmark(raw: Row) -> Row | None:
+    if raw["benchmark_code"] != SETTINGS.benchmark_code or not _price(raw["benchmark_entry_open"]):
+        return None
+    buy = _purchase(Decimal(str(raw["benchmark_entry_open"])))
+    if buy is None:
+        return None
+    result = _round_trip(buy, raw["benchmark_exit_close"], raw["benchmark_return"])
+    if result is None:
+        return None
+    return dict(code=SETTINGS.benchmark_code, buy=buy, sell=result["sell"], net=result["net"])
+
+
+def _event(raw: Row, first: dt.date) -> Row:
+    fields = (
+        "code",
+        "name",
+        "kind",
+        "source",
+        "reference_basis",
+        "trade_date",
+        "decision_id",
+        "decision_uid",
+        "attempt_id",
+        "run_id",
+        "outcome_uid",
+        "revision",
+        "horizon",
+        "state",
+        "entry_date",
+        "expected_exit",
+    )
+    row = {field: raw[field] for field in fields}
+    event_id = ":".join(quote(str(row[k]), safe="") for k in ("code", "kind", "source"))
+    row.update(
+        event_id=event_id,
+        first=first,
+        reason=_REASONS.get(raw["reason"], "记录待核实"),
+        source_reason=raw["reason"],
+        cash_before=None,
+        cash_after_buy=None,
+        cash_after_exit=None,
+        reserved=0,
+        exit_date=None,
+        buy=None,
+        sell=None,
+        gross=None,
+        fees=None,
+        slippage=None,
+        net=None,
+        benchmark=None,
+        excess=None,
+    )
+    return row
+
+
+def _book_open(row: Row, raw: Row, cash: Decimal) -> Decimal:
+    row["cash_before"] = cash
+    if row["state"] == "unfilled":
+        return cash
+    if row["state"] in ("holding", "settled") and _price(raw["entry_open"]) and row["entry_date"]:
+        buy = _purchase(Decimal(str(raw["entry_open"])))
+        if buy is None:
+            row.update(state="unfilled", reason=_REASONS["notional_below_one_board_lot"])
+            return cash
+        due = buy["amount"] + buy["fee"]
+        if due > cash:
+            row.update(state="unfilled", reason="开盘可用现金不足，未缩小订单或借款")
+            return cash
+        row.update(buy=buy, cash_after_buy=cash - due)
+        return cash - due
+    # Until a later read can establish entry, isolate the maximum exposure
+    # instead of silently spending the same cash again. This isn't a fill.
+    if row["state"] != "unknown":
+        row.update(state="unknown", reason=_REASONS["entry_missing"])
+    row["reserved"] = min(cash, BUDGET)
+    return cash - row["reserved"]
+
+
+def _book_close(row: Row, raw: Row, cash: Decimal, now: dt.datetime) -> Decimal:
+    if row["buy"] is None or row["state"] != "settled":
+        return cash
+    day = raw["exit_date"]
+    if (
+        not day
+        or day != raw["expected_exit"]
+        or day <= row["entry_date"]
+        or row["horizon"] != HORIZON
+        or dt.datetime.combine(day, dt.time(15), tzinfo=CST) > now
+    ):
+        row.update(state="holding", reason=_REASONS["exit_missing"])
+        return cash
+    result = _round_trip(row["buy"], raw["exit_close"], raw["net_return"])
+    if result is None:
+        row.update(state="holding", reason="成交价格与记录净收益未核平，暂不结算")
+        return cash
+    cash += result["sell"]["amount"] - result["sell"]["fee"]
+    benchmark = _benchmark(raw)
+    row.update(
+        result,
+        exit_date=day,
+        cash_after_exit=cash,
+        benchmark=benchmark,
+        reason="已按到期收盘价模拟卖出" if benchmark else "已结算，同期对照缺失或未核平",
+    )
+    if benchmark:
+        row["excess"] = result["net"] - benchmark["net"]
+    return cash
+
+
+def _summary(rows: list[Row], cash: Decimal, coverage: Row) -> tuple[Row, Row]:
+    states = Counter(r["state"] for r in rows)
+    counts = {state: states[state] for state in ("repeat", "pending", "holding", "unfilled", "unknown", "settled")}
+    counts["new"] = len(rows) - counts["repeat"]
+    settled = [r for r in rows if r["state"] == "settled"]
+    matched = [r["benchmark"]["net"] for r in settled if r["benchmark"]]
+    compared = sum(matched) if matched and len(matched) == len(settled) else None
+    totals = {key: sum(r[key] for r in settled) for key in ("net", "fees", "gross", "slippage")}
+    opened = [r for r in rows if r["state"] == "holding"]
+    cost = sum(r["buy"]["amount"] + r["buy"]["fee"] for r in opened)
+    reserve = sum(r["reserved"] for r in rows)
+    if cash < 0 or cash + cost + reserve != CAPITAL + totals["net"]:
+        raise ValueError("cash and position costs do not reconcile")
+    complete = bool(coverage["runs"]) and not (
+        coverage["incomplete_runs"]
+        or coverage["invalid_sources"]
+        or counts["unknown"]
+        or len(matched) != len(settled)
+        or any(r["source_reason"] != "awaiting_exit" for r in opened)
+        or any(
+            r["state"] == "unfilled"
+            and r["source_reason"] in ("suspended_or_no_next_session_bar", "entry_bar_invalid", "late_reminder")
+            for r in rows
+        )
+    )
+    account = dict(
+        totals,
+        cash=cash,
+        open_cost=cost,
+        reserved=reserve,
+        matched=len(matched),
+        benchmark_net=compared,
+        excess=totals["net"] - compared if compared is not None else None,
+        complete=complete,
+    )
+    return counts, account
+
+
+def build_ledger(source: Row, *, now: dt.datetime) -> Row:
+    """Project one shared account as of a single read-only evidence snapshot."""
+    if now.utcoffset() is None:
+        raise ValueError("now must include a time zone")
+    now = now.astimezone(CST)
+    rows: list[Row] = []
+    first: dict[tuple[str, str, dt.date], dt.date] = {}
+    orders: set[int] = set()
+    schedule: list[tuple[dt.date, bool, int, Row]] = []
+    for raw in sorted(
+        source["rows"], key=lambda r: (r["trade_date"], r["code"], r["kind"], r["source"], r["decision_id"])
+    ):
+        day = raw["trade_date"]
+        key = raw["code"], raw["kind"], raw["source"]
+        repeat = key in first
+        row = _event(raw, first.setdefault(key, day))
+        index = len(rows)
+        rows.append(row)
+        if repeat:
+            row.update(state="repeat", reason="重复提醒，沿用首次事件，不重复交易", entry_date=None, expected_exit=None)
+            continue
+        if raw["decision_id"] in orders:
+            row.update(state="unfilled", reason="同一标的同一次决策已合并为一张订单")
+            continue
+        orders.add(raw["decision_id"])
+        entry = raw["entry_date"]
+        if entry and dt.datetime.combine(entry, dt.time(9, 30), tzinfo=CST) > now:
+            row.update(state="pending", reason=_REASONS["awaiting_open"])
+            continue
+        if not entry or entry <= day:
+            row.update(state="unknown", reason=_REASONS["calendar_unknown"], entry_date=None)
+            entry = day + dt.timedelta(days=1)
+            if entry > now.date():
+                continue
+        schedule.append((entry, False, index, raw))
+        if raw["state"] == "settled":
+            schedule.append((max(entry, raw["exit_date"] or entry), True, index, raw))
+    cash = CAPITAL
+    # Open orders precede ALL sales at the same day's close. Ties are resolved
+    # by the stable source order above, never by future performance.
+    for _, sale, index, raw in sorted(schedule):
+        row = rows[index]
+        cash = _book_close(row, raw, cash, now) if sale else _book_open(row, raw, cash)
+    counts, account = _summary(rows, cash, source["coverage"])
+    rules = {
+        name: getattr(SETTINGS, name)
+        for name in (
+            "notional",
+            "commission_rate",
+            "min_commission",
+            "stamp_duty_rate",
+            "slippage_rate",
+            "lot_size",
+            "benchmark_code",
+        )
+    }
+    rows.sort(key=lambda r: r["trade_date"], reverse=True)
+    return dict(
+        as_of=now.isoformat(timespec="seconds"),
+        coverage=source["coverage"],
+        rules=dict(rules, capital=CAPITAL, horizon=HORIZON),
+        counts=counts,
+        account=account,
+        rows=rows,
+    )
