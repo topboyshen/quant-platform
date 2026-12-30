@@ -25,7 +25,7 @@ from qp.signals.return_convention import RETURN_CONVENTION_VERSION
 Row = dict[str, Any]
 
 
-def _reminders(db: Session, now: dt.datetime) -> tuple[list[Row], Row]:
+def _reminders(db: Session, now: dt.datetime, *, valid_run_ids: set[int] | None = None) -> tuple[list[Row], Row]:
     # Select the latest scheduled attempt before testing completeness. A
     # failed timer retry must not resurrect the previous successful batch.
     ids = scheduled_run_ids(now.date(), cutoff=now + dt.timedelta(microseconds=1)).where(EodRun.started_at <= now)
@@ -178,6 +178,11 @@ def _reminders(db: Session, now: dt.datetime) -> tuple[list[Row], Row]:
         and trigger_counts[i, "allowed"] >= runs[i].allowed_signal_count
         and trigger_counts[i, "blocked"] >= runs[i].blocked_signal_count
     }
+    if valid_run_ids is not None:
+        # Reuse the exact scheduled pool for marks, including days without
+        # a new trigger. Keep this internal set out of the JSON response.
+        valid_run_ids.clear()
+        valid_run_ids.update(complete)
     days = [run.decision_date for run in runs.values()]
     return [r for r in reminders if r["run_id"] in complete], {
         "first_day": min(days, default=None),
@@ -351,7 +356,7 @@ def _execution(row: Row, history: list[ChainOutcome], original: DecisionOutcome 
     return status("holding", "exit_missing", entered[0])
 
 
-def read_ledger_source(session: Session, *, now: dt.datetime) -> Row:
+def read_ledger_source(session: Session, *, now: dt.datetime, valid_run_ids: set[int] | None = None) -> Row:
     """Read in the caller's repeatable-read snapshot, using Shanghai trading days."""
     if now.utcoffset() is None:
         raise ValueError("ledger cutoff must be timezone-aware")
@@ -360,7 +365,7 @@ def read_ledger_source(session: Session, *, now: dt.datetime) -> Row:
     # malformed import claims the daily bar was already complete.
     closed = now.date() if now.time() >= dt.time(15) else now.date() - dt.timedelta(days=1)
     with session.no_autoflush:
-        reminders, coverage = _reminders(session, now)
+        reminders, coverage = _reminders(session, now, valid_run_ids=valid_run_ids)
         histories: dict[str, list[ChainOutcome]] = defaultdict(list)
         outcomes = (
             select(ChainOutcome)

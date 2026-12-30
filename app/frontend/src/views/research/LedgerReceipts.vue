@@ -6,6 +6,7 @@ import type { Ledger } from './signalLedger'
 
 const props = defineProps<{ ledger: Ledger }>()
 const real = shallowRef<ReturnType<typeof receipts>>()
+const importedAt = ref('')
 const error = ref(''), busy = ref(false)
 let generation = 0
 function clearReceipts() {
@@ -30,7 +31,10 @@ async function open(event: Event) {
   try {
     if (file.size > byteLimit) throw new Error('请使用不超过 2 MB 的 CSV。')
     const text = await file.text()
-    if (current === generation) real.value = receipts(text, props.ledger)
+    if (current === generation) {
+      real.value = receipts(text, props.ledger)
+      importedAt.value = props.ledger.as_of
+    }
   } catch (e) {
     if (current !== generation) return
     error.value = e instanceof Error && !(e instanceof DOMException) ? e.message : '文件读取失败。'
@@ -46,8 +50,9 @@ async function open(event: Event) {
       <h2>实盘交割</h2>
       <span class="pub-status">{{ real ? '本地文件 · 来源未验证' : '未接入券商' }}</span>
     </div>
-    <p v-if="!real">尚无实盘盈亏。可在本页单独核算脱敏交割单。数据不上传，不计入模拟账，刷新或离开本页即清除。</p>
+    <p v-if="!real">尚无实盘盈亏。可在本页单独核算脱敏交割单。数据不上传，不计入模拟账。重新加载网页或离开本页即清除。</p>
     <template v-else>
+      <p>按 {{ importedAt.slice(0, 19).replace('T', ' ') }} 的模拟账本关联。行情更新不会改动本地交割，重新读取文件可按最新账本核对。</p>
       <p v-if="real.inferred" class="pub-loss">按代码、买卖方向和模拟成交日自动关联，请逐项核实。</p>
       <div aria-live="polite">
         已结清 {{ real.closed }} 个事件 · 实盘交割净盈亏

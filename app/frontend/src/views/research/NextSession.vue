@@ -120,13 +120,14 @@ onBeforeUnmount(() => {
           <p v-else>本次没有新增或重复信号。风控拦截的标的可在本次运行中查看。</p>
           <p>这份名单在 {{ ready.for_day }} 15:00 收盘时失效。收盘任务通常在 15:30 开始，生成新信号后即可查看。</p>
           <div class="pub-links">
-            <router-link to="/research/ledger">看信号账本和净盈亏 →</router-link>
+            <router-link to="/research/ledger">看信号账本、持仓盈亏和退出提醒 →</router-link>
             <router-link to="/signals/outcomes">查看模拟成交 →</router-link>
           </div>
         </section>
       </template>
       <section v-else class="pub-panel">
         <h2>{{ result.state === 'waiting' ? '等待本次收盘信号' : '暂时无法列出信号' }}</h2>
+        <router-link to="/research/ledger">查看已有模拟持仓和退出提醒 →</router-link>
         <p v-if="result.state === 'calendar'">交易日历未覆盖，暂时无法确定下一个交易日。</p>
         <template v-else>
           <p v-if="result.state === 'waiting'">{{ result.close_day }} 的收盘任务通常在 15:30 开始，结果生成后即可查看。</p>
