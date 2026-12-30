@@ -122,7 +122,7 @@ def copy_dependencies(site, lock, dest):
         raise ValueError(f"missing dependencies: {sorted(PACKAGES - copied)}")
 
 
-def prepare(study, sources, site, lock, dest, registration):
+def prepare(study, sources, site, lock, dest, registration, protocol):
     if dest.exists() or dest.is_symlink():
         raise ValueError("use a fresh runtime directory")
     plan = watch.verified(study / "registration.json", registration)
@@ -133,6 +133,12 @@ def prepare(study, sources, site, lock, dest, registration):
     with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
         root = Path(temp) / "bundle"
         root.mkdir()
+        # The current guide can change after a study is registered. Its prose
+        # is not interchangeable with the bytes used by the offline auditors.
+        document = root / "ATTRIBUTION.md"
+        shutil.copyfile(protocol, document)
+        if watch.digest(document) != plan["protocol_sha256"]:
+            raise ValueError("registered protocol drift")
         copy_sources(sources, plan, root)
         copy_dependencies(site.resolve(strict=True), lock, root / "vendor")
         for name in ("watch.py", "read.py"):
@@ -154,4 +160,5 @@ if __name__ == "__main__":
     for arg in ("study", "sources", "site", "lock", "dest"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--registration", required=True)
+    parser.add_argument("--protocol", required=True, type=Path)
     print(prepare(**vars(parser.parse_args())))

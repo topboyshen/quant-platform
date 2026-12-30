@@ -164,6 +164,7 @@ def observe(study, root, stamp, check):
     manifest = verified(root / "runtime.json", runtime)
     if (
         manifest["registration_sha256"] != registration
+        or manifest["files"].get("ATTRIBUTION.md") != plan["protocol_sha256"]
         or inventory(root) != manifest["files"]
     ):
         raise ValueError("runtime or registration drift")

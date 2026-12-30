@@ -44,10 +44,16 @@ class ObserverTest(unittest.TestCase):
         self.folder.mkdir(parents=True)
         self.worker = self.root / "read.py"
         self.worker.write_text("# pinned fixture")
+        self.protocol = self.root / "ATTRIBUTION.md"
+        self.protocol.write_text("registered protocol")
+        launcher = self.study / "watch.py"
+        launcher.write_text("# archival launcher")
         self.plan = self.study / "registration.json"
         self.plan.write_text(
             json.dumps(
                 {
+                    "watch_sha256": watch.digest(launcher),
+                    "protocol_sha256": watch.digest(self.protocol),
                     "start": "2027-01-04",
                     "through": "2027-01-22",
                     "python": str(base / "removed-release" / "bin" / "python"),
@@ -190,6 +196,25 @@ class ObserverTest(unittest.TestCase):
             run.assert_called_once()
         self.assertEqual(json.loads(self.new.read_bytes())["errors"], bad["errors"])
 
+    def test_updated_guide_cannot_replace_the_registered_protocol(self):
+        new = self.study / "new"
+        changed = self.study / "current.md"
+        changed.write_text("updated wording")
+        with patch.object(watch.dt, "datetime", wraps=dt.datetime) as clock:
+            clock.now.return_value = STAMP
+            with self.assertRaisesRegex(ValueError, "protocol drift"):
+                prepare["prepare"](
+                    self.study,
+                    self.study,
+                    self.study,
+                    self.plan,
+                    new,
+                    self.pin,
+                    changed,
+                )
+        self.assertFalse(new.exists())
+        self.assertEqual(watch.digest(self.root / "runtime.json"), self.runtime)
+
     def test_missing_dependency_does_not_build_or_modify_existing_binding(self):
         lock = self.study / "lock"
         lock.write_text("SQLAlchemy==1\n")
@@ -198,7 +223,9 @@ class ObserverTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing dependencies"):
             prepare["copy_dependencies"](empty, lock, self.study / "vendor")
         with self.assertRaisesRegex(ValueError, "fresh runtime"):
-            prepare["prepare"](self.study, empty, empty, lock, self.root, self.pin)
+            prepare["prepare"](
+                self.study, empty, empty, lock, self.root, self.pin, self.protocol
+            )
         self.assertEqual(watch.digest(self.root / "runtime.json"), self.runtime)
 
     def test_open_day_uses_only_scores_and_frozen_ledger(self):
