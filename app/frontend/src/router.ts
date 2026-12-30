@@ -37,6 +37,7 @@ export const router = createRouter({
           path: 'research', component: () => import('./views/research/ResearchLayout.vue'), children: [
             { path: '', name: 'research-backtests', component: () => import('./views/research/Backtests.vue') },
             { path: 'next', name: 'research-next', component: () => import('./views/research/NextSession.vue') },
+            { path: 'ledger', name: 'research-ledger', component: () => import('./views/research/SignalLedger.vue') },
             { path: 'results', name: 'research-results', component: () => import('./views/research/ResultsOverview.vue') },
             { path: 'combined', name: 'research-combined', component: () => import('./views/research/CombinedPlan.vue') },
             { path: 'account', name: 'research-account', component: () => import('./views/research/PersonalAccount.vue') },

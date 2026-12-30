@@ -1,11 +1,13 @@
-"""Authenticated, read-only view of the latest scheduled closing signals."""
+"""Authenticated, read-only closing signals and account ledger."""
 
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from qp.auth.sessions import resolve_session
 from qp.config import get_settings
@@ -324,8 +326,9 @@ def brief(db: Session, now: dt.datetime) -> dict[str, Any]:
     return answer
 
 
-@app.get("/session")
-def session_view(request: Request) -> JSONResponse:
+def _read(
+    request: Request, report: Callable[[Session, dt.datetime], dict[str, Any]]
+) -> JSONResponse:
     cookie = request.cookies.get(get_settings().cookie_name)
     if not cookie:
         raise HTTPException(401)
@@ -335,5 +338,25 @@ def session_view(request: Request) -> JSONResponse:
         if resolve_session(db, cookie) is None:
             raise HTTPException(401)
         db.expunge_all()
-        result = brief(db, dt.datetime.now(CST))
-    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+        result = report(db, dt.datetime.now(CST))
+    return JSONResponse(
+        jsonable_encoder(result), headers={"Cache-Control": "private, no-store"}
+    )
+
+
+@app.get("/session")
+def session_view(request: Request) -> JSONResponse:
+    return _read(request, brief)
+
+
+def ledger(db: Session, now: dt.datetime) -> dict[str, Any]:
+    # A missing ledger dependency during an upgrade must not affect /session.
+    from qp.signals.account_ledger import build_ledger
+    from qp.signals.ledger_source import read_ledger_source
+
+    return build_ledger(read_ledger_source(db, now=now), now=now)
+
+
+@app.get("/ledger")
+def ledger_view(request: Request) -> JSONResponse:
+    return _read(request, ledger)

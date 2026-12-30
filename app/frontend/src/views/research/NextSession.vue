@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../../api/client'
 import { setAuthed } from '../../router'
-import { briefCounts, briefSummary, verifyBrief, type Brief } from './nextSession'
+import { briefCounts, briefSummary, kinds, verifyBrief, type Brief } from './nextSession'
 import TradeCosts from './TradeCosts.vue'
 
 const route = useRoute(), router = useRouter()
@@ -15,9 +15,6 @@ const signals = computed(() => {
   const { close_day, watch } = ready.value
   return [...watch].sort((a, b) => Number(b.first === close_day) - Number(a.first === close_day))
 })
-const kinds: Record<string, string> = {
-  weekly_macd_golden_cross: '周线 MACD 金叉', volume_breakout_ma60: '日线放量突破 60 日均线',
-}
 const qualityLabels = {
   pending: '收盘信号已生成。17:50 单独检查数据质量。',
   ok: '收盘数据检查正常。',
@@ -123,6 +120,7 @@ onBeforeUnmount(() => {
           <p v-else>本次没有新增或重复信号。风控拦截的标的可在本次运行中查看。</p>
           <p>这份名单在 {{ ready.for_day }} 15:00 收盘时失效。收盘任务通常在 15:30 开始，生成新信号后即可查看。</p>
           <div class="pub-links">
+            <router-link to="/research/ledger">看信号账本和净盈亏 →</router-link>
             <router-link to="/signals/outcomes">查看模拟成交 →</router-link>
           </div>
         </section>
