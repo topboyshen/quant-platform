@@ -97,6 +97,53 @@ with the full digest of an already verified release. The lock file stays at
 Install `activation-lock.conf` under the observation service's user-unit
 drop-in directory and reload the user manager. Release trees stay sealed.
 
+### Retain scheduling evidence
+
+This observer covers the existing ten-session window from 2026-12-23
+through 2027-01-06 in Shanghai time. Keep the original engine fingerprint
+and study start pinned for this window. Merging these files does not switch
+the host. A release with different engine sources fails the fingerprint
+check even when its application tests pass. Keep the compatible frozen
+release during observation. Do not rerun jobs to replace missing evidence.
+
+The existing evening and release reviews share three files in
+`/usr/local/lib/qp-test-169/`. Maintain them together as root-owned files
+in a directory writable only by root. The host already provides the operator
+and service account permissions.
+
+| Repository source | Installed name | Mode | Responsibility |
+| --- | --- | --- | --- |
+| [Observer](observation/observe) | `observe` | 0755 | Validate the date and pass evidence to the worker only after successful collection |
+| [Journal reader](observation/journal-evidence) | `journal-evidence` | 0755 | Read selected systemd lifecycle events and retain them across rotations |
+| [Daily checker](observation/daily-check.py) | `check.py` | 0644 | Read the current release, frozen evidence and a read-only PostgreSQL snapshot as `qp` |
+
+The journal reader is the only component that writes evidence. It locks
+the private root-owned directory `/var/lib/qp-observation-journal/` (0700)
+and atomically updates `events.jsonl` (0600). It retains individual events
+across rotations. A valid pair requires the same boot, service and invocation
+with the start before success. Duplicate events do not increase coverage.
+Conflicts fail the review. A damaged historical checkpoint must not prevent
+retention of new, valid journal events.
+
+The journal had already rotated for 2026-12-23. The separate, private
+`syslog-checkpoint.jsonl` records only three original runs from forwarded
+systemd logs. The reader checks the digest and the successful research
+review in `2026-12-29-prior-verification.json`, including the three run IDs.
+The checker also matches timer receipts, execution times and the invocation
+IDs from the freeze and dual-engine evidence. It labels historical proofs
+explicitly. Even a partial native event for the service on that day prevents
+fallback. Other dates require native journal evidence. Keep host evidence
+and release receipts outside Git.
+
+For each rule scan, reconcile the inserted count, distinct target codes,
+signal type and links to the scan and scheduled close. The first two days
+predate the version field and may omit it only for zero inserts and zero
+stored samples. From December 25 the report also contains daily returns.
+Compare the reported levels and returns to the stored rotation marks.
+The 17:50 data check must attest to the same scheduled close and report
+delivery. A later reassessment cannot replace that receipt. These checks
+do not run the strategy or change the observed sample count.
+
 ## Rollback semantics
 
 The automatic rollback restores the previous **venv and code**. It does not
@@ -120,9 +167,12 @@ scripts or credentials from historical release directories.
 - For releases with `CONTENT.sha256.json`, run `app/deploy/bin/qp-verify-release <release>`.
   Add `--checkout <clean-source-tree>` after building the pinned checkout's frontend to
   compare the listed files with that source and build. See the [0.3.166 example](REVIEW-2026-12-23.md).
-- Check both scripts with `bash -n app/deploy/bin/qp-release-activate` and
+- Check the launchers with `bash -n app/deploy/bin/qp-release-activate`,
+  `bash -n app/deploy/observation/observe` and
   `bash -n app/deploy/observation/research-review-hook`.
 - From `app/backend`, run `python -m pytest -q --run-assets tests/test_release_activation.py tests/test_research_release_review.py`.
   The tests use temporary releases and simulated services, calendars and receipts.
+- Run `python -m pytest -q --run-assets tests/test_observation_journal.py tests/test_daily_observation_provenance.py`
+  from `app/backend` for isolated journal, provenance and delivery checks. These tests use synthetic records.
 - Existing deployment receipts should record the script's `ACTIVATE_OK` or
   `ROLLBACK_*` line.
