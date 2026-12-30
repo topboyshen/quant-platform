@@ -402,11 +402,14 @@ def test_daily_and_cumulative_use_independent_bases(engine, missing):
 def test_report_counts_each_horizon_and_displays_real_cutoffs(engine, monkeypatch):
     from test_m15_etf_score import payload as score_payload
 
+    from qp.models.market import TradingDay
     from qp.research import etf_score
 
     today = dt.date(2032, 1, 12)
     monkeypatch.setattr(etf_score, "now_cst", lambda: dt.datetime.combine(today, dt.time(17, 40)))
     with Session(engine) as session:
+        # Fix the session used for staleness even when other tests seeded older trading days.
+        session.merge(TradingDay(origin="qp", date=today, is_open=True, source="test"))
         for h, cutoff in [(5, today), (20, today - dt.timedelta(days=3))]:
             snapshot = score_payload(version=f"daily-{h}", horizon=h, cutoff=cutoff)
             if h == 20:
@@ -422,7 +425,8 @@ def test_report_counts_each_horizon_and_displays_real_cutoffs(engine, monkeypatc
                 assert "20日模型：今天没有快照" in message
             else:
                 assert "20日 40/40 可评分" in message and str(cutoff) in message
-                assert report["data_quality"]["stale"]
+                assert report["scores"]["20"]["expected_cutoff"] == today.isoformat()
+                assert report["data_quality"]["stale"] == [f"20d stale（cutoff {cutoff}）"]
 
 
 def test_incomplete_snapshot_is_not_promoted_as_a_full_ranking(engine, monkeypatch):
