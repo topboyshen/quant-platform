@@ -13,6 +13,9 @@ import json
 import math
 import statistics
 import tempfile
+from collections import defaultdict
+from datetime import date
+from itertools import chain, groupby
 from pathlib import Path
 
 STAGES = [
@@ -133,71 +136,470 @@ def csv_rows(folder, name):
     return csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
 
 
-def check_path(row, days):
-    model = row["model"]
-    require(row["etf"] + row["stocks"] + row["reserve"] == 300000, model)
+CAPITAL = 300_000
+MONTHLY_DRAW = 30_000
+FRICTIONS = (
+    "etf_comm",
+    "etf_slip",
+    "stock_commission",
+    "stock_transfer",
+    "stock_stamp",
+    "stock_slippage",
+    "stock_tax",
+)
+DAILY = (
+    "etf_nav",
+    "stock_nav",
+    "etf_cash",
+    "stock_cash",
+    "etf_mv",
+    "stock_mv",
+    "etf_due",
+    "stock_due",
+    "reserve_left",
+    "overhead",
+    "time_cost",
+    "wealth",
+    "economic",
+    "exposure",
+    "available",
+    "due",
+    "trade_nav",
+)
+MONTHLY = ("opening", "ending", "net", "wealth")
+DRAWS = (
+    "etf_paid",
+    "stock_paid",
+    "paid",
+    "gap",
+    "etf_end",
+    "stock_end",
+    "reserve",
+    "unpaid",
+    "wealth",
+)
+ANNUAL = ("paid", "gap", "end_wealth", "end_economic", "withdraw_pnl")
+
+
+def match(actual, expected, field, where, tolerance=0.001):
     require(
-        abs(
-            row["gross"]
-            - row["frictions"]
-            - row["overhead"]
-            - row["time_cost"]
-            - row["net"]
-        )
-        < 0.01,
-        "costs: " + model,
+        abs(actual - expected) < tolerance, f"{where}: {field} ({actual} != {expected})"
     )
-    dates = [d for d, _, _ in days]
-    require(len(days) == row["n"] and dates == sorted(set(dates)), "calendar: " + model)
-    require(dates[0] == row["start"] and dates[-1] == row["end"], "period: " + model)
-    require(abs(days[-1][1] - 300000 - row["net"]) < 0.001, "net: " + model)
-    for index, metric, drop in [(1, "dd", "drop"), (2, "account_dd", "account_drop")]:
-        peak = 300000
-        worst, amount = 0, 0
-        for point in days:
-            value = point[index]
-            peak = max(peak, value)
-            if 1 - value / peak > worst:
-                worst, amount = 1 - value / peak, peak - value
-        require(math.isclose(worst, row[metric], abs_tol=1e-10), metric + ": " + model)
-        require(math.isclose(amount, row[drop], abs_tol=0.001), drop + ": " + model)
+
+
+def ledger(folder, name, keys, fields):
+    groups = defaultdict(list)
+    rows = csv_rows(folder, name)
+    require(
+        rows.fieldnames and len(set(rows.fieldnames)) == len(rows.fieldnames),
+        f"{name}: columns",
+    )
+    for line, row in enumerate(rows, 2):
+        require(None not in row and None not in row.values(), f"{name}:{line}: columns")
+        for field in fields:
+            try:
+                value = float(row[field])
+            except (KeyError, ValueError) as exc:
+                raise ValueError(f"{name}:{line}: invalid {field}") from exc
+            require(math.isfinite(value), f"{name}:{line}: nonfinite {field}")
+            row[field] = value
+        groups[tuple(row[key] for key in keys)].append(row)
+    return groups
+
+
+def check_daily(row, day, completed, where):
+    for leg in ("etf", "stock"):
+        parts = [day[f"{leg}_{k}"] for k in ("cash", "mv", "due")]
+        require(min(parts) >= 0, f"{where}: {leg} balance")
+        match(day[leg + "_nav"], sum(parts), leg + "_nav", where)
+    match(day["due"], day["etf_due"] + day["stock_due"], "due", where)
+    match(day["trade_nav"], day["etf_nav"] + day["stock_nav"], "trade_nav", where)
+    require(
+        0 <= day["available"] <= day["etf_cash"] + day["stock_cash"] + 0.001,
+        f"{where}: available",
+    )
+    # Half of the monthly budget is cash expense, the other half is time.
+    accrued = completed * row["monthly"] / 2
+    match(day["overhead"], row["initial"] + accrued, "overhead", where)
+    match(day["time_cost"], accrued, "time_cost", where)
+    match(day["reserve_left"], row["reserve"] - day["overhead"], "reserve_left", where)
+    require(
+        day["reserve_left"] >= 0 or row["model"] == "outside", f"{where}: reserve_left"
+    )
+    match(day["wealth"], day["trade_nav"] + day["reserve_left"], "wealth", where)
+    match(day["economic"], day["wealth"] - day["time_cost"], "economic", where)
+    require(day["economic"] > 0, f"{where}: economic")
+    match(
+        day["exposure"] * day["wealth"],
+        day["etf_mv"] + day["stock_mv"],
+        "exposure",
+        where,
+    )
+
+
+def check_drawdown(row, days, key, prefix, where):
+    peak, top = CAPITAL, "initial"
+    worst, amount, high, start, trough = 0, 0, CAPITAL, top, ""
+    for day in days:
+        value = day[key]
+        if value > peak:
+            top, peak = day["day"], value
+        if 1 - value / peak > worst:
+            worst, amount, high, start, trough = (
+                1 - value / peak,
+                peak - value,
+                peak,
+                top,
+                day["day"],
+            )
+    recovery = next(
+        (d["day"] for d in days if trough and d["day"] > trough and d[key] >= high), ""
+    )
+    match(row[prefix + "dd"], worst, prefix + "dd", where, 1e-10)
+    match(row[prefix + "drop"], amount, prefix + "drop", where)
+    for field, value in (("peak", start), ("trough", trough), ("recovery", recovery)):
+        require(row[prefix + field] == value, f"{where}: {prefix}{field}")
+
+
+def check_path(row, days, months):
+    where = f"{row['band']}/{row['model']}"
+    labels = {"model", "start", "end", "peak", "trough", "recovery"}
+    for field in (set(FIELDS) - labels) | {"round_delta", "trade_gain"}:
+        value = row.get(field)
+        require(
+            type(value) in (float, int) and math.isfinite(value),
+            f"{where}: invalid {field}",
+        )
+    for key in ("etf", "stocks", "reserve", "initial", "monthly", *FRICTIONS):
+        require(row[key] >= 0, f"{where}: negative {key}")
+    require(row["etf"] + row["stocks"] + row["reserve"] == CAPITAL, f"{where}: capital")
+    match(row["frictions"], math.fsum(row[k] for k in FRICTIONS), "frictions", where)
+    require(abs(row["round_delta"]) < 0.01, f"{where}: round_delta")
+    match(
+        row["trade_gain"],
+        row["gross"] - row["frictions"] + row["round_delta"],
+        "trade_gain",
+        where,
+    )
+    match(row["trade_gain"], row["etf_gain"] + row["stock_gain"], "sleeve gains", where)
+    match(
+        row["net"],
+        row["trade_gain"] - row["overhead"] - row["time_cost"],
+        "net costs",
+        where,
+    )
+
+    dates = [d["day"] for d in days]
+    require(
+        days and len(days) == row["n"] and dates == sorted(set(dates)),
+        f"{where}: calendar",
+    )
+    require(dates[0] == row["start"] and dates[-1] == row["end"], f"{where}: period")
+    require(
+        all(date.fromisoformat(d).isoformat() == d for d in dates), f"{where}: dates"
+    )
+    require(
+        all(
+            (d["start"], d["end"]) == (dates[0], dates[-1]) for d in chain(days, months)
+        ),
+        f"{where}: start/end",
+    )
+    grouped = [list(group) for _, group in groupby(days, key=lambda d: d["day"][:7])]
+    require(
+        len(grouped) == len(months) and row["months"] in (len(months), len(months) - 1),
+        f"{where}: months",
+    )
+    opening, gains, periods = CAPITAL, [], []
+    previous = None
+    for index, (block, month) in enumerate(zip(grouped, months, strict=True)):
+        first, last = block[0]["day"], block[-1]
+        year_month = first[:7]
+        label = f"{where} {year_month}"
+        serial = int(first[:4]) * 12 + int(first[5:7])
+        require(previous is None or serial == previous + 1, f"{label}: missing month")
+        previous = serial
+        complete = index < row["months"]
+        require(
+            month["month"] == year_month and month["through"] == last["day"],
+            f"{label}: through",
+        )
+        require(month["complete"] == str(int(complete)), f"{label}: complete")
+        for day in block:
+            close = complete and day is last
+            at = f"{where} {day['day']}"
+            require(day["complete"] == str(int(close)), f"{at}: complete")
+            check_daily(row, day, index + int(close), at)
+        match(month["opening"], opening, "opening", label)
+        match(month["ending"], last["economic"], "ending", label)
+        match(month["wealth"], last["wealth"], "wealth", label)
+        match(month["net"], month["ending"] - opening, "monthly net", label)
+        opening = month["ending"]
+        if complete:
+            gains.append(month["net"])
+            periods.append((first, last["day"]))
+    require(gains and len(gains) == row["months"], f"{where}: complete months")
+    require(sum(g > 0 for g in gains) == row["wins"], f"{where}: wins")
+    match(row["med_month"], statistics.median(gains), "med_month", where)
+    for key in ("wealth", "economic", "overhead", "time_cost", "due"):
+        match(row[key], days[-1][key], key, where)
+    for leg, capital in (("etf", "etf"), ("stock", "stocks")):
+        match(
+            row[leg + "_gain"],
+            days[-1][leg + "_nav"] - row[capital],
+            leg + "_gain",
+            where,
+        )
+    match(row["net"], days[-1]["economic"] - CAPITAL, "net", where)
+    match(
+        row["mean_invested"],
+        statistics.mean(d["exposure"] for d in days),
+        "mean_invested",
+        where,
+        1e-9,
+    )
+    span = (date.fromisoformat(dates[-1]) - date.fromisoformat(dates[0])).days + 1
+    match(
+        row["cagr"],
+        (row["economic"] / CAPITAL) ** (365.25 / span) - 1,
+        "cagr",
+        where,
+        1e-9,
+    )
+    check_drawdown(row, days, "economic", "", where)
+    check_drawdown(row, days, "wealth", "account_", where)
+    return periods
+
+
+def check_draws(trial, draws, periods, core):
+    where = f"{trial['band']} {trial['start']}..{trial['end']}"
+    require(len(draws) == len(periods) == 12, f"{where}: withdrawal count")
+    first_gap = ""
+    for n, (payment, (_, through)) in enumerate(zip(draws, periods, strict=True), 1):
+        label = f"{where} #{n}"
+        require(
+            payment["no"] == str(n) and payment["through"] == through,
+            f"{label}: no/through",
+        )
+        for leg in ("etf", "stock"):
+            require(
+                0 <= payment[leg + "_paid"] <= MONTHLY_DRAW / 2, f"{label}: {leg}_paid"
+            )
+            require(payment[leg + "_end"] >= 0, f"{label}: {leg}_end")
+        require(payment["unpaid"] >= 0, f"{label}: unpaid")
+        for field in ("paid", "gap"):
+            require(0 <= payment[field] <= MONTHLY_DRAW, f"{label}: {field}")
+        match(
+            payment["paid"], payment["etf_paid"] + payment["stock_paid"], "paid", label
+        )
+        match(payment["gap"], MONTHLY_DRAW - payment["paid"], "gap", label)
+        match(
+            payment["reserve"],
+            core["reserve"] - core["initial"] - n * core["monthly"] / 2,
+            "reserve",
+            label,
+        )
+        match(
+            payment["wealth"],
+            payment["stock_end"] + payment["etf_end"] + payment["reserve"],
+            "wealth",
+            label,
+        )
+        if not first_gap and payment["gap"] > 0:
+            first_gap = str(n)
+    target = 12 * MONTHLY_DRAW
+    for field in ("paid", "gap"):
+        require(0 <= trial[field] <= target, f"{where}: annual {field}")
+        match(
+            trial[field], math.fsum(d[field] for d in draws), "annual " + field, where
+        )
+    match(trial["paid"] + trial["gap"], target, "annual withdrawal", where)
+    match(trial["end_wealth"], draws[-1]["wealth"], "end_wealth", where)
+    match(
+        trial["end_economic"],
+        trial["end_wealth"] - 12 * core["monthly"] / 2,
+        "end_economic",
+        where,
+    )
+    match(
+        trial["withdraw_pnl"],
+        trial["paid"] + trial["end_economic"] - CAPITAL,
+        "withdraw_pnl",
+        where,
+    )
+    require(trial["first_gap"] == first_gap, f"{where}: first_gap")
+    require(
+        trial["restored"]
+        == str(trial["paid"] >= target and trial["end_wealth"] >= CAPITAL),
+        f"{where}: restored",
+    )
+
+
+# The sealed archive carries instrument-level evidence for these scenarios.
+INSPECTED = {
+    "core",
+    "pure",
+    "double",
+    "hold",
+    "fund",
+    "picks",
+    "w70",
+    "w30",
+    "peers",
+    "erR",
+    "erM",
+    "adverse",
+    "delay",
+    "lag_all",
+    "outside",
+}
+TRADE_AMOUNTS = (
+    "qty",
+    "reference",
+    "commission",
+    "slip",
+    "transfer",
+    "stamp",
+    "balance",
+)
+
+
+def check_fills(details, journal, where):
+    # trades.csv contains the core portfolio only. Its ETF fees are rounded
+    # per fill. Compare to those exact fills, not to the unrounded daily fees.
+    fills = {}
+    for sleeve, key in (("ETF", "etf"), ("A", "stock")):
+        for trade in details[key]:
+            etf = sleeve == "ETF"
+            side = trade["kind"] if etf else trade["side"]
+            if etf and side not in ("buy", "sell"):
+                continue
+            identity = (sleeve, trade["day"], trade["code"], side, trade["qty"])
+            require(identity not in fills, f"{where}: duplicate fill {identity}")
+            fills[identity] = (
+                trade["reference" if etf else "price"],
+                trade["fee" if etf else "commission"],
+                trade["slippage"],
+                0 if etf else trade["transfer"],
+                0 if etf else trade["stamp"],
+                trade["cash" if etf else "cash_after"],
+            )
+    for row in journal:
+        key = (row["sleeve"], row["day"], row["code"], row["side"], row["qty"])
+        require(
+            key in fills and row["qty"] > 0 and row["side"] in ("buy", "sell"),
+            f"{where}: unexpected fill {key}",
+        )
+        for field, expected in zip(TRADE_AMOUNTS[1:], fills.pop(key), strict=True):
+            require(row[field] >= 0, f"{where}: negative {field}")
+            match(row[field], expected, field, f"{where} {key}", 1e-8)
+    require(not fills, f"{where}: missing trade")
+
+
+def check_details(row, days, details):
+    where = f"{row['band']}/{row['model']}"
+    for leg, key, initial in (("etf", "af", "etf"), ("stock", "sa", "stocks")):
+        series = details[key]
+        require(
+            len(series) == (len(days) if row[initial] else 0), f"{where}: {leg} history"
+        )
+        if not series:
+            continue
+        for day, book in zip(days, series, strict=True):
+            label = f"{where} {day['day']} {leg}"
+            require(day["day"] == book["day"], f"{label}: day")
+            for name, field in (
+                ("nav", "nav"),
+                ("cash", "cash"),
+                ("mv", "invested"),
+                ("due", "receivable"),
+            ):
+                match(day[leg + "_" + name], book[field], name, label)
+    for i, day in enumerate(days):
+        available = sum(details[k][i]["available"] for k in ("af", "sa") if details[k])
+        match(day["available"], available, "available", f"{where} {day['day']}")
+    for metric, group, key in (
+        ("etf_comm", "af", "commission"),
+        ("etf_slip", "af", "slippage"),
+        ("round_delta", "af", "rounding"),
+        ("stock_commission", "stock", "commission"),
+        ("stock_transfer", "stock", "transfer"),
+        ("stock_stamp", "stock", "stamp"),
+        ("stock_slippage", "stock", "slippage"),
+        ("stock_tax", "rights", "tax"),
+    ):
+        parts = details[group]
+        if group == "rights":
+            parts = [item for item in parts if item["kind"] == "action"]
+        match(row[metric], math.fsum(item[key] for item in parts), metric, where, 1e-7)
+    require(row["stock_fills"] == len(details["stock"]), f"{where}: stock_fills")
+    etf_fills = sum(item["kind"] in ("buy", "sell") for item in details["etf"])
+    require(row["etf_fills"] == etf_fills, f"{where}: etf_fills")
+
+
+def reconcile_details(folder, models, paths):
+    raw = source(folder, "results/inspection.json.gz")
+    with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+        data = stream.read(96_000_001)
+    require(len(data) <= 96_000_000, "inspection size")
+    evidence = json.loads(data)
+    trades = ledger(folder, "trades", ("band",), TRADE_AMOUNTS)
+    require(
+        evidence.keys() == BANDS.keys() and trades.keys() == {(b,) for b in BANDS},
+        "trade bands",
+    )
+    for band, cases in evidence.items():
+        require(
+            cases.keys() == INSPECTED.intersection(MODELS),
+            f"{band}: inspection scenarios",
+        )
+        for name, details in cases.items():
+            check_details(models[band, name], paths[band, name], details)
+        check_fills(cases["core"], trades[band,], f"{band}/core")
 
 
 def portfolio(folder):
     rows = json.loads(source(folder, "results/full.json"))
     models = {(r["band"], r["model"]): r for r in rows}
-    require(len(rows) == len(models) == len(BANDS) * len(MODELS), "scenario count")
-    paths = {k: [] for k in models}
-    for r in csv_rows(folder, "daily"):
-        paths[r["band"], r["model"]].append(
-            (r["day"], float(r["economic"]), float(r["wealth"]))
-        )
-    windows = list(csv_rows(folder, "windows"))
-    require(len(windows) == sum(BANDS.values()), "window count")
+    keys = {(band, name) for band in BANDS for name in MODELS}
+    require(len(rows) == len(keys) and models.keys() == keys, "scenario keys")
+    paths = ledger(folder, "daily", ("band", "model"), DAILY)
+    monthly = ledger(folder, "monthly", ("band", "model"), MONTHLY)
+    require(paths.keys() == monthly.keys() == keys, "daily/monthly keys")
+    window_key = ("band", "start", "end")
+    windows = ledger(folder, "windows", window_key, ANNUAL)
+    payments = ledger(folder, "withdrawals", window_key, DRAWS)
+    require(
+        windows.keys() == payments.keys() and len(windows) == sum(BANDS.values()),
+        "withdrawal window keys",
+    )
     output = {}
     for band, count in BANDS.items():
-        trials = [r for r in windows if r["band"] == band]
-        require(
-            len(trials) == len({r["start"] for r in trials}) == count,
-            "duplicate windows",
-        )
-        gaps = [float(r["gap"]) for r in trials]
-        require(
-            all(
-                abs(float(r["paid"]) + g - 360000) < 0.01
-                for r, g in zip(trials, gaps, strict=True)
-            ),
-            "withdrawal reconciliation",
-        )
-        dates = [x[0] for x in paths[band, "core"]]
-        scenarios = []
+        dates = [x["day"] for x in paths[band, "core"]]
+        scenarios, periods = [], None
         for name in MODELS:
-            row, days = models[band, name], paths[band, name]
-            check_path(row, days)
-            require([x[0] for x in days] == dates, "unaligned calendar")
+            key = band, name
+            row, days = models[key], paths[key]
+            checked = check_path(row, days, monthly[key])
+            if name == "core":
+                periods = checked
+            require(
+                checked == periods and [x["day"] for x in days] == dates,
+                f"{key}: unaligned calendar",
+            )
             item = {key: row[key] for key in FIELDS}
-            item["curve"] = [round(x[1], 4) for x in days]
+            item["curve"] = [round(x["economic"], 4) for x in days]
             scenarios.append(item)
+        require(len(periods) == count + 11, f"{band}: incomplete annual windows")
+        gaps = []
+        for i in range(count):
+            key = band, periods[i][0], periods[i + 11][1]
+            require(
+                key in windows and len(windows[key]) == 1,
+                f"{key}: missing or duplicate window",
+            )
+            trial = windows[key][0]
+            check_draws(trial, payments[key], periods[i : i + 12], models[band, "core"])
+            gaps.append(trial["gap"])
         output[band] = {
             "dates": dates,
             "scenarios": scenarios,
@@ -205,6 +607,7 @@ def portfolio(folder):
             "covered": sum(x < 0.005 for x in gaps),
             "gap": statistics.median(gaps),
         }
+    reconcile_details(folder, models, paths)
     return output
 
 

@@ -69,6 +69,25 @@ class ReadTest(unittest.TestCase):
             ],
         )
 
+    def test_stale_daily_bars_and_conflicting_dates_are_not_new_events(self):
+        signal = row()
+        raw = signal.raw_signals[0]
+        raw["signal_type"] = "volume_breakout_ma60"
+        select = reader["closing_signals"]
+        self.assertIsNone(select(completed_run(), [signal], {"A"}))
+        raw["data_date"] = mon.isoformat()
+        self.assertIsNone(select(completed_run(), [signal], {"A"}))
+        raw["detail"]["data_date"] = mon.isoformat()
+        self.assertEqual(
+            select(completed_run(), [signal], {"A"})[0],
+            {
+                ("A", "volume_breakout_ma60", mon): "甲",
+            },
+        )
+        raw.pop("detail")
+        raw.update(period="D", signal_type="other", data_date=fri.isoformat())
+        self.assertIsNone(select(completed_run(), [signal], {"A"}))
+
     def test_same_attempt_state_must_match_before_display(self):
         db, run = Mock(), completed_run()
         now = run.finished_at
@@ -180,6 +199,24 @@ class ReadTest(unittest.TestCase):
             self.assertEqual(f(db, now)["watch"], [])
             run.finished_at = None
             self.assertEqual(f(db, now)["state"], "waiting")
+
+    def test_invalid_daily_source_is_reported_before_the_independent_audit(self):
+        f, run, db, bad = reader["brief"], completed_run(), Mock(), row()
+        bad.raw_signals[0]["signal_type"] = "volume_breakout_ma60"
+        db.scalar.side_effect = [object()]
+        with patch.dict(
+            f.__globals__,
+            {
+                "session_dates": lambda *args: (mon, tue),
+                "scheduled_run": lambda *args, **kwargs: run,
+                "current_rows": lambda *args: ([bad], {"A"}),
+                "missing_macro": lambda *args: [],
+            },
+        ):
+            result = f(db, run.finished_at)
+        self.assertEqual(result["state"], "unverified")
+        self.assertEqual(result["issue"], "signal_source")
+        self.assertEqual(result["watch"], [])
 
     def test_only_matching_scheduled_audit_gets_ok(self):
         f, run, db = reader["quality_status"], completed_run(), Mock()

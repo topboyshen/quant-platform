@@ -25,6 +25,18 @@ EXIT = dt.date(2026, 12, 11)
 ONE = dt.timedelta(days=1)
 
 
+def test_daily_and_weekly_events_use_the_source_date():
+    raw = {"signal_type": "volume_breakout_ma60", "detail": {"data_date": str(DAY)}}
+    decision = {"trade_date": DAY, "code": "A", "raw_trigger_count": 1, "raw_signals": [raw]}
+    assert data_quality._event_keys(decision) == {("A", "volume_breakout_ma60", str(DAY))}
+    decision["trade_date"] = DAY + ONE
+    assert not data_quality._event_keys(decision)
+    raw["signal_type"] = "weekly_macd_golden_cross"
+    assert data_quality._event_keys(decision) == {("A", "weekly_macd_golden_cross", str(DAY))}
+    raw["data_date"] = str(DAY + ONE)
+    assert not data_quality._event_keys(decision)
+
+
 def _at(day, hour=16):
     return dt.datetime.combine(day, dt.time(hour), tzinfo=chain.CST)
 

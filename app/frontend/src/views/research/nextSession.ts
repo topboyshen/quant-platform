@@ -7,7 +7,7 @@ export type Ready = Base & {
   state: 'ready'; close_day: string; for_day: string; run_id: number
   scanned: number; blocked_count: number; quality: 'pending' | 'ok' | 'warning'
 }
-export type Brief = Ready | (Base & { state: 'calendar' | 'waiting' | 'unverified' })
+export type Brief = Ready | (Base & { state: 'calendar' | 'waiting' | 'unverified'; issue?: 'signal_source' })
 
 const day = (x: string) => /^\d{4}-\d{2}-\d{2}$/.test(x) && Number.isFinite(Date.parse(x))
   && new Date(x).toISOString().slice(0, 10) === x
@@ -29,7 +29,8 @@ export function verifyBrief(b: Brief) {
     || new Set(b.watch.map(s => s.code)).size + b.blocked_count > b.scanned
     || new Set(b.watch.map(s => JSON.stringify([s.code, s.kind, s.source]))).size !== b.watch.length
     || b.watch.some(s => ![s.name, s.code, s.kind].every(x => typeof x === 'string' && x.trim())
-      || !day(s.first) || !day(s.source) || s.source > s.first || s.first > b.close_day)) {
+      || !day(s.first) || !day(s.source) || s.source > s.first || s.first > b.close_day
+      || (s.kind.trim() === 'volume_breakout_ma60' && s.source !== b.close_day))) {
     throw new Error('收盘信号不完整')
   }
   return b

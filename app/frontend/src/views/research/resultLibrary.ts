@@ -45,8 +45,49 @@ export const money = (x: number) => formatter.format(x).replace('-', '−')
 export const gain = (x: number) => (x > 0 ? '+' : '') + money(x)
 export const pct = (x: number) => (100 * x).toFixed(2) + '%'
 
-function ensure(ok: boolean) {
-  if (!ok) throw new Error('报告校验未通过，请核对发布版本。')
+export class ReportCheckError extends Error {}
+
+function ensure(ok: boolean, field = '报告版本') {
+  if (!ok) throw new ReportCheckError(field + '核对失败，请检查发布文件。')
+}
+
+function validDay(value: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+    && new Date(value).toISOString().slice(0, 10) === value
+}
+
+function validWindows(count: number, covered: number) {
+  return Number.isSafeInteger(count) && Number.isSafeInteger(covered)
+    && count > 0 && covered >= 0 && covered <= count
+}
+
+const close = (a: number, b: number, tolerance = .001) => Math.abs(a - b) < tolerance
+
+function verifyScenario(s: Scenario, dates: string[]) {
+  const fees = [s.etf_comm, s.etf_slip, s.stock_commission, s.stock_transfer, s.stock_stamp, s.stock_slippage, s.stock_tax]
+  ensure([...fees, s.frictions, s.overhead, s.time_cost, s.etf, s.stocks, s.reserve, s.initial, s.monthly, s.due]
+    .every(x => Number.isFinite(x) && x >= 0) && s.etf + s.stocks + s.reserve === 300000, '期初资金或费用')
+  ensure([s.net, s.gross, s.wealth, s.economic, s.etf_gain, s.stock_gain, s.cagr, s.med_month, s.mean_invested]
+    .every(Number.isFinite) && s.mean_invested >= 0 && s.mean_invested <= 1, '组合数值')
+  ensure(Number.isSafeInteger(s.months) && Number.isSafeInteger(s.wins) && s.wins >= 0 && s.wins <= s.months
+    && close(s.time_cost, s.months * s.monthly / 2) && close(s.overhead, s.initial + s.time_cost), '月度开支')
+  ensure(close(s.frictions, fees.reduce((a, b) => a + b, 0))
+    && close(s.gross - s.frictions, s.etf_gain + s.stock_gain, .01)
+    && close(s.etf_gain + s.stock_gain - s.overhead - s.time_cost, s.net), '费用分项或交易盈亏')
+  ensure(s.n === dates.length && s.n === s.curve.length && s.curve.every(x => Number.isFinite(x) && x > 0)
+    && s.start === dates[0] && s.end === dates[s.n - 1], '交易日或净值曲线')
+  ensure(close(s.economic, s.wealth - s.time_cost) && close(s.economic - 300000, s.net)
+    && close(s.economic, s.curve[s.n - 1]), '期末余额')
+  let peak = 300000, loss = 0, drop = 0
+  for (const value of s.curve) {
+    peak = Math.max(peak, value)
+    if (1 - value / peak > loss) {
+      loss = 1 - value / peak
+      drop = peak - value
+    }
+  }
+  ensure([s.dd, s.drop, s.account_dd, s.account_drop].every(x => Number.isFinite(x) && x >= 0)
+    && s.account_dd <= 1 && close(s.dd, loss, 1e-9) && close(s.drop, drop), '最大回撤')
 }
 
 async function read(name: string, signal: AbortSignal, max: number) {
@@ -66,7 +107,8 @@ export async function catalog(signal: AbortSignal): Promise<Catalog> {
     && stages.every((s, i) => data.stages[i].slug === s && !!data.stages[i].action && hash.test(data.stages[i].sha256))
     && data.highlights.length === 2 && bands.every((b, i) => {
       const h = data.highlights[i]
-      return h.band === b && [h.net, h.dd, h.drop, h.cashDrop, h.fundNet, h.windows, h.covered].every(Number.isFinite)
+      return h.band === b && validDay(h.start) && validDay(h.end) && h.start <= h.end
+        && validWindows(h.windows, h.covered) && [h.net, h.dd, h.drop, h.cashDrop, h.fundNet].every(Number.isFinite)
     }))
   return data
 }
@@ -85,15 +127,13 @@ export async function portfolio(data: Catalog, signal: AbortSignal): Promise<Por
   const plan: Portfolio = JSON.parse(new TextDecoder().decode(bytes))
   for (const h of data.highlights) {
     const { dates, scenarios, count, covered, gap } = plan[h.band]
-    ensure(count > 0 && covered >= 0 && covered <= count && Number.isFinite(gap))
+    ensure(validWindows(count, covered) && Number.isFinite(gap) && gap >= 0 && gap <= 360000, '年度提款缺口')
+    ensure(dates.length > 0 && dates.every((d, i) => validDay(d) && (!i || dates[i - 1] < d))
+      && dates[0] === h.start && dates[dates.length - 1] === h.end, '交易日期')
     ensure(scenarios.length === Object.keys(models).length
       && Object.keys(models).every(key => scenarios.some(s => s.model === key)))
     for (const s of scenarios) {
-      ensure(s.n === dates.length && s.n === s.curve.length && s.curve.every(Number.isFinite)
-        && s.start === dates[0] && s.end === dates[s.n - 1] && s.dd >= 0 && s.dd <= 1
-        && s.etf + s.stocks + s.reserve === 300000 && Math.abs(s.economic - 300000 - s.net) < .001
-        && Math.abs(s.gross - s.frictions - s.overhead - s.time_cost - s.net) < .01
-        && Math.abs(s.economic - s.curve[s.n - 1]) < .001)
+      verifyScenario(s, dates)
       if (s.model === 'core') ensure(s.net === h.net && s.dd === h.dd && s.drop === h.drop
         && s.account_drop === h.cashDrop && count === h.windows && covered === h.covered)
       if (s.model === 'fund') ensure(s.net === h.fundNet)

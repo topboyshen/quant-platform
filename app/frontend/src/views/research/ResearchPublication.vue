@@ -3,7 +3,7 @@ import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError } from '../../api/client'
 import { setAuthed } from '../../router'
-import { base, catalog, portfolio, stages, study, type Stage } from './resultLibrary'
+import { base, catalog, portfolio, ReportCheckError, stages, study, type Stage } from './resultLibrary'
 import './publication.css'
 
 const props = defineProps<{ name: string }>()
@@ -31,6 +31,8 @@ async function load() {
     if (e instanceof ApiError && e.status === 401) {
       setAuthed(false)
       await router.replace({ name: 'login', query: { redirect: route.fullPath } })
+    } else if (e instanceof ReportCheckError) {
+      error.value = e.message
     } else {
       error.value = e instanceof ApiError && e.status === 404
         ? '本站还没有发布此报告。'

@@ -1,10 +1,14 @@
 """Private research publisher checks using only synthetic records."""
 
+import csv
+import gzip
 import hashlib
+import json
 import runpy
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 library = runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "bin/qp-research-library")
@@ -24,30 +28,303 @@ class LibraryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checksum"):
                 library["source"](folder, "input")
 
-    def test_records_must_reconcile_both_drawdowns_and_costs(self):
-        row = {
-            "model": "sample",
-            "etf": 150000,
-            "stocks": 149000,
-            "reserve": 1000,
-            "gross": -29000,
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.results = self.folder / "results"
+        self.results.mkdir()
+        period = {"band": "sample", "start": "2025-01-02", "end": "2025-12-02"}
+        scenario = {**period, "model": "core", "end": "2026-01-02"}
+        self.summary = {
+            **scenario,
+            "etf": 147000,
+            "stocks": 147000,
+            "reserve": 6000,
+            "gross": -25700,
             "frictions": 100,
-            "overhead": 300,
-            "time_cost": 600,
+            "initial": 600,
+            "monthly": 300,
+            "overhead": 2400,
+            "time_cost": 1800,
             "net": -30000,
-            "n": 2,
-            "start": "a",
-            "end": "b",
+            "economic": 270000,
+            "wealth": 271800,
+            "n": 13,
+            "months": 12,
+            "etf_gain": -25800,
+            "stock_gain": 0,
+            "trade_gain": -25800,
+            "round_delta": 0,
             "dd": 0.1,
             "drop": 30000,
-            "account_dd": 0.098,
-            "account_drop": 29400,
+            "account_dd": 0.094,
+            "account_drop": 28200,
+            "peak": "initial",
+            "trough": scenario["end"],
+            "recovery": "",
+            "account_peak": "initial",
+            "account_trough": scenario["end"],
+            "account_recovery": "",
+            "wins": 0,
+            "med_month": -300,
+            "cagr": 0.9 ** (365.25 / 366) - 1,
+            "due": 0,
+            "mean_invested": 0,
+            **dict.fromkeys(library["FRICTIONS"], 0),
+            "etf_comm": 100,
         }
-        days = [("a", 300000, 300000), ("b", 270000, 270600)]
-        check_path = library["check_path"]
-        check_path(row, days)
-        for key in ("dd", "account_drop", "net", "frictions", "etf", "n"):
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                check_path({**row, key: row[key] + 1}, days)
-        with self.assertRaises(ValueError):
-            check_path(row, [days[0], days[0]])
+        self.days, self.months, self.payments = [], [], []
+        previous = 300000
+        for n in range(1, 14):
+            complete = int(n <= 12)
+            date = f"2025-{n:02}-02" if complete else scenario["end"]
+            etf = 147000 if complete else 121200
+            accrued = min(n, 12) * 150
+            left = 5400 - accrued
+            nav = etf + 147000 + left
+            ending = nav - accrued
+            self.days.append(
+                {
+                    **scenario,
+                    "day": date,
+                    "complete": complete,
+                    "etf_nav": etf,
+                    "stock_nav": 147000,
+                    "etf_cash": etf,
+                    "stock_cash": 147000,
+                    "etf_mv": 0,
+                    "stock_mv": 0,
+                    "etf_due": 0,
+                    "stock_due": 0,
+                    "reserve_left": left,
+                    "overhead": 600 + accrued,
+                    "time_cost": accrued,
+                    "wealth": nav,
+                    "economic": ending,
+                    "exposure": 0,
+                    "available": etf + 147000,
+                    "due": 0,
+                    "trade_nav": etf + 147000,
+                }
+            )
+            self.months.append(
+                {
+                    **scenario,
+                    "month": date[:7],
+                    "through": date,
+                    "complete": complete,
+                    "opening": previous,
+                    "ending": ending,
+                    "net": ending - previous,
+                    "wealth": nav,
+                }
+            )
+            previous = ending
+            if complete:
+                balance = 147000 - 12000 * n
+                self.payments.append(
+                    {
+                        **period,
+                        "no": n,
+                        "through": date,
+                        "etf_paid": 12000,
+                        "stock_paid": 12000,
+                        "paid": 24000,
+                        "gap": 6000,
+                        "etf_end": balance,
+                        "stock_end": balance,
+                        "reserve": left,
+                        "unpaid": 0,
+                        "wealth": balance * 2 + left,
+                    }
+                )
+        self.window = {
+            **period,
+            "paid": 288000,
+            "gap": 72000,
+            "end_wealth": 9600,
+            "end_economic": 7800,
+            "withdraw_pnl": -4200,
+            "first_gap": 1,
+            "restored": False,
+        }
+
+        self.summary.update(etf_fills=1, stock_fills=0)
+        self.fills = [
+            {
+                "band": "sample",
+                "sleeve": "ETF",
+                "day": period["start"],
+                "code": "E",
+                "side": "buy",
+                "qty": 1000,
+                "reference": 10,
+                "commission": 100,
+                "slip": 0,
+                "transfer": 0,
+                "stamp": 0,
+                "balance": 136900,
+            }
+        ]
+        self.details = {
+            "etf": [
+                {
+                    "kind": "buy",
+                    "day": period["start"],
+                    "code": "E",
+                    "qty": 1000,
+                    "reference": 10,
+                    "fee": 100,
+                    "slippage": 0,
+                    "cash": 136900,
+                }
+            ],
+            "stock": [],
+            "rights": [],
+            "af": [],
+            "sa": [],
+        }
+        for i, day in enumerate(self.days):
+            for leg, key in (("etf", "af"), ("stock", "sa")):
+                nav = day[leg + "_nav"]
+                self.details[key].append(
+                    {
+                        "day": day["day"],
+                        "nav": nav,
+                        "cash": nav,
+                        "invested": 0,
+                        "available": nav,
+                        "receivable": 0,
+                        "commission": 100 if not i and key == "af" else 0,
+                        "slippage": 0,
+                        "rounding": 0,
+                    }
+                )
+
+    def publish(self):
+        # Re-seal even incorrect ledgers. Integrity alone must not pass them.
+        (self.results / "full.json").write_text(json.dumps([self.summary]))
+        raw = json.dumps({"sample": {"core": self.details}}).encode()
+        (self.results / "inspection.json.gz").write_bytes(gzip.compress(raw, mtime=0))
+        for name, data in (
+            ("trades", self.fills),
+            ("daily", self.days),
+            ("monthly", self.months),
+            ("withdrawals", self.payments),
+            ("windows", [self.window]),
+        ):
+            with (self.results / f"{name}.csv").open("w", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=data[0].keys())
+                writer.writeheader()
+                writer.writerows(data)
+        (self.folder / "SHA256SUMS").write_text(
+            "".join(
+                f"{hashlib.sha256(p.read_bytes()).hexdigest()}  results/{p.name}\n"
+                for p in self.results.iterdir()
+            )
+        )
+        portfolio = library["portfolio"]
+        with patch.dict(portfolio.__globals__, BANDS={"sample": 1}, MODELS=["core"]):
+            return portfolio(self.folder)["sample"]
+
+    def test_losses_and_an_incomplete_last_month_are_publishable(self):
+        result = self.publish()
+        self.assertEqual((result["covered"], result["gap"]), (0, 72000))
+        self.assertEqual(result["scenarios"][0]["curve"][-1], 270000)
+
+    def test_records_must_reconcile_both_drawdowns_and_costs(self):
+        for field in (
+            "dd",
+            "drop",
+            "account_dd",
+            "account_drop",
+            "net",
+            "etf",
+            "n",
+            "months",
+            "wealth",
+            "economic",
+            "frictions",
+            "etf_comm",
+            "trade_gain",
+            "round_delta",
+            "overhead",
+            "time_cost",
+            "etf_gain",
+            "due",
+            "med_month",
+            "wins",
+            "cagr",
+        ):
+            with (
+                self.subTest(field=field),
+                patch.dict(self.summary, {field: self.summary[field] + 1}),
+                self.assertRaises(ValueError),
+            ):
+                self.publish()
+        with (
+            patch.dict(self.summary, etf_comm=101, stock_tax=-1),
+            self.assertRaisesRegex(ValueError, "stock_tax"),
+        ):
+            self.publish()
+
+    def test_resealed_bad_data_names_the_mismatched_field(self):
+        for record, changes, error in (
+            (self.days[1], {"economic": 299999}, "economic"),
+            (self.days[3], {"etf_due": 1}, "etf_nav"),
+            (self.days[4], {"day": self.days[3]["day"]}, "calendar"),
+            (self.days[-1], {"complete": 1}, "complete"),
+            (self.days[-1], {"time_cost": 1950}, "time_cost"),
+            (self.days[2], {"wealth": "nan"}, "nonfinite wealth"),
+            (self.months[4], {"through": "2025-06-02"}, "through"),
+            (self.months[2], {"opening": 300000}, "opening"),
+            (self.months[-1], {"ending": 270001}, "ending"),
+            (self.months[0], {"net": 0}, "monthly net"),
+            (self.window, {"paid": 360001, "gap": -1}, "annual paid"),
+            (self.window, {"paid": 288001, "gap": 71999}, "annual paid"),
+            (self.window, {"gap": -1}, "annual gap"),
+            (self.window, {"end_wealth": 9601}, "end_wealth"),
+            (self.window, {"withdraw_pnl": 100}, "withdraw_pnl"),
+            (self.window, {"first_gap": 2}, "first_gap"),
+            (self.payments[1], {"etf_paid": 16000, "stock_paid": 8000}, "etf_paid"),
+            (self.payments[2], {"paid": 30001, "gap": -1}, "paid"),
+            (self.payments[0], {"gap": -1}, "gap"),
+            (self.payments[-1], {"gap": "inf"}, "nonfinite gap"),
+            (self.payments[-1], {"through": "2025-12-03"}, "through"),
+            (self.payments[3], {"no": 3}, "no/through"),
+        ):
+            with (
+                self.subTest(changes=changes),
+                patch.dict(record, changes),
+                self.assertRaisesRegex(ValueError, error),
+            ):
+                self.publish()
+
+    def test_offsetting_fee_errors_and_mismatched_trades_are_rejected(self):
+        with (
+            patch.dict(self.summary, etf_comm=99, etf_slip=1),
+            self.assertRaisesRegex(ValueError, "etf_comm"),
+        ):
+            self.publish()
+        with (
+            patch.dict(self.fills[0], commission=90),
+            self.assertRaisesRegex(ValueError, "commission"),
+        ):
+            self.publish()
+        with (
+            patch.dict(self.details["af"][0], cash=1),
+            self.assertRaisesRegex(ValueError, "cash"),
+        ):
+            self.publish()
+        self.fills.append(self.fills[0])
+        with self.assertRaisesRegex(ValueError, "unexpected fill"):
+            self.publish()
+
+    def test_missing_or_duplicate_months_cannot_hide_behind_matching_totals(self):
+        self.payments.pop()
+        with self.assertRaisesRegex(ValueError, "withdrawal count"):
+            self.publish()
+        self.months.append(self.months[-1])
+        with self.assertRaisesRegex(ValueError, "months"):
+            self.publish()
