@@ -109,8 +109,10 @@ class ResearchProtocolTests(unittest.TestCase):
             inbox.mkdir(parents=True)
             (inbox / "digest-latest.json").write_bytes(relay.encode_payload(payload))
             renderer = module.Renderer(case.bus, case.bus / "missing.db", NOW.astimezone(module.TZ))
-            rendered = "\n".join(renderer.highlights("nng8"))
-            self.assertEqual(renderer.issues, [])
+            renderer.highlights("nng8")
+            self.assertIn("nng8:missing", renderer.issues)
+            self.assertEqual(renderer.sources["nng8"]["receipt_status"], "missing")
+            rendered = "\n".join(case.render_verified_receipt(module, payload))
             self.assertIn("未提供结构化反证来源", rendered)
             self.assertIn("下跌占优", rendered)
         finally:

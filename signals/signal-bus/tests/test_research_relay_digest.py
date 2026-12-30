@@ -42,7 +42,7 @@ def digest_body(*, report_sha, input_sha, data_date="2026-09-23", items=None, fa
         "inputSha256": input_sha,
         "selectionSha256": "a" * 64,
         "reportView": "research_brief_v3",
-        "conclusionLines": ["- [事实] 数据包结论行。"],
+        "conclusionLines": ["- [事实] 本次无新增可核验事项；关键数字见第 4 节。"],
         "facts": facts if facts is not None else ["- [事实] 上一交易日行情：[来源 1]"],
         "items": items if items is not None else [{
             "kind": "theme", "label": "观察主题", "code": None,
@@ -263,6 +263,33 @@ class DigestConsumerTests(unittest.TestCase):
         result, sent = self.run_relay()
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual(len(sent), 1)
+        summary = self.last_payload["research_summary"]
+        self.assertEqual(summary["conclusion"], "[事实] 上一交易日行情：[来源 1]")
+        self.assertEqual(summary["evidence"], [])
+        self.assertIn("本次无新增可核验事项", "\n".join(summary["limitations"]))
+
+    def test_baseline_facts_cannot_borrow_another_lines_source(self):
+        for field, line, reason in (
+            ("conclusionLines", "- [事实] 数据包结论行。", "digest_baseline_fact_unreferenced"),
+            ("facts", "- [事实] 未提供来源。", "digest_baseline_fact_unreferenced"),
+            ("conclusionLines", "- [事实] 本次无新增可核验事项；关键数字见第 4 节。[来源 1]",
+             "digest_baseline_observation_reference_invalid"),
+            ("facts", "- [事实] 引用了未登记来源。[来源 1、2]", "source_reference_missing"),
+        ):
+            with self.subTest(field=field, line=line):
+                body = json.loads(digest_body(report_sha=self.report_sha, input_sha=self.input_sha, items=[]))
+                body[field].append(line)
+                self.write_digest(json.dumps(body, ensure_ascii=False))
+                result, sent = self.run_relay()
+                self.assertEqual((result["status"], result["reason"]), ("held", reason))
+                self.assertEqual(sent, [])
+
+    def test_baseline_limitations_alone_are_not_facts(self):
+        self.write_digest(digest_body(report_sha=self.report_sha, input_sha=self.input_sha, items=[],
+                                      facts=["- 市场宽度：家数或来源不可核验。"]))
+        result, sent = self.run_relay()
+        self.assertEqual((result["status"], result["reason"]), ("held", "digest_baseline_facts_missing"))
+        self.assertEqual(sent, [])
 
     def test_counter_evidence_is_carried_when_present(self):
         items = [{

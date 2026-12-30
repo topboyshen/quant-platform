@@ -2562,6 +2562,35 @@ function hasCashFlowField(value) {
   });
 }
 
+// A media label alone cannot exempt a cash-flow assertion. Match the complete
+// headline and its numbered media sources against the fixed input.
+function isQuotedMediaHeadline(line, context, sourceLines) {
+  const match = /^- (?:\[陈旧\] )?\[媒体线索，非公司公告\] (\d{6}) ([^：]+)：(.+)。\[来源 ([1-9]\d*(?:、[1-9]\d*)*)\]$/.exec(line);
+  if (!match || !Array.isArray(context.data.announcementsAndNews)) return false;
+  const [, code, name, headline, citations] = match;
+  if (!context.data.watchlist.some((stock) => stock.code === code && stock.name === name)) return false;
+  if (!headline.includes(code) && !headline.includes(name)) return false;
+  const numbers = citations.split("、");
+  return context.data.announcementsAndNews.some((item) => {
+    if (item?.code !== code || item.name !== name || typeof item.title !== "string") return false;
+    if (item.type !== undefined && item.type !== "news") return false;
+    if (item.sourceType === "official_announcement" || item.title.trim().replace(/\s+/g, " ") !== headline) return false;
+    const ids = declaredSourceIds(item.sourceIds ?? [item.sourceId]);
+    return ids.length === numbers.length && ids.every((id, index) => {
+      const source = context.sources?.find((entry) => entry?.id === id);
+      if (source?.sourceType !== "media_aggregation" || !source.url || !source.title) return false;
+      const reference = sourceLines.find((row) => row.startsWith(numbers[index] + ". "));
+      const url = reference?.match(/https?:\/\/\S+$/i)?.[0];
+      const instant = source.publishedAt ?? source.dataAsOf;
+      if (!url || normalizeUrl(url) !== normalizeUrl(source.url) || !isValidInstant(instant)) return false;
+      const timezone = context.meta?.timezone ?? "Asia/Shanghai";
+      const label = source.publishedAt ? "发布时间" : "数据时间";
+      return reference.replace(/^\d+\. (?:\[陈旧\] )?/, "").startsWith(`${source.title} — media_aggregation（`) &&
+        reference.endsWith(`；${label}：${formatSourceInstant(instant, timezone)}（${timezone}）；${url}`);
+    });
+  });
+}
+
 function validateCashFlowClaims(report, context) {
   const watchlist = context?.data?.watchlist ?? [];
   if (watchlist.length === 0) return;
@@ -2569,28 +2598,26 @@ function validateCashFlowClaims(report, context) {
   if (missingCashFlow.length === 0) return;
   const sourceStart = report.lastIndexOf("## 来源");
   const body = sourceStart >= 0 ? report.slice(0, sourceStart) : report;
+  const sourceLines = sourceStart >= 0 ? report.slice(sourceStart).split(/\r?\n/) : [];
+  const cashFlowLines = body.split(/\r?\n/).filter((line) => line.includes("现金流"));
   const unsupportedClaim = /(?:健康|稳健|良好|充裕|紧张|承压|强劲|疲弱|偏强|偏弱|强于|弱于|优于|改善|恶化|增长|增强|下降|增加|减少|转正|转负|为正|为负|已触发|已经触发|触发条件|满足条件|不佳)/;
   const explicitUncertainty = /(?:无法|不能|不可|缺少|缺失|未提供|无数据|尚无|待核验|待验证|未观测|不具备|不作判断|不做判断|不得判断|是否)/;
   const explicitOtherMetricSubject = /(?:营收|营业收入|收入|归母净利(?:润)?|扣非净利(?:润)?|净利润|利润|毛利率|净利率|ROE|EPS|每股收益|订单|业绩|销量|产量|资产|负债)/i;
+  const identifies = (line, item) => [item.code, item.name].some((token) => token && line.includes(token));
   const scopes = missingCashFlow.map((item) => {
     const label = `${item.code ?? "未知代码"} ${item.name ?? "未知股票"}`;
     const sectionLines = extractStockSection(body, item).split(/\r?\n/);
-    const outsideLines = body.split(/\r?\n/).filter((line) =>
-      line.includes("现金流") && (
-        line.includes(String(item.code ?? "")) ||
-        line.includes(String(item.name ?? "")) ||
-        /(?:股票池|组合|个股|三只)/.test(line)
-      )
+    const outsideLines = cashFlowLines.filter((line) =>
+      identifies(line, item) || /(?:股票池|组合|个股|三只)/.test(line) ||
+      (missingCashFlow.length === watchlist.length && !watchlist.some((other) => identifies(line, other)))
     );
-    const allMissingLines = missingCashFlow.length === watchlist.length
-      ? body.split(/\r?\n/).filter((line) => line.includes("现金流"))
-      : [];
-    return { label, lines: [...new Set([...sectionLines, ...outsideLines, ...allMissingLines])] };
+    return { label, lines: new Set([...sectionLines, ...outsideLines]) };
   });
   for (const scope of scopes) {
     for (const originalLine of scope.lines) {
       const line = originalLine.trim();
       if (!line.includes("现金流")) continue;
+      if (isQuotedMediaHeadline(line, context, sourceLines)) continue;
       for (const strongClause of line.split(/[。；;]/)) {
         let previousClauseHadCashFlow = false;
         let inheritsCashFlowSubject = false;

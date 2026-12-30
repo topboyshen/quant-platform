@@ -892,12 +892,30 @@ class RelayTests(unittest.TestCase):
         execute.assert_called_once_with(dry_run=True)
         self.assertEqual(json.loads(output.getvalue())["sent"], 0)
 
-    def test_optional_sibling_consumer_contract_in_memory(self):
-        """Run in this integration worktree; production standalone install skips.
+    def render_verified_receipt(self, consumer, payload):
+        """Exercise the receiver's byte-bound store in a fresh, isolated inbox."""
+        class Clock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return NOW.astimezone(tz or dt.timezone.utc)
 
-        No inputs are written to the consumer, and only its pure renderer method
-        is called. All payloads still come from temporary sealed fixtures.
-        """
+        raw = relay.encode_payload(payload)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            with patch.object(consumer.research_receipts, "datetime", Clock):
+                ack = consumer.research_receipts.capture(base, raw, now=NOW)
+            self.assertIs(ack["stored"], True)
+            renderer = consumer.Renderer(base, base / "unused.db", NOW.astimezone(consumer.TZ))
+            lines = renderer.highlights("nng8")
+            self.assertEqual(renderer.issues, [])
+            source = renderer.sources["nng8"]
+            self.assertEqual(source["receipt_status"], "verified")
+            self.assertEqual(source["content_sha256"], relay.sha256(raw))
+            self.assertEqual(source["receiver_record_id"], ack["record_id"])
+            return lines
+
+    def test_optional_sibling_consumer_contract_with_receipt(self):
+        """Run against the companion renderer when its source is available."""
         gate = Path(os.environ.get("SIGNAL_GATE_TEST_ROOT", str(MODULE.parents[2] / "signal-gate")))
         consumer_path = gate / "app/digest_content.py"
         if not consumer_path.is_file():
@@ -925,9 +943,7 @@ class RelayTests(unittest.TestCase):
                 self.report = report
                 self.write_fixture()
                 payload = relay.build_payload(self.root, NOW)
-                renderer = consumer.Renderer(self.root, self.root / "unused.db", NOW.astimezone(relay.SHANGHAI))
-                lines = renderer.sealed_research(payload)
-                self.assertEqual(renderer.issues, [], label)
+                lines = self.render_verified_receipt(consumer, payload)
                 self.assertNotIn("旧稿未纳入", "\n".join(lines))
                 if label == "basic_list":
                     self.assertIn("无标签原说明，仍须人工复核。", "\n".join(lines))

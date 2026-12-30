@@ -1248,6 +1248,60 @@ test("基础版写入已核验的隔夜、行情细节、财务数字、板块�
   );
 });
 
+test("缺少现金流字段时，仅允许原样引用有对应来源的媒体标题", () => {
+  const context = contextFixture();
+  const publishedAt = "2026-08-10T07:00:00+08:00";
+  const title = "测试银行拟处置资产，预计将增加现金流";
+  context.data.announcementsAndNews.push({
+    type: "news", code: "000001", name: "测试银行", title, publishedAt,
+    sourceType: "media_aggregation", sourceIds: ["media"]
+  });
+  context.sources.push(source("media", "测试媒体报道", publishedAt, {
+    publishedAt, sourceType: "media_aggregation", aggregator: "测试聚合平台", originalPublisher: "测试原媒体"
+  }));
+  const audit = assessPublicationGate({ context, cutoffInstant: CUTOFF, targetDate: TARGET_DATE });
+  const report = buildVerifiedBaselineReport(buildOptions(context, audit));
+  const quote = report.split("\n").find((line) => line.includes(title));
+  assert.match(quote, /^- \[媒体线索，非公司公告\] 000001 测试银行：.*。\[来源 \d+\]$/);
+  const options = normalizationOptions(context, audit);
+  assert.ok(normalizeReportOutput(report, options).includes(quote));
+  for (const edited of [
+    quote.replace(title, "测试银行经营现金流强劲"),
+    quote.replace(title, title + "。据此可见现金流健康"),
+    quote.replace(/\[来源 \d+\]/, "[来源 1]"),
+    quote.replace(/\[来源 \d+\]/, "[来源 999]"),
+    quote.replace("[媒体线索，非公司公告] ", "")
+  ]) {
+    assert.throws(() => normalizeReportOutput(report.replace(quote, edited), options), /缺少现金流字段/);
+  }
+});
+
+test("同标题、同网址的媒体来源不能串用另一个发布时间的编号", () => {
+  const context = contextFixture();
+  for (const [id, time, title] of [
+    ["first", "06:00", "测试银行拟处置资产，预计将增加现金流"],
+    ["second", "07:00", "测试银行发布项目进展"]
+  ]) {
+    const publishedAt = `2026-08-10T${time}:00+08:00`;
+    context.data.announcementsAndNews.push({
+      type: "news", code: "000001", name: "测试银行", title, publishedAt,
+      sourceType: "media_aggregation", sourceIds: [id]
+    });
+    context.sources.push(source(id, "测试媒体报道", publishedAt, {
+      url: "https://example.com/news", publishedAt, sourceType: "media_aggregation",
+      aggregator: "测试聚合平台", originalPublisher: "测试原媒体"
+    }));
+  }
+  const audit = assessPublicationGate({ context, cutoffInstant: CUTOFF, targetDate: TARGET_DATE });
+  const report = buildVerifiedBaselineReport(buildOptions(context, audit));
+  const options = { ...normalizationOptions(context, audit), requireDeterministicCompilerOutput: false };
+  assert.doesNotThrow(() => normalizeReportOutput(report, options));
+  const wrong = report.match(/测试银行发布项目进展。(\[来源 \d+\])/)[1];
+  const changed = report.replace(/预计将增加现金流。\[来源 \d+\]/, `预计将增加现金流。${wrong}`);
+  assert.notEqual(changed, report);
+  assert.throws(() => normalizeReportOutput(changed, options), /缺少现金流字段/);
+});
+
 test("周一密封时隔夜按最近完成美股交易日，正文与来源使用同一规则", () => {
   const context = contextFixture();
   context.data.overnightGlobal = [{

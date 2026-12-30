@@ -5,6 +5,9 @@ const LABELS = Object.freeze({ operatingCashFlow: "经营活动产生的现金�
 const TOKEN = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}$/;
 const PDF = /^https:\/\/static\.cninfo\.com\.cn\/finalpage\/(\d{4}-\d{2}-\d{2})\/\d+\.PDF$/i;
 const HASH = /^[a-f0-9]{64}$/;
+// Sealed evidence keeps the reader version that produced it. Updating the
+// installation pin must not implicitly make a new evidence format acceptable.
+export const REVIEWED_PDF_LIBRARY_VERSIONS = Object.freeze(["6.18.1", "6.21.4", "7.4.2"]);
 export const DOCUMENT_BASIS = "本报告期/上年同期（同份半年报摘要原列）";
 
 function failure() { throw new Error("官方财报原文证据不完整或内容校验失败"); }
@@ -23,9 +26,10 @@ function escapeRegex(value) { return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"
 function documentIdentity(doc, stock) {
   sameFields(doc, {
     schemaVersion: "1.0", kind: "financial_summary", code: stock.code, name: stock.name,
-    parserVersion: "cninfo-pdf-1", libraryVersion: "6.18.1", basis: DOCUMENT_BASIS,
+    parserVersion: "cninfo-pdf-1", basis: DOCUMENT_BASIS,
     timePrecision: "date", publishedAt: null, dataAsOf: doc.observedAt,
   });
+  if (!REVIEWED_PDF_LIBRARY_VERSIONS.includes(doc.libraryVersion)) return failure();
   if (!/^\d{6}$/.test(stock.code) || !HASH.test(doc.pdfSha256 ?? "") ||
       !Number.isInteger(doc.pdfBytes) || doc.pdfBytes < 8 || doc.pdfBytes > 4 * 1024 * 1024) return failure();
   const year = typeof doc.title === "string" && doc.title.match(/^(20\d{2})年半年度报告摘要$/)?.[1];

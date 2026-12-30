@@ -3053,6 +3053,28 @@ test("混合现金流覆盖时仍逐只拒绝缺字段股票的现金流结论",
   }), /000002 缺现金流股票 缺少现金流字段/);
 });
 
+test("全部股票缺现金流字段时仅将具名结论归于对应股票，仍拒绝无归属判断", () => {
+  const context = activeContext();
+  context.data.watchlist = [
+    { code: "000001", name: "测试甲", financials: { parentNetProfit: 1 } },
+    { code: "000002", name: "测试乙", financials: { parentNetProfit: 1 } }
+  ];
+  for (const [claim, reason] of [
+    ["000002 测试乙：经营现金流健康。", /000002 测试乙 缺少现金流字段/],
+    ["经营现金流健康。", /缺少现金流字段/]
+  ]) {
+    const report = minimalReport().replace("## 5. 核心股票池\n暂无可靠数据。", `## 5. 核心股票池\n- ${claim}`);
+    assert.throws(() => normalizeReportOutput(report, {
+      targetDate: "2026-08-02",
+      disclaimer: "测试免责声明",
+      cutoffLocal: "2026-08-02 08:30",
+      cutoffInstant: new Date("2026-08-02T00:30:00Z"),
+      publicationLevel: "待核验（测试）",
+      context
+    }), reason);
+  }
+});
+
 test("严格来源门禁拒绝与数据包不一致但仍早于截止的来源时间", () => {
   const context = activeContext();
   const report = minimalReport(

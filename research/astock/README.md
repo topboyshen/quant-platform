@@ -52,6 +52,8 @@ npm run data:setup
 
 第二条命令创建项目专用的 `.venv`，按 [requirements.txt](requirements.txt) 安装 Python 依赖。Linux 和 macOS 用 `npm run data:setup:unix`。安装过程保留系统 Python、Hermes 凭据和 Pi 凭据。`npm run validate` 检查清单是否缺项、重复或没有锁定版本。`npm run doctor` 还会逐项比较项目环境中的安装版本，包括读取公告 PDF 的 `pypdf`。
 
+当前 PDF 解析器锁定为 `pypdf 7.4.2`。读取历史证据时保留原有的 `6.18.1` 和 `6.21.4` 版本标记。三种版本都必须通过相同的来源、时间、页面摘要和金额原文校验。升级解析器前应先验证新版本的证据，再更新[允许的版本](src/document-evidence.mjs)和测试。
+
 随后检查整个项目：
 
 ```powershell
