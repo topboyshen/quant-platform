@@ -43,7 +43,7 @@ def _qlib_retry_allowed(final, code, *, started, hard, monotonic_stop, attempt, 
     stage = final.get("akshareStage") or {}
     if contract == CORE:
         try:
-            calendar = validate_calendar_evidence(final.get("calendarEvidence"), current)
+            calendar = validate_calendar_evidence(final.get("calendarEvidence"), current, for_write=True)
         except (ValueError, TypeError, KeyError):
             return False
         identity = (final.get("schema") == CORE and final.get("fullSnapshot") is False

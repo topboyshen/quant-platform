@@ -23,6 +23,7 @@ snapshot.db（SQLite，本地 append-only 快照）
 
 - 22:00 的 Qlib 更新脚本位于 Qlib 部署目录，不属于本仓库。它检查上游 release、验证下载包，并以目录替换方式安装新一代数据。
 - 22:30 的任务先读取已有、当日、受身份/哈希约束的交易日历；没有可信日历则 deferred，不能仅按 Qlib 旧目标或星期推断今天无需运行。
+- 快照与健康检查默认读取 AStock 项目中的日历凭证。若要改用 Radar 原始日历，须在两处显式指定同一个 `RESEARCH_DATA_CALENDAR_FILE` 绝对路径。仅接受来源为 `akshare.tool_trade_date_hist_sina`、覆盖当天前后交易日且生成未超过 7 天的文件。指定文件无效时拒绝本次判断，不自动切换来源。旧版 `+derived` 和 `+derived.state_council_2027` 凭证仅供历史核验，不能用于新写入。历史缺口核验仍要求原始归档。
 - full 合同在独立日历确认当前交易日后，先封存或复用当日 AkShare 市场 stage，再读取并检查 Qlib；Qlib 落后或读取失败仍保留已封存的 stage，不组装混合日期快照。
 - 只有 `qlib_not_current_for_expected_trading_day` 且同日 stage 经有界只读核验匹配时，既有监督者才按 30 秒间隔重试，总尝试最多 20 次。所有尝试共用原 runId、锁和预算；22:40 禁止新尝试、22:40:30 停止新采集/写入、最晚 22:42 的硬截止及原 11 分钟运行上限均不重置。没有新增 timer 或入口。
 - 重试绑定首轮 stage 的日期、payload 和 record 哈希；等待期间文件消失或变化会失败关闭，不重新采集来替换原封存。不得跨日重试或回填历史；休市在入口结束，不采集。
