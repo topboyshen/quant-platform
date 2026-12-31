@@ -33,7 +33,7 @@
 
 ## 本地开发
 
-按[安装说明](app/README.md#tests-and-ci)准备 Linux、Python 3.12、PostgreSQL 和 Node.js 22。在仓库根执行命令。
+按[安装说明](app/README.md#tests-and-ci)准备 Linux、Python 3.12、PostgreSQL 和 Node.js 22.x（至少 22.22.2）。在仓库根执行命令。
 
 | 命令 | 用途 |
 |---|---|
