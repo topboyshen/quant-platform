@@ -17,24 +17,17 @@ packages only. They do not resolve the complete historical deployment environmen
 
 | Category | Rule |
 |---|---|
-| Blocked | Python advisory; npm `high` or `critical` without an active exception |
-| Time-boxed exception | Listed in `app/backend/dependency-exceptions.json` with `expires` and `reason`; expired exceptions fail the build |
-| Investigate | npm `moderate` / `low`; printed but non-blocking |
+| Blocked | Any Python advisory or npm finding rated `low`, `moderate`, `high` or `critical` without an active exception |
+| Time-boxed exception | Record `expires` and `reason` in `app/backend/dependency-exceptions.json`. Expired exceptions fail the build |
+| Investigate | Informational npm findings are printed for review |
 
-## Moderate/low review cadence
+## Frontend development dependencies
 
-`moderate` / `low` npm advisories are not ignored: they are reviewed **every
-Monday** together with the weekly dependency audit. For each advisory that
-remains:
-
-1. Check whether the affected package is reachable from a production entry
-   point; record the path in the release receipt.
-2. If reachable, open a fix and merge it within **14 days** (or add a
-   time-boxed exception with an expiry and reason).
-3. If not reachable, record the acceptance in that week's release receipt and
-   review it again next Monday.
-
-`high` / `critical` remain blocking and are never deferred to this cadence.
+The application scan includes build, lint and test tools. A report without
+development dependencies fails the check. Use `npm explain <package>` to
+identify each parent. Update the parent and its compatible lockfile entries
+before considering an override. Verify with a clean install, lint, tests
+and a build. Check runtime exposure separately with `npm audit --omit=dev`.
 
 ## Exception record
 
@@ -61,7 +54,7 @@ permanent allowlist; renew it with a new reason and review evidence.
 cd app/backend
 python -m pip_audit --strict -r requirements.lock --format json
 cd ../frontend
-npm audit --include=dev --json
+npm audit --include=dev --audit-level=low --json
 python ../deploy/bin/dependency-audit.py
 ```
 

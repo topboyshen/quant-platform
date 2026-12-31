@@ -3,9 +3,8 @@
 
 Policy:
 - every Python advisory is blocking unless an unexpired exception matches it;
-- npm high/critical advisories are blocking unless an unexpired exception matches
-  the package;
-- npm moderate/low advisories are reported as "investigate" but not blocking.
+- npm advisories rated low or higher block both production and development
+  dependencies unless an unexpired exception matches the package.
 
 The exception file is ``app/backend/dependency-exceptions.json``.  An exception
 must carry ``id`` (advisory id or npm package), optional ``package``, ``expires``
@@ -129,6 +128,8 @@ def _complete_npm_report(audit: dict, code: int) -> bool:
         or not isinstance(deps, dict)
         or type(deps.get("total")) is not int
         or deps["total"] <= 0
+        or type(deps.get("dev")) is not int
+        or not 0 < deps["dev"] <= deps["total"]
     ):
         return False
     levels = ("info", "low", "moderate", "high", "critical")
@@ -195,7 +196,9 @@ def main() -> int:
             f"python: dependencies={len(audit.get('dependencies', []))} advisories={python_vulns}"
         )
 
-    code, raw = _run(["npm", "audit", "--include=dev", "--json"], cwd=FRONTEND)
+    code, raw = _run(
+        ["npm", "audit", "--include=dev", "--audit-level=low", "--json"], cwd=FRONTEND
+    )
     npm = _json_after_prefix(raw)
     if npm is None or not _complete_npm_report(npm, code):
         blocked.append(
@@ -205,7 +208,7 @@ def main() -> int:
         vulnerabilities = npm.get("vulnerabilities") or {}
         for package, item in vulnerabilities.items():
             severity = str(item.get("severity") or "")
-            if severity not in ("high", "critical"):
+            if severity == "info":
                 investigate.append(f"{package} ({severity})")
                 continue
             reason = _active_exception(entries, advisory=package, package=package)
@@ -219,10 +222,9 @@ def main() -> int:
                 excepted.append(target)
             else:
                 blocked.append(target)
-        print(
-            f"npm: high={npm.get('metadata', {}).get('vulnerabilities', {}).get('high', 0)} "
-            f"critical={npm.get('metadata', {}).get('vulnerabilities', {}).get('critical', 0)}"
-        )
+        counts = npm["metadata"]["vulnerabilities"]
+        levels = ("low", "moderate", "high", "critical")
+        print("npm:", *(f"{level}={counts[level]}" for level in levels))
 
     if excepted:
         print("excepted (time-boxed):")
