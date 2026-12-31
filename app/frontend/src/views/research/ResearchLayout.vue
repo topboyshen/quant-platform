@@ -10,7 +10,7 @@
       </select>
     </div>
     <n-tabs class="shortcuts" type="line" :value="active" @update:value="go"
-      :theme-overrides="{ tabGapMediumLine: 'clamp(10px, 15vw - 38px, 36px)' }">
+      :theme-overrides="{ tabGapMediumLine: 'clamp(12px, 4vw - 4px, 32px)' }">
       <n-tab v-for="page in shortcuts" :key="page.key" :name="page.key">{{ page.label }}</n-tab>
     </n-tabs>
     <router-view v-slot="{ Component }" :key="route.fullPath">

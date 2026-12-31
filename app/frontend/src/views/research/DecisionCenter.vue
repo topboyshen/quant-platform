@@ -1,0 +1,140 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ApiError } from '../../api/client'
+import { setAuthed } from '../../router'
+import DecisionAccount from './DecisionAccount.vue'
+import DecisionMarket from './DecisionMarket.vue'
+import DecisionNotes from './DecisionNotes.vue'
+import { allocation, decisionTitle, eventState, marketContext, pairedLedger, riskLabel } from './decision'
+import { kinds } from './nextSession'
+import { catalog, gain, money, pct, periods, type Catalog } from './resultLibrary'
+import { qualityLabels, useBrief } from './useBrief'
+import { useLedgerFeed } from './useLedgerFeed'
+import './publication.css'
+
+const { result, ready, signals, counts, busy, error, load } = useBrief(true)
+const { result: ledger, valuation, busy: reading, error: accountError, warning, load: refreshAccount } = useLedgerFeed()
+const router = useRouter(), route = useRoute()
+const research = shallowRef<Catalog>()
+const failed = ref(false)
+const held = computed(() => ledger.value?.rows.filter(r => r.state === 'holding').map(r => r.code) ?? [])
+const matched = computed(() => ready.value && !warning.value ? pairedLedger(ready.value, ledger.value) : undefined)
+const context = computed(() => ready.value && marketContext(ready.value))
+const leaders = computed(() => context.value?.prices?.sectors.filter(s => s.strong).map(s => s.name))
+const budget = computed(() => ready.value && allocation(ready.value, matched.value))
+const headline = computed(() => ready.value && decisionTitle(ready.value, valuation.value))
+let request: AbortController | undefined
+
+async function history() {
+  request?.abort()
+  const controller = new AbortController()
+  request = controller
+  failed.value = false
+  try {
+    const data = await catalog(controller.signal)
+    if (!controller.signal.aborted) research.value = data
+  } catch (e) {
+    if (controller.signal.aborted) return
+    if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
+      setAuthed(false)
+      await router.replace({ name: 'login', query: { redirect: route.fullPath } })
+    } else failed.value = true
+  }
+}
+function refresh() {
+  void load()
+  void refreshAccount()
+  if (failed.value) void history()
+}
+onMounted(history)
+onBeforeUnmount(() => request?.abort())
+</script>
+
+<template>
+  <main class="qp-publication center">
+    <header class="pub-row">
+      <div><h1>每日交易决策中心</h1><small>30 万元模拟账户 · 只读，不连接券商</small></div>
+      <button type="button" :disabled="busy || reading" @click="refresh">刷新数据</button>
+    </header>
+    <section v-if="ready && counts" class="pub-banner today" aria-label="今日安排">
+      <div class="pub-row"><b>{{ ready.for_day }} 交易日</b><span>依据 {{ ready.close_day }} 收盘 · {{ riskLabel(ready) }}</span></div>
+      <h2>{{ headline }}</h2>
+      <div class="pub-summary">
+        <div>扫描 ETF<strong>{{ ready.scanned }} 只</strong></div>
+        <div>新增信号<strong>{{ counts.fresh }} 条</strong></div>
+        <div>重复提醒<strong>{{ counts.repeats }} 条</strong></div>
+        <div>风控拦截<strong>{{ ready.blocked_count }} 只</strong></div>
+      </div>
+      <div class="digest">
+        <span v-if="leaders">价格强势行业 · {{ leaders.join('、') || '暂无' }}</span>
+        <span v-if="matched">持仓 {{ matched.counts.holding }} 笔 · 可用 {{ money(matched.account.cash) }} 元</span>
+        <span v-else>当批账户待核对</span>
+      </div>
+      <p>{{ budget }}</p>
+      <div class="pub-row">
+        <span :class="{ caution: ready.quality === 'warning' }">{{ qualityLabels[ready.quality] }}</span>
+        <router-link class="pub-action" :to="{ path: '/signals', query: { run: ready.run_id } }">查看本批次</router-link>
+      </div>
+    </section>
+    <section v-else class="pub-panel" role="status">
+      <h2 v-if="busy">正在读取收盘信号…</h2>
+      <p v-else-if="error" role="alert">{{ error }}</p>
+      <h2 v-else-if="result?.state === 'calendar'">交易日历不完整，无法确定下个交易日</h2>
+      <h2 v-else-if="result?.state === 'waiting'">等待 {{ result.close_day }} 收盘任务，通常 15:30 开始</h2>
+      <h2 v-else>收盘批次或数据来源待核对，已清除旧名单</h2>
+      <router-link to="/signals">查看运行记录 →</router-link>
+    </section>
+    <section v-if="ready" class="pub-panel">
+      <div class="pub-row"><h2>ETF 信号与资金安排</h2><router-link to="/research/next">试算单笔费用和保本涨幅 →</router-link></div>
+      <p v-if="!signals.length">本批次没有放行的 ETF 信号。</p>
+      <div v-for="s in signals" :key="[s.code, s.kind, s.source].join('/')" class="signal">
+        <span><b>{{ s.name }}</b> {{ s.code }}</span>
+        <span>{{ kinds[s.kind] || s.kind }}</span>
+        <b class="first">{{ s.first === ready.close_day ? '新增' : '重复 · ' + s.first }}</b>
+        <span>{{ eventState(ready, s, matched) }}</span>
+      </div>
+      <p>同一决策的多个触发合为一笔。重复提醒不再买入，收盘卖出款不能用于当天开盘。信号查询于 {{ ready.as_of.slice(0,19).replace('T',' ') }}，名单在 {{ ready.for_day }} 15:00 失效。</p>
+    </section>
+    <DecisionNotes v-if="research" :data="research" :ids="[1, 6, 7]" question="要不要择时、等待反弹或提前入场？" />
+
+    <DecisionAccount v-if="ledger" :ledger="ledger" :marks="valuation" :warning="warning" />
+    <p v-else class="pub-state" role="status">{{ accountError || '正在核对模拟账户与持仓…' }}</p>
+    <DecisionNotes v-if="research" :data="research" :ids="[4, 5, 9, 10, 11, 12]" question="持有、回调与退出，历史上哪些做法有效？" />
+
+    <DecisionMarket v-if="ready" :brief="ready" :held="matched ? held : undefined" />
+    <DecisionNotes v-if="research" :data="research" :ids="[2, 3, 8, 13]" question="怎么选行业和强股，要不要追新龙头？" />
+
+    <section class="pub-panel">
+      <div class="pub-row"><h2>历史研究 · 30 万元组合</h2><router-link to="/research/results">全部 13 个阶段 →</router-link></div>
+      <template v-if="research">
+        <p>{{ research.conclusion }}</p>
+        <div class="periods">
+          <div v-for="period in research.highlights" :key="period.band">
+            <small>{{ periods[period.band] }} · {{ period.start }} 至 {{ period.end }}</small>
+            <b>净盈亏 {{ gain(period.net) }} 元 · 最大回撤 {{ pct(period.dd) }}</b>
+          </div>
+        </div>
+        <p>两段各以 30 万元起算，按历史组合扣除模拟交易费用、现金开支和时间折价。上方展开的研究结论用于对照。历史盈亏不计入当前 ETF 账本，各阶段差额不能相加。</p>
+        <router-link to="/research/combined">比较成本情景和每月提取 3 万元的缺口 →</router-link>
+      </template>
+      <p v-else-if="failed" role="alert">历史研究未能核对，当前信号和账本仍可单独查看。<button type="button" @click="history">重新读取</button></p>
+      <p v-else>正在核对研究目录…</p>
+    </section>
+  </main>
+</template>
+
+<style scoped>
+.center { overflow-wrap:anywhere; grid-template-columns:minmax(0,1fr) }
+.today { gap:13px; background:linear-gradient(115deg,#103344,#114e54); font-size:14px }
+.today h2 { font-size:clamp(21px,3vw,30px) }
+.today strong { font-size:clamp(20px,2.5vw,26px) }
+.digest { display:flex; flex-wrap:wrap; gap:5px 28px; color:#b6f3df }
+.first { font-size:13px }
+.today p { color:white; padding-top:10px; border-top:1px solid #518184; font-size:15px }
+.today .caution { color:#ffe4a9 }
+.signal,.periods { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
+.signal { grid-template-columns:1fr 1.25fr 1fr 1fr; padding-top:8px; border-top:1px solid var(--line); font-size:14px }
+.periods b { display:block }
+@media(max-width:820px) { .signal { grid-template-columns:1fr 1fr } .periods { grid-template-columns:1fr } }
+</style>

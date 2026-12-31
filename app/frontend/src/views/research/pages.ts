@@ -3,6 +3,7 @@ import type { RouteRecordRaw } from 'vue-router'
 import reports from './reportPages.json'
 
 export const shortcuts = [
+  { key: 'decision', label: '决策中心', component: () => import('./DecisionCenter.vue') },
   { key: 'next', label: '下一交易日', component: () => import('./NextSession.vue') },
   { key: 'ledger', label: '信号账本', component: () => import('./SignalLedger.vue') },
   { key: 'results', label: '成果总览', component: () => import('./ResultsOverview.vue') },
