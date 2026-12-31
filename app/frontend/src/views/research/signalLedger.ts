@@ -24,14 +24,14 @@ export interface Ledger {
   rules: {
     capital: number; notional: number; lot_size: number; horizon: number; commission_rate: number
     min_commission: number; stamp_duty_rate: number; slippage_rate: number; benchmark_code: string
-    etf_limit?: number; reserve_from?: string
+    etf_limit?: number; reserve_from?: string; etf_max_positions?: number
     stock?: { notional: number; limit: number; slippage_rate: number; transfer_rate: number; stamp_duty_rate: number }
   }
   counts: Record<'new' | LedgerRow['state'], number>
   account: {
     cash: number; open_cost: number; reserved: number; gross: number; fees: number; slippage: number; net: number
     benchmark_net: number | null; excess: number | null; matched: number; complete: boolean
-    stock_used?: number; etf_used?: number; etf_available?: number; stock_available?: number
+    stock_used?: number; etf_used?: number; etf_available?: number; stock_available?: number; etf_slots_used?: number
   }
   rows: LedgerRow[]
 }
@@ -41,6 +41,11 @@ export const states = {
 } as const
 
 export const unit = (row: LedgerRow) => row.asset === 'stock' ? '股' : '份'
+
+// A repeated alert, its realized trade and its benchmark all belong to
+// the first closing decision. A later fill or settlement never resizes it.
+export const etfBudget = (rules: Ledger['rules'], first: string) =>
+  rules.reserve_from && first < rules.reserve_from ? 100000 : rules.notional
 
 export const day = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s))
   && new Date(s).toISOString().slice(0, 10) === s
@@ -67,11 +72,11 @@ export function stockLeg(price: number, shares: number, sale: boolean) {
   }
 }
 
-function checkLeg(leg: Leg, direction: number, rules: Ledger['rules'], stock = false) {
+function checkLeg(leg: Leg, direction: number, rules: Ledger['rules'], row: LedgerRow) {
   check([leg.price, leg.fill, leg.amount, leg.fee, leg.slippage].every(n => Number.isFinite(n) && n >= 0)
     && leg.price > 0 && leg.fill > 0 && Number.isSafeInteger(leg.shares) && leg.shares > 0
     && leg.shares % rules.lot_size === 0)
-  if (stock) {
+  if (row.asset === 'stock') {
     const expected = stockLeg(leg.price, leg.shares, direction < 0)
     for (const key of Object.keys(expected) as (keyof typeof expected)[]) {
       if (key === 'fill') check(Math.abs(leg.fill - expected.fill) < 1e-9)
@@ -85,9 +90,10 @@ function checkLeg(leg: Leg, direction: number, rules: Ledger['rules'], stock = f
     return
   }
   if (direction === 1) {
+    const budget = etfBudget(rules, row.first)
     const next = (leg.shares + rules.lot_size) * leg.fill
-    check(leg.amount + leg.fee <= rules.notional + 1e-8
-      && next + Math.max(rules.min_commission, next * rules.commission_rate) > rules.notional)
+    check(leg.amount + leg.fee <= budget + 1e-8
+      && next + Math.max(rules.min_commission, next * rules.commission_rate) > budget)
   }
   check(close(leg.fill, leg.price * (1 + direction * rules.slippage_rate))
     && close(leg.fee, Math.max(rules.min_commission, leg.amount * rules.commission_rate)
@@ -96,9 +102,9 @@ function checkLeg(leg: Leg, direction: number, rules: Ledger['rules'], stock = f
     && close(leg.slippage, direction * (leg.fill - leg.price) * leg.shares))
 }
 
-function checkSale(buy: Leg, sell: Leg, net: number | null, rules: Ledger['rules'], stock = false) {
-  checkLeg(buy, 1, rules, stock)
-  checkLeg(sell, -1, rules, stock)
+function checkSale(buy: Leg, sell: Leg, net: number | null, rules: Ledger['rules'], row: LedgerRow) {
+  checkLeg(buy, 1, rules, row)
+  checkLeg(sell, -1, rules, row)
   check(buy.shares === sell.shares && close(net, sell.amount - sell.fee - buy.amount - buy.fee))
 }
 
@@ -130,7 +136,7 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
     // non-execution. Recheck that allowance at the provisional queue time.
     const blocked = r.entry_date === null && r.state === 'unfilled' && r.asset !== 'stock'
       && rules.reserve_from && r.trade_date >= rules.reserve_from
-      && (r.source_reason === 'etf_limit' || r.source_reason === 'stock_reserve')
+      && (r.source_reason === 'etf_limit' || r.source_reason === 'stock_reserve' || r.source_reason === 'etf_slots')
     check(day(entry) && entry > r.trade_date && (r.entry_date !== null || r.state === 'unknown' || !!blocked))
     if (entry + (r.entry_date ? 'T09:30:00' : 'T00:00:00') > as_of) {
       check(r.cash_before === null && r.reserved === 0 && r.state === (r.entry_date ? 'pending' : 'unknown'))
@@ -141,18 +147,21 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
     moves.push({ key: entry + '0' + key(r), row: r, sale: false })
     if (r.sell) moves.push({ key: r.exit_date + '1' + key(r), row: r, sale: true })
   }
-  let cash = rules.capital, used = 0, etfUsed = 0
+  let cash = rules.capital, used = 0, etfUsed = 0, etfSlots = 0
   const held = new Set<string>()
   const stockRoom = () => rules.stock!.limit - used
+  const slotsFull = (r?: LedgerRow) => !!rules.etf_max_positions && etfSlots >= rules.etf_max_positions
+    && (!r || (r.asset !== 'stock' && r.trade_date >= rules.reserve_from!))
   // Pre-change ETF orders keep their original cash test, including an old
   // signal whose opening falls after the cutoff. Marks never enter the limits.
   const etfRoom = (r?: LedgerRow) => {
     if (!rules.reserve_from || (r && r.trade_date < rules.reserve_from)) return cash
+    if (slotsFull(r)) return 0
     return Math.max(0, Math.min(rules.etf_limit! - etfUsed, cash - stockRoom()))
   }
   const canFund = (r: LedgerRow) => r.asset === 'stock'
     ? !held.has(r.code) && Math.min(cash, stockRoom()) + 1e-8 >= rules.stock!.notional
-    : etfRoom(r) + 1e-8 >= rules.notional
+    : etfRoom(r) + 1e-8 >= etfBudget(rules, r.trade_date)
   for (const { row: r, sale } of moves.sort((a, b) => compare(a.key, b.key))) {
     const stock = r.asset === 'stock'
     if (sale) {
@@ -162,9 +171,13 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
       if (stock) {
         check(held.delete(r.code))
         used -= released
-      } else etfUsed -= released
+      } else {
+        etfUsed -= released
+        etfSlots--
+      }
     } else {
       check(close(r.cash_before, cash))
+      if (r.source_reason === 'etf_slots') check(r.state === 'unfilled' && slotsFull(r))
       if (r.entry_date === null && r.state === 'unfilled') check(etfRoom(r) < 1e-8)
       if (!r.buy && r.state !== 'unknown') continue
       const cost = r.buy ? r.buy.amount + r.buy.fee : r.reserved
@@ -177,9 +190,10 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
         check(cost <= limit + 1e-8)
         if (!r.buy) {
           if (rules.reserve_from && r.trade_date >= rules.reserve_from) check(r.reserved > 0)
-          check(close(r.reserved, Math.min(rules.notional, limit)))
+          check(close(r.reserved, Math.min(etfBudget(rules, r.trade_date), limit)))
         }
         etfUsed += cost
+        if (cost > 0) etfSlots++
       }
       cash -= cost
       if (r.buy) check(close(r.cash_after_buy, cash))
@@ -188,6 +202,7 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
   check(close(account.cash, cash))
   if (!rules.stock) return
   check(close(account.stock_used ?? null, used))
+  if (rules.etf_max_positions) check(account.etf_slots_used === etfSlots)
   if (rules.reserve_from) {
     check(close(account.etf_used ?? null, etfUsed)
       && close(account.etf_available ?? null, etfRoom())
@@ -196,13 +211,17 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
   // Preview the opening queue without changing posted cash or using closing proceeds.
   for (const r of pending) {
     const stock = r.asset === 'stock'
-    const plan = canFund(r) ? (stock ? rules.stock.notional : rules.notional) : 0
+    if (r.source_reason === 'etf_slots') check(slotsFull(r))
+    const plan = canFund(r) ? (stock ? rules.stock.notional : etfBudget(rules, r.trade_date)) : 0
     check(r.planned === plan)
     cash -= plan
     if (stock && plan) {
       held.add(r.code)
       used += plan
-    } else if (!stock) etfUsed += plan
+    } else if (plan) {
+      etfUsed += plan
+      etfSlots++
+    }
   }
 }
 
@@ -210,7 +229,11 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
 // These checks never suppress the independent ETF closing brief.
 export function readLedger(data: Ledger) {
   const { rows, account: a, counts, rules, coverage: c, as_of } = data
-  check(rules.capital === 300000 && rules.notional === 100000 && rules.lot_size === 100 && rules.horizon === 20
+  if (rules.etf_max_positions !== undefined || a.etf_slots_used !== undefined) {
+    check(rules.etf_max_positions === 3 && rules.notional === 70000 && rules.etf_limit === 210000
+      && Number.isSafeInteger(a.etf_slots_used) && a.etf_slots_used! >= 0)
+  } else check(rules.notional === 100000)
+  check(rules.capital === 300000 && rules.lot_size === 100 && rules.horizon === 20
     && rules.benchmark_code === '510300' && rules.slippage_rate === .0005 && rules.commission_rate === .0003
     && rules.min_commission === 5 && rules.stamp_duty_rate === 0)
   const s = rules.stock, feed = data.stock_feed
@@ -265,7 +288,7 @@ export function readLedger(data: Ledger) {
         && r.gross === null && r.fees === null && r.slippage === null)
       if (r.buy) {
         check(r.state === 'holding')
-        checkLeg(r.buy, 1, rules, stock)
+        checkLeg(r.buy, 1, rules, r)
         open += r.buy.amount + r.buy.fee
       } else check(r.state !== 'holding')
       continue
@@ -274,7 +297,7 @@ export function readLedger(data: Ledger) {
     if (!buy || !sell || !r.entry_date || !r.exit_date) throw new Error('结算信息不完整')
     check(day(r.exit_date) && r.exit_date === r.expected_exit && r.entry_date < r.exit_date
       && r.exit_date + 'T15:00:00' <= as_of && r.horizon === rules.horizon)
-    checkSale(buy, sell, r.net, rules, stock)
+    checkSale(buy, sell, r.net, rules, r)
     check(close(r.gross, (sell.price - buy.price) * buy.shares)
       && close(r.fees, buy.fee + sell.fee) && close(r.slippage, buy.slippage + sell.slippage))
     gross += r.gross!
@@ -283,7 +306,7 @@ export function readLedger(data: Ledger) {
     net += r.net!
     const b = r.benchmark
     if (b) {
-      checkSale(b.buy, b.sell, b.net, rules)
+      checkSale(b.buy, b.sell, b.net, rules, r)
       check(b.code === rules.benchmark_code && close(r.excess, r.net! - b.net))
       matched++
       benchmark += b.net

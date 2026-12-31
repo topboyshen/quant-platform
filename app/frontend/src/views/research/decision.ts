@@ -103,8 +103,11 @@ export function allocation(d: Daily, input?: Ledger) {
       return '本批次预分配 0 元。逐笔原因见下方，成交以开盘记录为准。'
     }
     const preview = batch?.state === 'ready' ? '，个股 ' + money(stocks) + ' 元' : ''
+    const etfOrders = orders.filter(r => r.asset !== 'stock' && r.planned).length
+    const slots = ledger.rules.etf_max_positions && etfOrders && d.close_day >= ledger.rules.reserve_from!
+      ? '预计占用 ETF ' + (ledger.account.etf_slots_used! + etfOrders) + ' / ' + ledger.rules.etf_max_positions + ' 笔。' : ''
     return '预分配 · ETF ' + money(etf) + ' 元' + preview + '，预计剩余 ' + money(ledger.account.cash - etf - stocks)
-      + ' 元。尚未扣款，以开盘记录为准。'
+      + ' 元。' + slots + '尚未扣款，以开盘记录为准。'
   }
   const pending = new Set<number>()
   for (const s of fresh) {

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { kinds } from './nextSession'
 import { gain, money } from './resultLibrary'
-import { states, unit, type LedgerRow } from './signalLedger'
+import { etfBudget, states, unit, type Ledger, type LedgerRow } from './signalLedger'
 
-defineProps<{ row: LedgerRow; origin: LedgerRow; showPlan: boolean }>()
+defineProps<{ row: LedgerRow; origin: LedgerRow; rules: Ledger['rules']; showPlan: boolean }>()
 const price = (n: number) => String(Number(n.toFixed(10)))
 </script>
 
@@ -23,7 +23,7 @@ const price = (n: number) => String(Number(n.toFixed(10)))
       </div>
       <p>事件编号 {{ row.event_id }}</p>
       <p v-if="row.asset === 'stock'">行业 ETF {{ row.sector }} · 个股分配顺序 {{ row.rank }} · 单笔上限 {{ money(row.budget!) }} 元。按未复权日线模拟，不重复加仓。</p>
-      <p v-else>本次信号参考价{{ row.reference_basis === 'qfq' ? '使用前复权' : row.reference_basis === 'raw' ? '使用原价' : '口径未确认' }}。模拟成交按记录复算，不代表券商成交。</p>
+      <p v-else>首次 ETF 信号预算 {{ money(etfBudget(rules, origin.first)) }} 元。本次信号参考价{{ row.reference_basis === 'qfq' ? '使用前复权' : row.reference_basis === 'raw' ? '使用原价' : '口径未确认' }}。模拟成交按记录复算，不代表券商成交。</p>
       <p v-if="showPlan && row.planned !== undefined">本次预分配 {{ money(row.planned) }} 元，开盘前不扣款。</p>
       <div v-if="row.state === 'repeat'" class="pub-row">
         <b>此次重复不再记账。下方为首次信号的账目（{{ states[origin.state] }}）。</b>
@@ -63,7 +63,7 @@ const price = (n: number) => String(Number(n.toFixed(10)))
           费用 {{ money(origin.benchmark.buy.fee + origin.benchmark.sell.fee) }} 元 ·
           净盈亏 {{ gain(origin.benchmark.net) }} 元 · 本笔相差 {{ gain(origin.excess) }} 元
         </p>
-        <p v-else-if="origin.asset === 'stock'">个股按实际模拟金额结算，不套用 ETF 的 10 万元对照。</p>
+        <p v-else-if="origin.asset === 'stock'">个股按实际模拟金额结算，不参与 ETF 的逐笔对照。</p>
         <p v-else>缺少可比的同期成交，暂不计算差额。</p>
       </template>
       <details>

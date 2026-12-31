@@ -12,6 +12,9 @@ const balance = computed(() => {
     used, available,
     gap: Math.max(0, rules.stock.limit - (used + available)),
     slots: Math.floor(available / rules.stock.notional),
+    full: !!rules.etf_max_positions && account.etf_slots_used! >= rules.etf_max_positions,
+    earlier: rules.etf_max_positions && rows.filter(r => r.asset !== 'stock' && r.first < rules.reserve_from!
+      && (r.state === 'holding' || r.reserved > 0)).length,
     excess: Math.max(0, account.etf_used! - rules.etf_limit),
     next: rows.filter(r => r.asset !== 'stock' && r.state === 'holding' && r.source_reason === 'awaiting_exit'
       && r.expected_exit && r.expected_exit + 'T15:00:00' > as_of).map(r => r.expected_exit!).sort()[0],
@@ -28,7 +31,7 @@ const balance = computed(() => {
     </div>
     <div class="limits">
       <div>
-        <b>ETF 上限 21 万元</b>
+        <b>ETF 上限 21 万元<template v-if="ledger.rules.etf_max_positions"> · 已用 {{ ledger.account.etf_slots_used }} / {{ ledger.rules.etf_max_positions }} 笔</template></b>
         <span>已占 {{ money(ledger.account.etf_used!) }}</span>
         <span>可用 {{ money(ledger.account.etf_available!) }}</span>
       </div>
@@ -38,13 +41,15 @@ const balance = computed(() => {
         <span>已留现金 {{ money(balance.available) }}</span>
       </div>
     </div>
-    <div class="note" :class="{ short: balance.gap > 0 || balance.excess > 0 }">
+    <div class="note" :class="{ short: balance.gap > 0 || balance.excess > 0 || balance.full }">
       <span v-if="balance.gap > 0">个股预留还差 {{ money(balance.gap) }} 元。</span>
       <span v-else>个股预留已到位。</span>
       <span v-if="balance.excess > 0">ETF 超限 {{ money(balance.excess) }} 元，暂停新增 ETF。原有持仓按原计划退出。</span>
+      <span v-else-if="balance.full">ETF 已满 3 笔，暂停新增 ETF。</span>
       <span v-else-if="balance.gap > 0">先补足个股预留，暂停新增 ETF。</span>
       <span v-else>ETF 不能动用个股预留。</span>
-      <span v-if="balance.next && (balance.gap > 0 || balance.excess > 0)">最近一笔 ETF 计划 {{ balance.next }} 收盘退出。若成交，回款下个交易日可用。</span>
+      <span v-if="ledger.rules.etf_max_positions">ETF 新单每笔 7 万元。<template v-if="balance.earlier">{{ balance.earlier }} 笔旧单沿用 10 万元预算。</template></span>
+      <span v-if="balance.next && (balance.gap > 0 || balance.excess > 0 || balance.full)">最近一笔 ETF 计划 {{ balance.next }} 收盘退出。若成交，回款下个交易日可用。</span>
     </div>
   </section>
 </template>
