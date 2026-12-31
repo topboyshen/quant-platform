@@ -134,7 +134,7 @@ async function verifyTable({ pageName, pageFixture, testId, rowIdPrefix, summary
 
 try {
   // Login and establish the same-origin API session shared by browser fetches.
-  const loginResponse = await page.goto(urlFor('/login'), { waitUntil: 'networkidle' })
+  const loginResponse = await page.goto(urlFor('/login?redirect=/overview'), { waitUntil: 'networkidle' })
   check(loginResponse?.status() === 200, `login: document ${loginResponse?.status()}`)
   await page.locator('input').nth(0).fill(user)
   await page.locator('input[type="password"]').fill(password)

@@ -36,7 +36,7 @@ const covered = computed(() => bands.reduce((sum, b) => sum + props.plan[b].cove
 <template>
   <main class="qp-publication">
     <div class="pub-row">
-      <router-link to="/research/next">← 下一交易日信号</router-link>
+      <router-link to="/research/decision">← 交易决策</router-link>
       <router-link to="/research/results">十三项研究简明版</router-link>
       <div class="pub-links">
         <a :href="base + 'combined.pdf'" target="_blank" rel="noopener">方案 PDF</a>

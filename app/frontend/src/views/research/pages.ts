@@ -2,10 +2,12 @@ import type { Component } from 'vue'
 import type { RouteRecordRaw } from 'vue-router'
 import reports from './reportPages.json'
 
-export const shortcuts = [
+const dailyPages = [
   { key: 'decision', label: '决策中心', component: () => import('./DecisionCenter.vue') },
   { key: 'next', label: '下一交易日', component: () => import('./NextSession.vue') },
   { key: 'ledger', label: '信号账本', component: () => import('./SignalLedger.vue') },
+]
+export const shortcuts = [
   { key: 'results', label: '成果总览', component: () => import('./ResultsOverview.vue') },
   { key: 'combined', label: '30 万元组合', component: () => import('./CombinedPlan.vue') },
 ]
@@ -19,6 +21,7 @@ function reportPages(group: typeof reports.accounts | typeof reports.studies) {
     // The original local filename prefix predates the /research/account URL.
     key: prefix === 'personal' ? 'account' : prefix,
     label: report.label,
+    title: report.title,
     component: viewers[`./${report.component}.vue`],
   }))
 }
@@ -34,7 +37,7 @@ export const sections = [
   ] },
 ]
 
-const pages = [...shortcuts, ...sections.flatMap(section => section.pages)]
+const pages = [...dailyPages, ...shortcuts, ...sections.map(section => section.pages).flat()]
 export const researchRoutes: RouteRecordRaw[] = pages.map(({ key, component }) => ({
   path: key === 'backtests' ? '' : key,
   name: 'research-' + key,

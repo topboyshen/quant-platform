@@ -56,7 +56,6 @@ const expenses = computed(() => [cash.value, time.value].every(s => /^\d{1,8}(\.
       <span>当前回撤 <b>{{ prices?.drawdown ? pct(prices.drawdown.ratio) + ' · ' + money(prices.drawdown.amount) : '待核对' }}</b></span>
       <span>收盘最大回撤 <b>{{ prices?.maximum ? pct(prices.maximum.ratio) + ' · ' + money(prices.maximum.amount) : '暂无数据' }}</b></span>
     </div>
-    <LedgerAssets :ledger="ledger" :marks="prices" />
     <ul v-if="holdings.length" aria-label="持仓与退出提醒">
       <li v-for="{ row, mark, cost, attention } in holdings" :key="row.event_id">
         <div><b>{{ row.name }}</b><small>{{ row.asset === 'stock' ? '个股' : 'ETF' }} {{ row.code }} · {{ row.buy!.shares.toLocaleString('zh-CN') }} {{ unit(row) }}</small></div>
@@ -80,6 +79,10 @@ const expenses = computed(() => [cash.value, time.value].every(s => /^\d{1,8}(\.
         <span>假设全部卖出，累计净盈亏 <b :class="tone(net)">{{ profit(net) }}</b></span>
       </template>
     </div>
+    <details v-if="ledger.rules.stock" class="breakdown">
+      <summary>分别查看 ETF 和个股的成本、税费与盈亏</summary>
+      <LedgerAssets :ledger="ledger" :marks="prices" />
+    </details>
     <details>
       <summary>扣除个人开支后还剩多少？</summary>
       <p v-if="holdings.length">按估值卖出全部持仓，累计净盈亏含已结算收益，已扣买卖费用和滑点。仅作估算，实际成交价格可能不同。</p>

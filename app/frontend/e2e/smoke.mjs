@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Minimal frontend smoke: login -> overview -> every top-level page.
+ * Login -> system overview -> directory -> each tool family.
  *
  * Asserts each page returns 200, renders at least one card/table, keeps the
  * expected nav label, shows no error state, and triggers no 4xx/5xx API call.
@@ -19,7 +19,7 @@ const password = process.env.QP_SMOKE_PASSWORD || 'correct horse battery staple'
 const channel = process.env.QP_SMOKE_CHANNEL || undefined
 
 const ROUTES = [
-  ['/', '总览'],
+  ['/overview', '总览'],
   ['/market', '行情'],
   ['/research', '研究'],
   ['/research/account', '研究'],
@@ -61,7 +61,9 @@ page.on('response', (r) => {
 
 try {
   // --- login -------------------------------------------------------------
-  const loginResp = await page.goto(urlFor('/login'), { waitUntil: 'networkidle' })
+  // CI serves the standard API only. The private research reader has its own
+  // integration tests. Follow the real overview deep link through login.
+  const loginResp = await page.goto(urlFor('/login?redirect=/overview'), { waitUntil: 'networkidle' })
   check(loginResp?.status() === 200, `login: document ${loginResp?.status()}`)
   await page.locator('input').nth(0).fill(user)
   await page.locator('input[type="password"]').fill(password)
@@ -71,6 +73,30 @@ try {
   // Login is proven by reaching the protected shell; the chip text is informational.
   const me = (await page.locator('.user').innerText().catch(() => '')).trim()
   console.log(`login ok (chip: ${me || 'empty'})`)
+  check(page.url() === urlFor('/overview'), 'login did not restore the overview deep link')
+  await page.getByRole('link', { name: '更多', exact: true }).click()
+  const directory = page.locator('.directory')
+  await directory.waitFor({ state: 'visible' })
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 780 })
+    const links = page.locator('.nav a')
+    const rects = await links.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()))
+    check(rects.length === 4 && rects.every((r, i) =>
+      r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= width && r.top >= 0 && r.bottom <= 780 &&
+      (!i || r.left >= rects[i - 1].right)), `navigation clipped or overlapping at ${width}px`)
+    for (const link of await links.all()) await link.click({ trial: true })
+  }
+  await page.setViewportSize({ width: 1280, height: 800 })
+  for (const [path] of ROUTES) {
+    if (!path.startsWith('/research/')) {
+      const href = new URL(urlFor(path)).pathname
+      check(await directory.locator(`a[href="${href}"]`).count() === 1, `missing or repeated destination: ${path}`)
+    }
+  }
+  const search = directory.getByRole('searchbox')
+  await search.fill('交易日历')
+  await directory.getByRole('link', { name: '交易日历' }).click()
+  await page.waitForURL(urlFor('/market/calendar'))
 
   // --- every top-level page ---------------------------------------------
   for (const [path, label] of ROUTES) {
@@ -79,7 +105,7 @@ try {
     check(resp?.status() === 200, `${path}: document ${resp?.status()}`)
     try {
       // empty databases legitimately render tabs + an empty state, so accept the page shell
-      await page.locator('.n-card, .n-data-table, .n-statistic, .n-tabs, .n-empty, .n-result').first()
+      await page.locator('.n-card, .n-data-table, .n-statistic, .n-tabs, .n-empty, .n-result, .research-heading').first()
         .waitFor({ state: 'visible', timeout: 20000 })
     } catch {
       failures.push(`${path}: page shell did not render`)
@@ -88,9 +114,12 @@ try {
     for (const bad of BAD_TEXT) {
       check(!text.includes(bad), `${path}: shows "${bad}"`)
     }
-    const nav = await page.locator('.nav').innerText().catch(() => '')
-    check(nav.includes(label), `${path}: nav label "${label}" missing`)
-    if (path === '/') {
+    const nav = await page.locator('.nav a').allTextContents()
+    check(nav.join('/') === '交易决策/模拟账户/研究/更多', `${path}: primary navigation incorrect`)
+    const expected = label === '研究' ? '研究' : '更多'
+    const active = await page.locator('.nav a[aria-current]').allTextContents()
+    check(active.length === 1 && active[0] === expected, `${path}: current section "${expected}" missing`)
+    if (path === '/overview') {
       check(!text.includes('链窗口'), 'retired observation column must stay absent')
       for (const overviewLabel of OVERVIEW_LABELS) {
         check(text.includes(overviewLabel), `${path}: overview label "${overviewLabel}" missing`)
