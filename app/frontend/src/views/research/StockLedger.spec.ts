@@ -210,6 +210,29 @@ it('shows stock tax, cost and net exactly once, without manufacturing a benchmar
   expect(() => readLedger(l)).toThrow()
 })
 
+it('keeps detail counts in sync with the selected asset and search without changing the whole account', async () => {
+  vi.mocked(api).mockResolvedValueOnce(ledger())
+  const book = mount(SignalLedger, { global })
+  await flushPromises()
+  const check = (n: number) => {
+    expect(book.get('.records .pub-options button').text()).toBe('全部 ' + n)
+    expect(book.get('[data-filter="new"]').text()).toBe('新增 ' + n)
+    expect(book.get('[data-filter="pending"]').text()).toBe('待开盘 ' + n)
+    expect(book.findAll('.entry')).toHaveLength(n)
+    expect(book.get('.activity').text()).toContain('本期 6 条提醒')
+  }
+  check(6)
+  await book.get('select').setValue('etf')
+  check(2)
+  await book.get('[data-filter="pending"]').trigger('click')
+  await book.get('[aria-label="筛选明细"]').setValue('510300')
+  check(1)
+  await book.get('select').setValue('stock')
+  check(0)
+  await book.get('[aria-label="筛选明细"]').setValue('')
+  check(4)
+})
+
 function protect(l: Ledger, etf_used: number, etf_available: number, stock_available: number) {
   Object.assign(l.rules, { etf_limit: 210000, reserve_from: day })
   Object.assign(l.account, { etf_used, etf_available, stock_available })

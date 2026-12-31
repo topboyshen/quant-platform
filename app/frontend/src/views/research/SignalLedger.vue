@@ -28,14 +28,24 @@ const asset = ref<'all' | 'stock' | 'etf'>('all')
 const search = ref(''), limit = ref(20)
 watch([search, filter, asset], () => { limit.value = 20 })
 const first = computed(() => new Map(result.value?.rows.filter(r => r.state !== 'repeat').map(r => [r.event_id, r])))
-const entries = computed(() => {
+const matching = computed(() => {
   const term = search.value.trim().toLowerCase()
   return result.value?.rows.filter(r =>
     (asset.value === 'all' || (r.asset ?? 'etf') === asset.value) &&
-    (filter.value === 'all' || (filter.value === 'new' ? r.state !== 'repeat' : r.state === filter.value)) &&
     (!term || r.name.toLowerCase().includes(term) || r.event_id.toLowerCase().includes(term))
   ) ?? []
 })
+const matchingCounts = computed(() => {
+  const counts = { new: 0, repeat: 0, pending: 0, unfilled: 0, holding: 0, settled: 0, unknown: 0 }
+  for (const row of matching.value) {
+    counts[row.state]++
+    if (row.state !== 'repeat') counts.new++
+  }
+  return counts
+})
+const entries = computed(() => filter.value === 'all' ? matching.value : matching.value.filter(r =>
+  filter.value === 'new' ? r.state !== 'repeat' : r.state === filter.value
+))
 const cash = ref(''), time = ref('')
 const extra = computed(() => [cash.value, time.value].every(s => /^\d{1,8}(\.\d{1,2})?$/.test(s))
   ? Number(cash.value) + Number(time.value) : null)
@@ -141,9 +151,9 @@ onMounted(() => {
           <input v-model="search" type="search" aria-label="筛选明细" placeholder="代码、名称或事件编号">
         </div>
         <div class="pub-options" role="group" aria-label="按信号或成交状态筛选">
-          <button :aria-pressed="filter === 'all'" @click="filter = 'all'">全部 {{ result.rows.length }}</button>
+          <button :aria-pressed="filter === 'all'" @click="filter = 'all'">全部 {{ matching.length }}</button>
           <button v-for="(label, key) in states" :key="key" :aria-pressed="filter === key" :data-filter="key"
-            @click="filter = key">{{ label }} {{ result.counts[key] }}</button>
+            @click="filter = key">{{ label }} {{ matchingCounts[key] }}</button>
         </div>
         <p>每条信号首次出现时算新增，之后按成交状态分类。点开一笔查看信号来源、现金和费用。</p>
         <p v-if="!entries.length" role="status">{{ result.rows.length ? '没有符合筛选条件的记录。' : '暂无可列出的信号。' }}</p>
