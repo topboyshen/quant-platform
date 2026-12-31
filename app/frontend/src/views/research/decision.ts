@@ -99,6 +99,9 @@ export function allocation(d: Daily, input?: Ledger) {
     const planned = (stock: boolean) => orders.reduce((sum, r) => sum + ((r.asset === 'stock') === stock ? r.planned! : 0), 0)
     const etf = planned(false), stocks = planned(true)
     if (stocks && !batch) return check
+    if (ledger.rules.etf_limit && !etf && !stocks) {
+      return '本批次预分配 0 元。逐笔原因见下方，成交以开盘记录为准。'
+    }
     const preview = batch?.state === 'ready' ? '，个股 ' + money(stocks) + ' 元' : ''
     return '预分配 · ETF ' + money(etf) + ' 元' + preview + '，预计剩余 ' + money(ledger.account.cash - etf - stocks)
       + ' 元。尚未扣款，以开盘记录为准。'

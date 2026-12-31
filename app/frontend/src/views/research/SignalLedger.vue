@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import LedgerAssets from './LedgerAssets.vue'
+import LedgerFunds from './LedgerFunds.vue'
 import LedgerLine from './LedgerLine.vue'
 import LedgerReceipts from './LedgerReceipts.vue'
 import LedgerValuation from './LedgerValuation.vue'
@@ -67,6 +68,7 @@ onMounted(() => {
     <p v-if="busy && !result" class="pub-state" role="status">正在核对信号与模拟账户…</p>
     <p v-else-if="error" class="pub-state" role="alert">{{ error }}</p>
     <template v-else-if="result && account && rules">
+      <LedgerFunds v-if="!warning" :ledger="result" />
       <LedgerValuation :ledger="result" :marks="valuation" :warning="warning" :busy="busy" :offline="offline" @trace="trace" />
       <section class="pub-panel settlement" data-testid="simulation">
         <div class="pub-row">
@@ -101,10 +103,12 @@ onMounted(() => {
       <div class="pub-split">
         <section class="pub-panel">
           <h2>这笔账怎么算？</h2>
-          <p>ETF 每单预算 {{ money(rules.notional) }} 元。<span v-if="rules.stock">ETF 优先使用现金，再按行业强度给个股分配。个股单笔上限 {{ money(rules.stock.notional) }} 元，持仓成本与暂留合计最多 {{ money(rules.stock.limit) }} 元，同股不加仓。</span>收盘卖出款不能用于当天开盘。</p>
+          <p v-if="rules.reserve_from">从 {{ rules.reserve_from }} 收盘信号起，个股预留 9 万元，ETF 上限 21 万元。两类共用现金和盈亏。持仓含费成本和暂留资金占用额度，市值涨跌不改变额度。</p>
+          <p>ETF 每单预算 {{ money(rules.notional) }} 元。<span v-if="rules.stock">个股单笔上限 {{ money(rules.stock.notional) }} 元，合计最多 {{ money(rules.stock.limit) }} 元，同股不加仓。</span>收盘卖出款不能用于当天开盘。</p>
           <p v-if="result.stock_feed">个股资料 · {{ result.stock_feed.day }} {{ result.stock_feed.message }}</p>
           <details>
             <summary>交易规则和数据覆盖</summary>
+            <p v-if="rules.reserve_from">ETF 可用额取剩余额度与扣除个股预留后现金的较小值。开盘前按完整预算预分配，开盘时按整手含费实付核对。原有超限持仓按原计划退出。</p>
             <p>同次决策只尝试一笔买入。按下一交易日开盘、持有第 {{ rules.horizon }} 个交易日收盘模拟。一手 {{ rules.lot_size }} 份或股。买卖各收佣金 {{ rules.commission_rate * 100 }}%，最低 {{ rules.min_commission }} 元。</p>
             <p>ETF 按代码、类型和数据日排队，现金不足时不缩单、不借款。卖出印花税 {{ rules.stamp_duty_rate * 100 }}%，每边滑点 {{ rules.slippage_rate * 100 }}%。按原值计算后显示到分。</p>
             <p v-if="rules.stock">个股取各强势行业首名。可用现金与个股剩余额度均须覆盖整笔预算。按原价金额计算，每边过户费 {{ rules.stock.transfer_rate * 100 }}%、滑点 {{ rules.stock.slippage_rate * 100 }}%，卖出收印花税 {{ rules.stock.stamp_duty_rate * 100 }}%。各项分别四舍五入到分。</p>

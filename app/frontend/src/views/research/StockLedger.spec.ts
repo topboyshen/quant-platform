@@ -209,3 +209,124 @@ it('shows stock tax, cost and net exactly once, without manufacturing a benchmar
   l.account.excess = r.net
   expect(() => readLedger(l)).toThrow()
 })
+
+function protect(l: Ledger, etf_used: number, etf_available: number, stock_available: number) {
+  Object.assign(l.rules, { etf_limit: 210000, reserve_from: day })
+  Object.assign(l.account, { etf_used, etf_available, stock_available })
+  return l
+}
+
+it('protects stock cash even if a third ETF has a signal before the stock ranking arrives', () => {
+  const l = protect(ledger(), 0, 210000, 90000)
+  // Reconciliation must follow the actual opening order, not the array order.
+  l.rows.push(pending('510999', 0, 0))
+  l.counts.new++
+  l.counts.pending++
+  expect(readLedger(l)).toBe(l)
+  expect(allocation(brief(l), l)).toContain('ETF 200,000.00 元，个股 90,000.00 元')
+  l.rows = l.rows.filter(r => r.asset !== 'stock')
+  l.counts.new = l.counts.pending = 3
+  l.stock_feed = { state: 'waiting', day, message: '等待日线' }
+  expect(readLedger(l)).toBe(l)
+  l.rows[2].planned = 100000
+  expect(() => readLedger(l)).toThrow()
+})
+
+const etfCost = 99079.21485
+function threeEtfs(date: string) {
+  const l = protect(ledger(), 3 * etfCost, 0, 300000 - 3 * etfCost)
+  l.as_of = entry + 'T10:00:00+08:00'
+  l.coverage.first_day = date
+  l.rows = ['510300', '510880', '510999'].map((c, i) => {
+    const r = pending(c, 0, 0)
+    Object.assign(r, {
+      planned: undefined, state: 'holding', first: date, source: date, trade_date: date,
+      event_id: [c, r.kind, date].join(':'), source_reason: 'awaiting_exit',
+      cash_before: 300000 - etfCost * i, cash_after_buy: 300000 - etfCost * (i + 1),
+      buy: { price: 10, shares: 9900, fill: 10.005, amount: 99049.5, slippage: 49.5, fee: 29.71485 },
+    })
+    return r
+  })
+  Object.assign(l.counts, { new: 3, pending: 0, holding: 3 })
+  Object.assign(l.account, { cash: 300000 - 3 * etfCost, open_cost: 3 * etfCost })
+  return l
+}
+
+it('preserves pre-rule positions, shows the reserve shortfall and never reallocates a future sale', async () => {
+  const l = threeEtfs('2026-12-30')
+  expect(readLedger(l)).toBe(l)
+  expect(() => readLedger(threeEtfs(day))).toThrow()
+  const d = { ...brief(l), watch: [] }
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+  vi.mocked(api).mockImplementation(async path => path.endsWith('?center=1') ? d : l)
+  const center = mount(DecisionCenter, { global })
+  const book = mount(SignalLedger, { global })
+  await flushPromises()
+  for (const view of [center, book]) {
+    const panel = view.get('.funds').text()
+    expect(panel).toContain('可用现金 2,762.36 元')
+    expect(panel).toContain('ETF 上限 21 万元')
+    expect(panel).toContain('已占 297,237.64')
+    expect(panel).toContain('个股预留还差 87,237.64 元')
+    expect(panel).toContain('个股可覆盖 0 笔')
+    expect(panel).toContain('暂停新增 ETF')
+    expect(panel).toContain(exit + ' 收盘退出')
+    expect(panel).toContain('若成交，回款下个交易日可用')
+  }
+})
+
+it('allows only the remaining ETF headroom for an uncertain buy and rejects partial or invented balances', () => {
+  const l = protect(threeEtfs(day), 210000, 0, 90000)
+  const missing = l.rows[2], reserved = 210000 - 2 * etfCost
+  Object.assign(missing, { state: 'unknown', buy: null, cash_after_buy: null, reserved })
+  Object.assign(l.counts, { holding: 2, unknown: 1 })
+  Object.assign(l.account, { cash: 90000, open_cost: 2 * etfCost, reserved, complete: false })
+  expect(readLedger(l)).toBe(l)
+  for (const damage of [
+    (x: Ledger) => x.account.stock_available! -= .01,
+    (x: Ledger) => x.account.etf_available! += .01,
+    (x: Ledger) => x.account.etf_used! += .01,
+    (x: Ledger) => delete x.rules.reserve_from,
+    (x: Ledger) => x.rules.etf_limit = 300000,
+    (x: Ledger) => x.rules.reserve_from = '2027-01-01',
+  ]) {
+    const changed = structuredClone(l)
+    damage(changed)
+    expect(() => readLedger(changed)).toThrow()
+  }
+  l.account.cash--
+  l.account.reserved++
+  missing.reserved++
+  expect(() => readLedger(l)).toThrow()
+})
+
+it('can verify a zero-allowance rejection without inventing a day or blocking the old positions', () => {
+  const l = threeEtfs('2026-12-30')
+  l.rows.forEach(r => { r.entry_date = day })
+  const blocked = pending('510888', 0, 0)
+  Object.assign(blocked, { planned: undefined, entry_date: null, expected_exit: null,
+    state: 'unfilled', source_reason: 'etf_limit', cash_before: l.account.cash })
+  l.rows.push(blocked)
+  l.counts.new++
+  l.counts.unfilled++
+  expect(readLedger(l)).toBe(l)
+  blocked.source_reason = 'calendar_unknown'
+  expect(() => readLedger(l)).toThrow()
+})
+
+it('protects the remaining stock reserve after entry and makes the shared account absorb a realized loss', () => {
+  const l = protect(holding(), 0, 210000, 60962.01)
+  expect(readLedger(l)).toBe(l)
+  const sell = { price: 10, shares: 2900, fill: 9.99, amount: 28971, slippage: 29,
+    commission: 8.70, transfer: .29, stamp: 14.50, fee: 23.49 }
+  l.valuation = null
+  l.as_of = exit + 'T18:00:00+08:00'
+  Object.assign(l.rows[0], { state: 'settled', sell, cash_after_exit: 299909.52, exit_date: exit,
+    net: -90.48, gross: 0, fees: 32.48, slippage: 58 })
+  Object.assign(l.counts, { holding: 0, settled: 1 })
+  Object.assign(l.account, { cash: 299909.52, stock_used: 0, open_cost: 0, fees: 32.48, slippage: 58, net: -90.48,
+    stock_available: 90000, etf_available: 209909.52 })
+  expect(readLedger(l)).toBe(l)
+  l.account.etf_available = 210000
+  expect(() => readLedger(l)).toThrow()
+})

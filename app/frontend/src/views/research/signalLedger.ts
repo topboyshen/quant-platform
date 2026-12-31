@@ -24,13 +24,14 @@ export interface Ledger {
   rules: {
     capital: number; notional: number; lot_size: number; horizon: number; commission_rate: number
     min_commission: number; stamp_duty_rate: number; slippage_rate: number; benchmark_code: string
+    etf_limit?: number; reserve_from?: string
     stock?: { notional: number; limit: number; slippage_rate: number; transfer_rate: number; stamp_duty_rate: number }
   }
   counts: Record<'new' | LedgerRow['state'], number>
   account: {
     cash: number; open_cost: number; reserved: number; gross: number; fees: number; slippage: number; net: number
     benchmark_net: number | null; excess: number | null; matched: number; complete: boolean
-    stock_used?: number
+    stock_used?: number; etf_used?: number; etf_available?: number; stock_available?: number
   }
   rows: LedgerRow[]
 }
@@ -125,7 +126,12 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
     // With an unknown trading calendar the server reserves as of the next
     // calendar day, but never infers a trade or a price from that date.
     const entry = r.entry_date ?? new Date(Date.parse(r.trade_date) + 86400000).toISOString().slice(0, 10)
-    check(day(entry) && entry > r.trade_date && (r.entry_date !== null || r.state === 'unknown'))
+    // With no confirmed entry date, a zero ETF allowance can still prove
+    // non-execution. Recheck that allowance at the provisional queue time.
+    const blocked = r.entry_date === null && r.state === 'unfilled' && r.asset !== 'stock'
+      && rules.reserve_from && r.trade_date >= rules.reserve_from
+      && (r.source_reason === 'etf_limit' || r.source_reason === 'stock_reserve')
+    check(day(entry) && entry > r.trade_date && (r.entry_date !== null || r.state === 'unknown' || !!blocked))
     if (entry + (r.entry_date ? 'T09:30:00' : 'T00:00:00') > as_of) {
       check(r.cash_before === null && r.reserved === 0 && r.state === (r.entry_date ? 'pending' : 'unknown'))
       if (r.state === 'pending') pending.push(r)
@@ -135,39 +141,58 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
     moves.push({ key: entry + '0' + key(r), row: r, sale: false })
     if (r.sell) moves.push({ key: r.exit_date + '1' + key(r), row: r, sale: true })
   }
-  let cash = rules.capital, used = 0
+  let cash = rules.capital, used = 0, etfUsed = 0
   const held = new Set<string>()
+  const stockRoom = () => rules.stock!.limit - used
+  // Pre-change ETF orders keep their original cash test, including an old
+  // signal whose opening falls after the cutoff. Marks never enter the limits.
+  const etfRoom = (r?: LedgerRow) => {
+    if (!rules.reserve_from || (r && r.trade_date < rules.reserve_from)) return cash
+    return Math.max(0, Math.min(rules.etf_limit! - etfUsed, cash - stockRoom()))
+  }
   const canFund = (r: LedgerRow) => r.asset === 'stock'
-    ? !held.has(r.code) && Math.min(cash, rules.stock!.limit - used) + 1e-8 >= rules.stock!.notional
-    : cash + 1e-8 >= rules.notional
+    ? !held.has(r.code) && Math.min(cash, stockRoom()) + 1e-8 >= rules.stock!.notional
+    : etfRoom(r) + 1e-8 >= rules.notional
   for (const { row: r, sale } of moves.sort((a, b) => compare(a.key, b.key))) {
     const stock = r.asset === 'stock'
     if (sale) {
       cash += r.sell!.amount - r.sell!.fee
       check(close(r.cash_after_exit, cash))
+      const released = r.buy!.amount + r.buy!.fee
       if (stock) {
         check(held.delete(r.code))
-        used -= r.buy!.amount + r.buy!.fee
-      }
+        used -= released
+      } else etfUsed -= released
     } else {
       check(close(r.cash_before, cash))
-      if (stock && (r.buy || r.state === 'unknown')) {
-        check(canFund(r))
+      if (r.entry_date === null && r.state === 'unfilled') check(etfRoom(r) < 1e-8)
+      if (!r.buy && r.state !== 'unknown') continue
+      const cost = r.buy ? r.buy.amount + r.buy.fee : r.reserved
+      if (stock) {
+        check(canFund(r) && (r.buy !== null || close(r.reserved, rules.stock!.notional)))
         held.add(r.code)
-        used += r.buy ? r.buy.amount + r.buy.fee : r.reserved
+        used += cost
+      } else {
+        const limit = etfRoom(r)
+        check(cost <= limit + 1e-8)
+        if (!r.buy) {
+          if (rules.reserve_from && r.trade_date >= rules.reserve_from) check(r.reserved > 0)
+          check(close(r.reserved, Math.min(rules.notional, limit)))
+        }
+        etfUsed += cost
       }
-      if (r.buy) {
-        cash -= r.buy.amount + r.buy.fee
-        check(close(r.cash_after_buy, cash))
-      } else if (r.state === 'unknown') {
-        check(close(r.reserved, stock ? rules.stock!.notional : Math.min(rules.notional, cash)))
-        cash -= r.reserved
-      }
+      cash -= cost
+      if (r.buy) check(close(r.cash_after_buy, cash))
     }
   }
   check(close(account.cash, cash))
   if (!rules.stock) return
   check(close(account.stock_used ?? null, used))
+  if (rules.reserve_from) {
+    check(close(account.etf_used ?? null, etfUsed)
+      && close(account.etf_available ?? null, etfRoom())
+      && close(account.stock_available ?? null, Math.min(stockRoom(), cash)))
+  }
   // Preview the opening queue without changing posted cash or using closing proceeds.
   for (const r of pending) {
     const stock = r.asset === 'stock'
@@ -177,7 +202,7 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
     if (stock && plan) {
       held.add(r.code)
       used += plan
-    }
+    } else if (!stock) etfUsed += plan
   }
 }
 
@@ -189,6 +214,12 @@ export function readLedger(data: Ledger) {
     && rules.benchmark_code === '510300' && rules.slippage_rate === .0005 && rules.commission_rate === .0003
     && rules.min_commission === 5 && rules.stamp_duty_rate === 0)
   const s = rules.stock, feed = data.stock_feed
+  // Older exported snapshots have none of these fields. A partial response
+  // must not masquerade as a historical, unrestricted account.
+  if ([rules.etf_limit, rules.reserve_from, a.etf_used, a.etf_available, a.stock_available].some(x => x !== undefined)) {
+    check(!!s && rules.etf_limit === 210000 && rules.reserve_from === '2026-12-31'
+      && [a.etf_used, a.etf_available, a.stock_available].every(x => x != null && Number.isFinite(x) && x >= 0))
+  }
   if (s) check(s.limit === 90000 && s.notional === 30000 && s.slippage_rate === .001
     && s.transfer_rate === .00001 && s.stamp_duty_rate === .0005)
   if (feed) check(!!s && ['ready', 'waiting', 'blocked', 'unavailable'].includes(feed.state)
