@@ -30,7 +30,7 @@ const navOpen = ref(false)
 const menu = NAV.map((n) => ({ key: n.name, label: n.label }))
 const active = computed(() => { const n = String(route.name || 'overview'); return n.split('-')[0] })
 const DEFAULT_CHILD: Record<string, string> = {
-  research: 'research-next',
+  research: 'research-decision',
   signals: 'signals-runs',
   reports: 'reports-center',
 }

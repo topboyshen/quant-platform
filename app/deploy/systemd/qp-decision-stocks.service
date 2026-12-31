@@ -1,0 +1,24 @@
+[Unit]
+Description=Quant Platform daily sector breadth and stock strength (research only)
+After=qp-market-read.service
+ConditionPathExists=/opt/qp/current/deploy/reader/decision_stocks.py
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+UMask=0027
+ExecStart=/opt/qp/current/venv/bin/python -IB /opt/qp/current/deploy/reader/decision_stocks.py --qlib /home/ubuntu/qlib/data/cn_data --inputs /var/lib/qp-decision/inputs --out /var/lib/qp-decision/published/stocks.json
+TimeoutStartSec=150
+MemoryMax=300M
+CPUQuota=50%
+Nice=15
+IOSchedulingClass=idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/qp-decision/published
+CapabilityBoundingSet=

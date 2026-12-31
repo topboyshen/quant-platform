@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -273,7 +274,7 @@ def current_rows(
     return checked, codes
 
 
-def brief(db: Session, now: dt.datetime) -> dict[str, Any]:
+def brief(db: Session, now: dt.datetime, *, center: bool = False) -> dict[str, Any]:
     answer: dict[str, Any] = {
         "as_of": now.isoformat(timespec="seconds"),
         "state": "calendar",
@@ -323,6 +324,17 @@ def brief(db: Session, now: dt.datetime) -> dict[str, Any]:
         watch=watchlist(current, day, prior_signals(db, current, day, now)),
         quality=quality_status(db, run, now),
     )
+    if center:
+        answer["risk"] = snapshot.level
+        answer["macro_incomplete"] = bool(missing_macro(snapshot, now))
+        try:
+            from decision_market import market
+
+            answer["market"] = market(db, now, day)
+        except Exception:
+            # Optional evidence must not suppress a verified ETF brief.
+            logging.getLogger(__name__).exception("Decision market unavailable")
+            answer["market"] = None
     return answer
 
 
@@ -345,7 +357,9 @@ def _read(
 
 
 @app.get("/session")
-def session_view(request: Request) -> JSONResponse:
+def session_view(request: Request, center: bool = False) -> JSONResponse:
+    if center:
+        return _read(request, lambda db, now: brief(db, now, center=True))
     return _read(request, brief)
 
 

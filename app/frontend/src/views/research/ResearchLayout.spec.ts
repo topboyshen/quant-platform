@@ -4,7 +4,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { router } from '../../router'
 import ResearchLayout from './ResearchLayout.vue'
 
-it('keeps four daily links visible and groups the remaining research routes', async () => {
+it('keeps five daily links visible and groups the remaining research routes', async () => {
   const navigation = createRouter({ history: createMemoryHistory(), routes: router.options.routes })
   await navigation.push('/research')
   const wrapper = mount(ResearchLayout, {
@@ -12,7 +12,7 @@ it('keeps four daily links visible and groups the remaining research routes', as
   })
   try {
     expect(wrapper.findAll('.n-tabs-tab').map(tab => tab.text())).toEqual([
-      '下一交易日', '信号账本', '成果总览', '30 万元组合',
+      '决策中心', '下一交易日', '信号账本', '成果总览', '30 万元组合',
     ])
     const menu = wrapper.get<HTMLSelectElement>('select[aria-label="更多研究"]')
     expect(menu.findAll('optgroup').map(el => el.attributes('label'))).toEqual(['账户与成本', '趋势研究', '研究工具'])
@@ -40,7 +40,7 @@ it('keeps four daily links visible and groups the remaining research routes', as
 // Load each lazy route separately so a cold transform of an earlier page
 // cannot consume the timeout budget for every subsequent page.
 it.each([
-  'next', 'ledger', 'results', 'combined', 'account', 'sources', 'costs', 'trend', 'industry', 'leaders', 'persistence', 'rotation',
+  'decision', 'next', 'ledger', 'results', 'combined', 'account', 'sources', 'costs', 'trend', 'industry', 'leaders', 'persistence', 'rotation',
   'restart', 'precursor', 'relay', 'horizon', 'capture', 'rebound', 'patience', 'competition', 'ai', 'projects', 'etf-score',
 ])('opens the %s research route', async name => {
   const navigation = createRouter({ history: createMemoryHistory(), routes: router.options.routes })
