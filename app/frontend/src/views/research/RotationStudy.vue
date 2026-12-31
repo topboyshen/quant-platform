@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useStudyFile } from './useStudyFile'
 import type { Band } from './industry'
 import { money, pct, pp, reasons, signed } from './leaders'
 import LeadersChart from './LeadersChart.vue'
@@ -14,16 +15,16 @@ import {
   tiers,
   titles,
   type Book,
-  type Report,
   type Scope,
   type Tier,
   type State,
 } from './rotation'
 import './leaders.css'
 const props = defineProps<{ embedded?: File }>()
-const report = shallowRef<Report>()
-const busy = ref(false),
-  error = ref('')
+const { report, busy, error, choose } = useStudyFile(props, openRotation, {
+  message: '文件核验失败。请使用本机生成、文件名含完整摘要的第五阶段原件。',
+  beforeShow: resetView,
+})
 const pages = ['识别结果', '复查记录', '账户比较', '等额核算', '开支与提款', '证据边界']
 const page = ref(0),
   band = ref<Band>('recent'),
@@ -119,38 +120,18 @@ watch(band, reset)
 watch([page, event, scope], () => {
   reveal.value = false
 })
-async function read(file?: File) {
-  if (!file || busy.value) return
-  report.value = undefined
-  busy.value = true
-  error.value = ''
-  try {
-    const r = await openRotation(file)
-    band.value = 'recent'
-    tier.value = 'standard'
-    reset()
-    pull.value = 'yes'
-    filter.value = 'all'
-    flag.value = true
-    scope.value = 'admitted'
-    group.value = focus.value = ''
-    selected.value = 'R'
-    page.value = expense.value = 0
-    report.value = r
-  } catch {
-    error.value = '文件核验失败。请使用本机生成、文件名含完整摘要的第五阶段原件。'
-  } finally {
-    busy.value = false
-  }
+function resetView() {
+  band.value = 'recent'
+  tier.value = 'standard'
+  reset()
+  pull.value = 'yes'
+  filter.value = 'all'
+  flag.value = true
+  scope.value = 'admitted'
+  group.value = focus.value = ''
+  selected.value = 'R'
+  page.value = expense.value = 0
 }
-function choose(e: globalThis.Event) {
-  const input = e.target as HTMLInputElement
-  void read(input.files?.[0])
-  input.value = ''
-}
-onMounted(() => {
-  void read(props.embedded)
-})
 </script>
 
 <template>

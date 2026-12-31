@@ -1,0 +1,22 @@
+{
+  "accounts": {
+    "personal": {"label": "个人月结", "component": "PersonalAccount", "title": "个人账户月结"},
+    "sources": {"label": "收益来源", "component": "ReturnSources", "title": "收益来源验证"},
+    "costs": {"label": "全成本", "component": "FullCost", "title": "个人账户全成本"}
+  },
+  "studies": {
+    "trend": {"label": "市场趋势", "component": "TrendStudy", "title": "市场趋势与择时"},
+    "industry": {"label": "行业主线", "component": "IndustryStudy", "title": "行业趋势与市场主线"},
+    "leaders": {"label": "个股强度", "component": "LeadersStudy", "title": "个股相对强度与收益集中度"},
+    "persistence": {"label": "持续与衰竭", "component": "PersistenceStudy", "title": "强势股持续性与衰竭风险"},
+    "rotation": {"label": "退潮与回调", "component": "RotationStudy", "title": "主线退潮与强势股回调"},
+    "restart": {"label": "二次启动", "component": "RestartStudy", "title": "主线分歧与二次启动"},
+    "precursor": {"label": "启动前兆", "component": "PrecursorStudy", "title": "主线修复的早期识别与启动前兆"},
+    "relay": {"label": "领涨接力", "component": "RelayStudy", "title": "主线内部的资金接力与领涨股切换"},
+    "horizon": {"label": "持有与退出", "component": "HorizonStudy", "title": "主线趋势的持有周期、动态退出与资金机会成本"},
+    "capture": {"label": "大行情捕获", "component": "CaptureStudy", "title": "主线趋势的收益集中度、关键持有日与大行情捕获能力"},
+    "rebound": {"label": "蓄势与加速", "component": "ReboundStudy", "title": "主线潜伏、震荡蓄势与二次加速"},
+    "patience": {"label": "等待与时间止损", "component": "PatienceStudy", "title": "主线等待时间、时间止损与资金效率"},
+    "competition": {"label": "主线资金竞争", "component": "CompetitionStudy", "title": "主线之间的资金竞争与机会选择"}
+  }
+}

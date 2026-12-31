@@ -16,6 +16,39 @@ library = runpy.run_path(
 
 
 class LibraryTest(unittest.TestCase):
+    def test_web_and_local_reports_match_the_published_stages(self):
+        frontend = Path(__file__).resolve().parents[2] / "frontend"
+        pages = frontend / "src/views/research"
+        catalog = json.loads((pages / "reportPages.json").read_text(encoding="utf-8"))
+        scripts = json.loads((frontend / "package.json").read_text(encoding="utf-8"))["scripts"]
+        self.assertEqual(list(catalog["studies"]), library["STAGES"])
+        reports = catalog["accounts"] | catalog["studies"]
+        self.assertEqual({k[7:] for k in scripts if k.startswith("export:")}, set(reports))
+        for key, report in reports.items():
+            self.assertEqual(scripts[f"export:{key}"], f"node scripts/export-research.mjs {key}")
+            self.assertTrue((pages / (report["component"] + ".vue")).is_file(), key)
+
+    def test_offline_study_inputs_and_archives(self):
+        tool = runpy.run_path(str(Path(__file__).resolve().parents[3] / "tools/study.py"))
+        self.assertEqual(tool["STAGES"], library["STAGES"][2:])
+        env = {k: str(self.folder / k) for k in ("FROZEN", "STOCKS", "TRADING", "OUT")}
+        env.update(HTML=env["OUT"] + "/view.html", PARENT=str(self.folder / "sealed/report.json.gz"))
+        for k in ("PIN", "TRADING_PIN", "STOCK_PIN", "INDUSTRY_ROOT", "PARENT_PIN", "LEADERS_PIN", "TRADES_PIN"):
+            env[k] = k
+        for stage in tool["STAGES"]:
+            args = tool["arguments"](stage, env)
+            self.assertEqual("--parent" in args, stage != "leaders")
+            self.assertEqual("--leaders-sha256" in args, stage == "rotation")
+            self.assertEqual("--trades-sha256" in args, stage not in ("leaders", "persistence"))
+        for key in ("HTML", "OUT"):
+            with self.assertRaisesRegex(SystemExit, "outside"):
+                tool["arguments"]("persistence", {**env, key: str(self.folder / "sealed/new.html")})
+        same = str(self.folder / "output.html")
+        with self.assertRaisesRegex(SystemExit, "HTML"):
+            tool["arguments"]("leaders", {**env, "OUT": same, "HTML": same})
+        with self.assertRaisesRegex(SystemExit, "LEADERS_PIN"):
+            tool["arguments"]("rotation", {**env, "LEADERS_PIN": ""})
+
     def test_only_sealed_content_is_read(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

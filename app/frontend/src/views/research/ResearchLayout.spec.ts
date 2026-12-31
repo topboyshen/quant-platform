@@ -4,7 +4,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { router } from '../../router'
 import ResearchLayout from './ResearchLayout.vue'
 
-it('keeps the research tabs in sync with the available pages', async () => {
+it('keeps four daily links visible and groups the remaining research routes', async () => {
   const navigation = createRouter({ history: createMemoryHistory(), routes: router.options.routes })
   await navigation.push('/research')
   const wrapper = mount(ResearchLayout, {
@@ -12,10 +12,26 @@ it('keeps the research tabs in sync with the available pages', async () => {
   })
   try {
     expect(wrapper.findAll('.n-tabs-tab').map(tab => tab.text())).toEqual([
-      '下一交易日', '信号账本', '成果总览', '30 万元组合', '回测', '个人月结', '收益来源', '全成本', '市场趋势', '行业主线', '个股强度', '持续与衰竭', '退潮与回调', '二次启动', '启动前兆', '领涨接力', '持有与退出', '大行情捕获', '蓄势与加速', '等待与时间止损', '主线资金竞争', 'AI 分析', '研究项目', 'ETF 评分',
+      '下一交易日', '信号账本', '成果总览', '30 万元组合',
+    ])
+    const menu = wrapper.get<HTMLSelectElement>('select[aria-label="更多研究"]')
+    expect(menu.findAll('optgroup').map(el => el.attributes('label'))).toEqual(['账户与成本', '趋势研究', '研究工具'])
+    expect(menu.findAll('optgroup option').map(el => el.text())).toEqual([
+      '个人月结', '收益来源', '全成本', '市场趋势', '行业主线', '个股强度', '持续与衰竭', '退潮与回调', '二次启动', '启动前兆', '领涨接力', '持有与退出', '大行情捕获', '蓄势与加速', '等待与时间止损', '主线资金竞争', '回测', 'AI 分析', '研究项目', 'ETF 评分',
     ])
     expect(navigation.currentRoute.value.name).toBe('research-backtests')
     expect(navigation.getRoutes().map(route => route.path)).not.toContain('/research/profit')
+    expect(menu.element.value).toBe('backtests')
+    const changed = new Promise<void>(resolve => {
+      const stop = navigation.afterEach(() => { stop(); resolve() })
+    })
+    await menu.setValue('competition')
+    await changed
+    expect(navigation.currentRoute.value.path).toBe('/research/competition')
+    await navigation.push('/research/ledger')
+    expect(menu.element.value).toBe('')
+    await navigation.push('/research/account')
+    expect(menu.element.value).toBe('account')
   } finally {
     wrapper.unmount()
   }
@@ -25,9 +41,11 @@ it('keeps the research tabs in sync with the available pages', async () => {
 // cannot consume the timeout budget for every subsequent page.
 it.each([
   'next', 'ledger', 'results', 'combined', 'account', 'sources', 'costs', 'trend', 'industry', 'leaders', 'persistence', 'rotation',
-  'restart', 'precursor', 'relay', 'horizon', 'capture', 'rebound', 'patience', 'competition',
+  'restart', 'precursor', 'relay', 'horizon', 'capture', 'rebound', 'patience', 'competition', 'ai', 'projects', 'etf-score',
 ])('opens the %s research route', async name => {
   const navigation = createRouter({ history: createMemoryHistory(), routes: router.options.routes })
   await navigation.push('/research/' + name)
-  expect(navigation.currentRoute.value.name).toBe('research-' + name)
+  const route = navigation.currentRoute.value
+  expect(route.name).toBe('research-' + name)
+  expect(route.matched[route.matched.length - 1]?.components?.default).toBeDefined()
 })

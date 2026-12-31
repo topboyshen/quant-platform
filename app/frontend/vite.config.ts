@@ -7,7 +7,11 @@ export default defineConfig({
   plugins: [vue()],
   build: {
     outDir: 'dist', sourcemap: false, chunkSizeWarningLimit: 700,
-    rollupOptions: { output: { manualChunks: { echarts: ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers'], 'naive-ui': ['naive-ui'], vue: ['vue', 'vue-router'] } } },
+    // Leave Naive UI components with their routes so login skips tables and date pickers.
+    rollupOptions: { output: { manualChunks: {
+      echarts: ['echarts/core', 'echarts/charts', 'echarts/components', 'echarts/renderers'],
+      vue: ['vue', 'vue-router'],
+    } } },
   },
   server: { proxy: { '/next/api': { target: 'http://127.0.0.1:18800', rewrite: (p) => p.replace(/^\/next/, '') } } },
   // `vite preview` is used by the Playwright smoke job in CI.

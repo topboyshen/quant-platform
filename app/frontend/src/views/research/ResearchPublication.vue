@@ -50,15 +50,15 @@ onBeforeUnmount(() => controller.abort())
   <div>
     <div v-if="index >= 0" class="qp-publication pub-tools">
       <router-link to="/research/results">← 成果总览</router-link>
-      <span>阶段 {{ String(index + 1).padStart(2, '0') }} / 13</span>
+      <span>阶段 {{ String(index + 1).padStart(2, '0') }} / {{ stages.length }}</span>
       <div v-if="entry" class="pub-links">
         <a :href="base + name + '.pdf'" target="_blank" rel="noopener">摘要 PDF</a>
         <a :href="base + name + '.xlsx'" download>核算表</a>
         <a :href="base + name + '.json.gz'" :download="name + '-' + entry.sha256 + '.json.gz'">原始报告</a>
       </div>
       <router-link :to="{ query: { local: '1' } }">读本机文件</router-link>
-      <router-link :to="index === 12 ? '/research/combined' : '/research/' + stages[index + 1]">
-        {{ index === 12 ? '看组合' : '下一阶段' }} →
+      <router-link :to="!stages[index + 1] ? '/research/combined' : '/research/' + stages[index + 1]">
+        {{ !stages[index + 1] ? '看组合' : '下一阶段' }} →
       </router-link>
     </div>
     <p v-if="entry && bindings" class="qp-publication pub-takeaway">{{ entry.action }}</p>

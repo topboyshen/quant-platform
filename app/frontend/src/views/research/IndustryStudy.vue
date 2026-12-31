@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
-import { books, labels, tiers, titles, openIndustry, pct, signed, statuses, yuan, type Band, type Report, type Tier } from './industry'
+import { computed, ref, watch } from 'vue'
+import { useStudyFile } from './useStudyFile'
+import { books, labels, tiers, titles, openIndustry, pct, signed, statuses, yuan, type Band, type Tier } from './industry'
 import IndustryChart from './IndustryChart.vue'
 import IndustryMap from './IndustryMap.vue'
 import './industry.css'
 
 const props=defineProps<{embedded?:File}>()
-const report=shallowRef<Report>()
-const busy=ref(false), error=ref('')
+const { report, busy, error, choose } = useStudyFile(props, openIndustry, {
+  message: '无法核对文件，请检查摘要、协议、日期和账差。',
+  afterShow: resetView,
+})
 const band=ref<Band>('recent'), tier=ref<Tier>('standard')
 const tabs=['账户结果','逐期换位','行业图谱','开支与提款','证据边界']
 const page=ref(0), expense=ref(0), anchor=ref(0), mapStart=ref('')
@@ -32,28 +35,13 @@ function reset() {
 }
 watch(band,reset)
 watch(changedOnly,()=>{anchor.value=cycles.value[0]?.i??0})
-async function read(file?:File) {
-  if (busy.value || !file) return
-  busy.value=true
-  report.value=undefined
-  error.value=''
-  try {
-    report.value=await openIndustry(file)
-    band.value='recent'
-    tier.value='standard'
-    page.value=expense.value=0
-    mapStart.value=''
-    reset()
-  } catch {
-    error.value='无法核对文件，请检查摘要、协议、日期和账差。'
-  } finally {busy.value=false}
+function resetView() {
+  band.value='recent'
+  tier.value='standard'
+  page.value=expense.value=0
+  mapStart.value=''
+  reset()
 }
-function choose(event:Event) {
-  const input=event.target as HTMLInputElement
-  void read(input.files?.[0])
-  input.value=''
-}
-onMounted(()=>read(props.embedded))
 </script>
 <template>
   <article class="industry-study">

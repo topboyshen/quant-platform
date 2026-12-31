@@ -1,10 +1,8 @@
 import { ApiError } from '../../api/client'
+import reports from './reportPages.json'
 
 export const base = import.meta.env.BASE_URL + 'api/research-library/'
-export const stages = [
-  'trend', 'industry', 'leaders', 'persistence', 'rotation', 'restart', 'precursor',
-  'relay', 'horizon', 'capture', 'rebound', 'patience', 'competition',
-]
+export const stages = Object.keys(reports.studies)
 export const bands = ['recent', 'early'] as const
 export type Band = typeof bands[number]
 export const periods = { recent: '近期', early: '早期' }

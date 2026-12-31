@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useStudyFile } from './useStudyFile'
 import TrendChart from './TrendChart.vue'
 import { books, labels, openTrend, statuses, tiers, titles, type Report, type Tier } from './trend'
 
 const props = defineProps<{ embedded?: File }>()
-const report = shallowRef<Report>()
+const { report, busy, error, choose: loadFile } = useStudyFile(props, openTrend, {
+  message: '无法核对文件，请确认版本、摘要、日期、账户和账差。',
+  afterShow: resetView,
+})
 const tier = ref<Tier>('standard')
 const page = ref(0), cursor = ref(0), selected = ref(0), cost = ref(0)
-const busy = ref(false), error = ref(''), sortLoss = ref(true)
+const sortLoss = ref(true)
 const tabs = ['账户与信号','退出与恢复','择时归因','开支与提款','核验记录']
 const data = computed(()=>report.value?.cases[tier.value])
 const summary = computed(()=>data.value?.economics)
@@ -41,28 +45,12 @@ function resetEpisode() {
   selected.value = ordered.value[0]?.i ?? 0
 }
 watch(tier,resetEpisode)
-async function read(file?: File) {
-  if (!file || busy.value) return
-  busy.value=true
-  report.value=undefined
-  error.value=''
-  try {
-    const result = await openTrend(file)
-    report.value=result
-    tier.value='standard'
-    page.value=cost.value=0
-    cursor.value=result.sessions-1
-    resetEpisode()
-  } catch {
-    error.value='无法核对文件，请确认版本、摘要、日期、账户和账差。'
-  } finally { busy.value=false }
+function resetView(next: Report) {
+  tier.value='standard'
+  page.value=cost.value=0
+  cursor.value=next.sessions-1
+  resetEpisode()
 }
-function loadFile(e:Event) {
-  const input=e.target as HTMLInputElement
-  void read(input.files?.[0])
-  input.value=''
-}
-onMounted(()=>read(props.embedded))
 </script>
 
 <template>

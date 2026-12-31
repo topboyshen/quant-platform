@@ -1,31 +1,17 @@
 <template>
   <n-space vertical size="large">
-    <n-h2 style="margin: 0">研究</n-h2>
-    <n-tabs type="line" :value="active" @update:value="go">
-      <n-tab name="next">下一交易日</n-tab>
-      <n-tab name="ledger">信号账本</n-tab>
-      <n-tab name="results">成果总览</n-tab>
-      <n-tab name="combined">30 万元组合</n-tab>
-      <n-tab name="backtests">回测</n-tab>
-      <n-tab name="account">个人月结</n-tab>
-      <n-tab name="sources">收益来源</n-tab>
-      <n-tab name="costs">全成本</n-tab>
-      <n-tab name="trend">市场趋势</n-tab>
-      <n-tab name="industry">行业主线</n-tab>
-      <n-tab name="leaders">个股强度</n-tab>
-      <n-tab name="persistence">持续与衰竭</n-tab>
-      <n-tab name="rotation">退潮与回调</n-tab>
-      <n-tab name="restart">二次启动</n-tab>
-      <n-tab name="precursor">启动前兆</n-tab>
-      <n-tab name="relay">领涨接力</n-tab>
-      <n-tab name="horizon">持有与退出</n-tab>
-      <n-tab name="capture">大行情捕获</n-tab>
-      <n-tab name="rebound">蓄势与加速</n-tab>
-      <n-tab name="patience">等待与时间止损</n-tab>
-      <n-tab name="competition">主线资金竞争</n-tab>
-      <n-tab name="ai">AI 分析</n-tab>
-      <n-tab name="projects">研究项目</n-tab>
-      <n-tab name="etf-score">ETF 评分</n-tab>
+    <div class="research-heading">
+      <n-h2 style="margin: 0">研究</n-h2>
+      <select aria-label="更多研究" :value="selected" @change="openPage">
+        <option disabled value="">更多研究</option>
+        <optgroup v-for="section in sections" :key="section.label" :label="section.label">
+          <option v-for="p in section.pages" :key="p.key" :value="p.key">{{ p.label }}</option>
+        </optgroup>
+      </select>
+    </div>
+    <n-tabs class="shortcuts" type="line" :value="active" @update:value="go"
+      :theme-overrides="{ tabGapMediumLine: 'clamp(10px, 15vw - 38px, 36px)' }">
+      <n-tab v-for="page in shortcuts" :key="page.key" :name="page.key">{{ page.label }}</n-tab>
     </n-tabs>
     <router-view v-slot="{ Component }" :key="route.fullPath">
       <ResearchPublication v-if="published" :name="active">
@@ -43,12 +29,26 @@ import { computed } from 'vue'
 import ResearchPublication from './ResearchPublication.vue'
 import { stages } from './resultLibrary'
 import { useRoute, useRouter } from 'vue-router'
+import { sections, shortcuts } from './pages'
 import { NH2, NSpace, NTab, NTabs } from 'naive-ui'
 
 const route = useRoute()
 const router = useRouter()
 const active = computed(() => String(route.name || 'research-backtests').replace('research-', ''))
+const selected = computed(() => shortcuts.some(p => p.key === active.value) ? '' : active.value)
 const published = computed(() => ['results', 'combined'].includes(active.value)
   || (stages.includes(active.value) && route.query.local !== '1'))
+function openPage(event: Event) { go((event.target as HTMLSelectElement).value) }
 function go(name: string) { router.push({ name: `research-${name}` }) }
 </script>
+<style scoped>
+.research-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+select {
+  font: inherit; padding: 6px 10px; background: white; border: 1px solid #d5dbd9;
+  border-radius: 6px; color: #24423a; cursor: pointer;
+}
+select:focus-visible { outline: 2px solid #16865d; outline-offset: 2px; }
+@media (max-width: 480px) {
+  .shortcuts :deep(.n-tabs-tab) { padding-inline: 0; }
+}
+</style>

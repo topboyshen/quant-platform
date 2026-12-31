@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useStudyFile } from './useStudyFile'
 import type { Band } from './industry'
 import { money, pct, pp, reasons, signed } from './leaders'
 import LeadersChart from './LeadersChart.vue'
 import { states } from './rotation'
-import { books, labels, names, openRelay, plans, switchStates, tiers, titles, type Reference, type Report, type Seat, type Tier } from './relay'
+import { books, labels, names, openRelay, plans, switchStates, tiers, titles, type Reference, type Seat, type Tier } from './relay'
 import './leaders.css'
 
 const props = defineProps<{ embedded?: File }>()
-const report = shallowRef<Report>()
-const busy = ref(false), error = ref('')
+const { report, busy, error, choose } = useStudyFile(props, openRelay, {
+  message: '文件核验失败。请选择本机生成、文件名含完整摘要的第八阶段原件。',
+  beforeShow: resetView,
+})
 const pages = ['接力结果', '事件复查', '账户比较', '开支与提款']
 const page = ref(0), band = ref<Band>('recent'), all = ref(false)
 const reference = ref<Reference | 'switch'>('O'), tier = ref<Tier>('standard'), expense = ref(0)
@@ -59,32 +62,14 @@ const interval = (a: number, b: number) => signed(a, 2) + ' 至 ' + signed(b, 2)
 watch([band, all, switchesOnly], () => { focus.value = '' })
 watch([band, all, switchesOnly, event, page], () => { reveal.value = false })
 
-async function read(file?: File) {
-  if (!file || busy.value) return
-  busy.value = true
-  report.value = undefined
-  error.value = ''
-  try {
-    const next = await openRelay(file)
-    page.value = expense.value = 0
-    all.value = switchesOnly.value = reveal.value = false
-    focus.value = ''
-    band.value = 'recent'
-    tier.value = 'standard'
-    reference.value = 'O'
-    report.value = next
-  } catch {
-    error.value = '文件核验失败。请选择本机生成、文件名含完整摘要的第八阶段原件。'
-  } finally {
-    busy.value = false
-  }
+function resetView() {
+  page.value = expense.value = 0
+  all.value = switchesOnly.value = reveal.value = false
+  focus.value = ''
+  band.value = 'recent'
+  tier.value = 'standard'
+  reference.value = 'O'
 }
-function choose(e: Event) {
-  const input = e.target as HTMLInputElement
-  void read(input.files?.[0])
-  input.value = ''
-}
-onMounted(() => { void read(props.embedded) })
 </script>
 
 <template>
