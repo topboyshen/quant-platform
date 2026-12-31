@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { kinds } from './nextSession'
 import { gain, money } from './resultLibrary'
-import { states, type LedgerRow } from './signalLedger'
+import { states, unit, type LedgerRow } from './signalLedger'
 
-defineProps<{ row: LedgerRow; origin: LedgerRow }>()
+defineProps<{ row: LedgerRow; origin: LedgerRow; showPlan: boolean }>()
 const price = (n: number) => String(Number(n.toFixed(10)))
 </script>
 
@@ -11,18 +11,20 @@ const price = (n: number) => String(Number(n.toFixed(10)))
   <details class="entry" :data-state="row.state">
     <summary>
       <span class="event">{{ row.trade_date }}<small>{{ row.state === 'repeat' ? '重复提醒' : '新增信号' }}</small></span>
-      <span>{{ row.name }} · {{ row.code }}<small>{{ kinds[row.kind] || row.kind }}</small></span>
-      <span class="state">{{ states[row.state] }}</span>
+      <span>{{ row.name }} · {{ row.code }}<small>{{ row.asset === 'stock' ? '个股 · 强势行业第一名' : 'ETF · ' + (kinds[row.kind] || row.kind) }}</small></span>
+      <span class="state">{{ showPlan && row.planned === 0 ? '未分预算' : states[row.state] }}</span>
       <b v-if="row.net !== null" :class="row.net >= 0 ? 'pub-profit' : 'pub-loss'">{{ gain(row.net) }} 元</b>
       <span v-else class="reason">{{ row.reason }}</span>
     </summary>
     <div class="trace">
       <div class="pub-row">
         <span>信号数据日 {{ row.source }} · 首次出现 {{ row.first }}</span>
-        <router-link :to="{ path: '/signals', query: { run: row.run_id } }">查看运行 #{{ row.run_id }} →</router-link>
+        <router-link :to="{ path: '/signals', query: { run: row.run_id } }">{{ row.asset === 'stock' ? '同日 ETF 运行' : '查看运行' }} #{{ row.run_id }} →</router-link>
       </div>
       <p>事件编号 {{ row.event_id }}</p>
-      <p>本次信号参考价{{ row.reference_basis === 'qfq' ? '使用前复权' : row.reference_basis === 'raw' ? '使用原价' : '口径未确认' }}。模拟成交按记录复算，不代表券商成交。</p>
+      <p v-if="row.asset === 'stock'">行业 ETF {{ row.sector }} · 个股分配顺序 {{ row.rank }} · 单笔上限 {{ money(row.budget!) }} 元。按未复权日线模拟，不重复加仓。</p>
+      <p v-else>本次信号参考价{{ row.reference_basis === 'qfq' ? '使用前复权' : row.reference_basis === 'raw' ? '使用原价' : '口径未确认' }}。模拟成交按记录复算，不代表券商成交。</p>
+      <p v-if="showPlan && row.planned !== undefined">本次预分配 {{ money(row.planned) }} 元，开盘前不扣款。</p>
       <div v-if="row.state === 'repeat'" class="pub-row">
         <b>此次重复不再记账。下方为首次信号的账目（{{ states[origin.state] }}）。</b>
         <router-link :to="{ path: '/signals', query: { run: origin.run_id } }">首次运行 #{{ origin.run_id }} →</router-link>
@@ -39,14 +41,16 @@ const price = (n: number) => String(Number(n.toFixed(10)))
         <div>
           <b>{{ origin.entry_date }} 模拟买入</b>
           <p>开盘价 {{ origin.buy.price }} 元 · 滑点 {{ money(origin.buy.slippage) }} 元</p>
-          <p>{{ origin.buy.shares }} 份 × {{ price(origin.buy.fill) }} 元 ＋ 费用 {{ money(origin.buy.fee) }} 元</p>
+          <p>{{ origin.buy.shares }} {{ unit(origin) }} × {{ price(origin.buy.fill) }} 元 ＋ 费用 {{ money(origin.buy.fee) }} 元</p>
+          <p v-if="origin.asset === 'stock'">含佣金 {{ money(origin.buy.commission!) }} 元、过户费 {{ money(origin.buy.transfer!) }} 元</p>
           <p>实付 {{ money(origin.buy.amount + origin.buy.fee) }} 元</p>
           <p v-if="origin.cash_after_buy !== null">买入后可用 {{ money(origin.cash_after_buy) }} 元</p>
         </div>
         <div v-if="origin.sell">
           <b>{{ origin.exit_date }} 模拟卖出</b>
           <p>收盘价 {{ origin.sell.price }} 元 · 滑点 {{ money(origin.sell.slippage) }} 元</p>
-          <p>{{ origin.sell.shares }} 份 × {{ price(origin.sell.fill) }} 元 − 费用 {{ money(origin.sell.fee) }} 元</p>
+          <p>{{ origin.sell.shares }} {{ unit(origin) }} × {{ price(origin.sell.fill) }} 元 − 费用 {{ money(origin.sell.fee) }} 元</p>
+          <p v-if="origin.asset === 'stock'">含佣金 {{ money(origin.sell.commission!) }} 元、过户费 {{ money(origin.sell.transfer!) }} 元、印花税 {{ money(origin.sell.stamp!) }} 元</p>
           <p>实收 {{ money(origin.sell.amount - origin.sell.fee) }} 元</p>
           <p v-if="origin.cash_after_exit !== null">卖出后可用 {{ money(origin.cash_after_exit) }} 元</p>
         </div>
@@ -59,6 +63,7 @@ const price = (n: number) => String(Number(n.toFixed(10)))
           费用 {{ money(origin.benchmark.buy.fee + origin.benchmark.sell.fee) }} 元 ·
           净盈亏 {{ gain(origin.benchmark.net) }} 元 · 本笔相差 {{ gain(origin.excess) }} 元
         </p>
+        <p v-else-if="origin.asset === 'stock'">个股按实际模拟金额结算，不套用 ETF 的 10 万元对照。</p>
         <p v-else>缺少可比的同期成交，暂不计算差额。</p>
       </template>
       <details>

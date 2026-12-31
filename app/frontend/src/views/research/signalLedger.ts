@@ -2,12 +2,14 @@ import type { Valuation } from './ledgerValuation'
 
 export interface Leg {
   price: number; fill: number; shares: number; amount: number; fee: number; slippage: number
+  commission?: number; transfer?: number; stamp?: number
 }
 export interface LedgerRow {
+  asset?: 'stock' | 'etf'; sector?: string; rank?: number; budget?: number; planned?: number
   event_id: string; code: string; name: string; kind: string; source: string; first: string; trade_date: string
   run_id: number; decision_id: number; decision_uid: string; attempt_id: string; outcome_uid: string | null; revision: number | null; horizon: number | null
   state: 'repeat' | 'pending' | 'unknown' | 'holding' | 'settled' | 'unfilled'
-  reason: string; source_reason: string | null; reference_basis?: 'qfq' | 'raw' | 'unknown'
+  reason: string; source_reason: string | null; reference_basis?: 'qfq' | 'raw' | 'unknown' | 'stock_raw'
   entry_date: string | null; expected_exit: string | null; exit_date: string | null
   cash_before: number | null; cash_after_buy: number | null; cash_after_exit: number | null; reserved: number
   buy: Leg | null; sell: Leg | null
@@ -17,15 +19,18 @@ export interface LedgerRow {
 export interface Ledger {
   as_of: string
   valuation?: Valuation | null
+  stock_feed?: { state: 'ready' | 'waiting' | 'blocked' | 'unavailable'; day: string | null; message: string }
   coverage: { first_day: string | null; last_day: string | null; runs: number; incomplete_runs: number; invalid_sources: number }
   rules: {
     capital: number; notional: number; lot_size: number; horizon: number; commission_rate: number
     min_commission: number; stamp_duty_rate: number; slippage_rate: number; benchmark_code: string
+    stock?: { notional: number; limit: number; slippage_rate: number; transfer_rate: number; stamp_duty_rate: number }
   }
   counts: Record<'new' | LedgerRow['state'], number>
   account: {
     cash: number; open_cost: number; reserved: number; gross: number; fees: number; slippage: number; net: number
     benchmark_net: number | null; excess: number | null; matched: number; complete: boolean
+    stock_used?: number
   }
   rows: LedgerRow[]
 }
@@ -33,6 +38,8 @@ export interface Ledger {
 export const states = {
   new: '新增', repeat: '重复', pending: '待开盘', unfilled: '未成交', holding: '持有中', settled: '已结算', unknown: '待核对',
 } as const
+
+export const unit = (row: LedgerRow) => row.asset === 'stock' ? '股' : '份'
 
 export const day = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s))
   && new Date(s).toISOString().slice(0, 10) === s
@@ -44,24 +51,53 @@ function check(ok: boolean) {
 
 const part = (s: string) => encodeURIComponent(s).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
 const close = (a: number | null, b: number) => a !== null && Number.isFinite(a) && Math.abs(a - b) < 0.0001
-function checkLeg(leg: Leg, direction: number, rules: Ledger['rules']) {
+// Stage 3 rounds each charge separately, in fen, on the unadjusted notional.
+// This is also the hypothetical stock sale used when marking the portfolio.
+export function stockLeg(price: number, shares: number, sale: boolean) {
+  const cents = Math.round(price * 100) * shares
+  check(Number.isSafeInteger(cents * 100 + 50000) && cents > 0 && price === Math.round(price * 100) / 100)
+  const charge = (rate: number) => Math.floor((cents * rate + 50000) / 100000)
+  const commission = Math.max(500, charge(30)), transfer = charge(1), stamp = sale ? charge(50) : 0
+  const slippage = charge(100)
+  const amount = (cents + (sale ? -slippage : slippage)) / 100
+  return {
+    amount, fill: amount / shares, fee: (commission + transfer + stamp) / 100,
+    commission: commission / 100, transfer: transfer / 100, stamp: stamp / 100, slippage: slippage / 100,
+  }
+}
+
+function checkLeg(leg: Leg, direction: number, rules: Ledger['rules'], stock = false) {
+  check([leg.price, leg.fill, leg.amount, leg.fee, leg.slippage].every(n => Number.isFinite(n) && n >= 0)
+    && leg.price > 0 && leg.fill > 0 && Number.isSafeInteger(leg.shares) && leg.shares > 0
+    && leg.shares % rules.lot_size === 0)
+  if (stock) {
+    const expected = stockLeg(leg.price, leg.shares, direction < 0)
+    for (const key of Object.keys(expected) as (keyof typeof expected)[]) {
+      if (key === 'fill') check(Math.abs(leg.fill - expected.fill) < 1e-9)
+      else check(leg[key] === expected[key])
+    }
+    if (direction === 1) {
+      const next = stockLeg(leg.price, leg.shares + rules.lot_size, false)
+      const budget = rules.stock!.notional
+      check(leg.amount + leg.fee <= budget + 1e-8 && next.amount + next.fee > budget + 1e-8)
+    }
+    return
+  }
   if (direction === 1) {
     const next = (leg.shares + rules.lot_size) * leg.fill
     check(leg.amount + leg.fee <= rules.notional + 1e-8
       && next + Math.max(rules.min_commission, next * rules.commission_rate) > rules.notional)
   }
-  check([leg.price, leg.fill, leg.amount, leg.fee, leg.slippage].every(n => Number.isFinite(n) && n >= 0)
-    && leg.price > 0 && leg.fill > 0 && Number.isSafeInteger(leg.shares) && leg.shares > 0
-    && leg.shares % rules.lot_size === 0 && close(leg.fill, leg.price * (1 + direction * rules.slippage_rate))
+  check(close(leg.fill, leg.price * (1 + direction * rules.slippage_rate))
     && close(leg.fee, Math.max(rules.min_commission, leg.amount * rules.commission_rate)
       + (direction < 0 ? leg.amount * rules.stamp_duty_rate : 0))
     && close(leg.amount, leg.shares * leg.fill)
     && close(leg.slippage, direction * (leg.fill - leg.price) * leg.shares))
 }
 
-function checkSale(buy: Leg, sell: Leg, net: number | null, rules: Ledger['rules']) {
-  checkLeg(buy, 1, rules)
-  checkLeg(sell, -1, rules)
+function checkSale(buy: Leg, sell: Leg, net: number | null, rules: Ledger['rules'], stock = false) {
+  checkLeg(buy, 1, rules, stock)
+  checkLeg(sell, -1, rules, stock)
   check(buy.shares === sell.shares && close(net, sell.amount - sell.fee - buy.amount - buy.fee))
 }
 
@@ -70,9 +106,11 @@ function checkSale(buy: Leg, sell: Leg, net: number | null, rules: Ledger['rules
 function checkCash({ rows, as_of, rules, account }: Ledger) {
   const moves: { key: string; row: LedgerRow; sale: boolean }[] = []
   const orders = new Set<number>()
-  const key = (r: LedgerRow) => [r.trade_date, r.code, r.kind, r.source].join('\0')
+  const pending: LedgerRow[] = []
+  const key = (r: LedgerRow) => [r.trade_date, r.asset === 'stock' ? r.rank : 0, r.code, r.kind, r.source].join('\0')
   const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
   for (const r of [...rows].sort((a, b) => compare(key(a), key(b)))) {
+    check(r.planned === undefined || r.state === 'pending')
     check([r.cash_before, r.cash_after_buy, r.cash_after_exit].every(n => n === null || (Number.isFinite(n) && n >= 0))
       && (r.cash_after_buy !== null) === !!r.buy && (r.cash_after_exit !== null) === !!r.sell)
     if (r.state === 'repeat') {
@@ -80,7 +118,7 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
       continue
     }
     if (orders.has(r.decision_id)) {
-      check(r.state === 'unfilled' && r.cash_before === null)
+      check(r.asset !== 'stock' && r.state === 'unfilled' && r.cash_before === null)
       continue
     }
     orders.add(r.decision_id)
@@ -90,50 +128,96 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
     check(day(entry) && entry > r.trade_date && (r.entry_date !== null || r.state === 'unknown'))
     if (entry + (r.entry_date ? 'T09:30:00' : 'T00:00:00') > as_of) {
       check(r.cash_before === null && r.reserved === 0 && r.state === (r.entry_date ? 'pending' : 'unknown'))
+      if (r.state === 'pending') pending.push(r)
       continue
     }
     check(r.state !== 'pending' && r.cash_before !== null)
     moves.push({ key: entry + '0' + key(r), row: r, sale: false })
     if (r.sell) moves.push({ key: r.exit_date + '1' + key(r), row: r, sale: true })
   }
-  let cash = rules.capital
+  let cash = rules.capital, used = 0
+  const held = new Set<string>()
+  const canFund = (r: LedgerRow) => r.asset === 'stock'
+    ? !held.has(r.code) && Math.min(cash, rules.stock!.limit - used) + 1e-8 >= rules.stock!.notional
+    : cash + 1e-8 >= rules.notional
   for (const { row: r, sale } of moves.sort((a, b) => compare(a.key, b.key))) {
+    const stock = r.asset === 'stock'
     if (sale) {
       cash += r.sell!.amount - r.sell!.fee
       check(close(r.cash_after_exit, cash))
+      if (stock) {
+        check(held.delete(r.code))
+        used -= r.buy!.amount + r.buy!.fee
+      }
     } else {
       check(close(r.cash_before, cash))
+      if (stock && (r.buy || r.state === 'unknown')) {
+        check(canFund(r))
+        held.add(r.code)
+        used += r.buy ? r.buy.amount + r.buy.fee : r.reserved
+      }
       if (r.buy) {
         cash -= r.buy.amount + r.buy.fee
         check(close(r.cash_after_buy, cash))
       } else if (r.state === 'unknown') {
-        check(close(r.reserved, Math.min(rules.notional, cash)))
+        check(close(r.reserved, stock ? rules.stock!.notional : Math.min(rules.notional, cash)))
         cash -= r.reserved
       }
     }
   }
   check(close(account.cash, cash))
+  if (!rules.stock) return
+  check(close(account.stock_used ?? null, used))
+  // Preview the opening queue without changing posted cash or using closing proceeds.
+  for (const r of pending) {
+    const stock = r.asset === 'stock'
+    const plan = canFund(r) ? (stock ? rules.stock.notional : rules.notional) : 0
+    check(r.planned === plan)
+    cash -= plan
+    if (stock && plan) {
+      held.add(r.code)
+      used += plan
+    }
+  }
 }
 
 // Reconcile the rendered entries independently of the response totals.
-// These checks apply only to the ledger page. They never suppress a signal.
+// These checks never suppress the independent ETF closing brief.
 export function readLedger(data: Ledger) {
   const { rows, account: a, counts, rules, coverage: c, as_of } = data
   check(rules.capital === 300000 && rules.notional === 100000 && rules.lot_size === 100 && rules.horizon === 20
     && rules.benchmark_code === '510300' && rules.slippage_rate === .0005 && rules.commission_rate === .0003
     && rules.min_commission === 5 && rules.stamp_duty_rate === 0)
+  const s = rules.stock, feed = data.stock_feed
+  if (s) check(s.limit === 90000 && s.notional === 30000 && s.slippage_rate === .001
+    && s.transfer_rate === .00001 && s.stamp_duty_rate === .0005)
+  if (feed) check(!!s && ['ready', 'waiting', 'blocked', 'unavailable'].includes(feed.state)
+    && (feed.day === null || day(feed.day)) && typeof feed.message === 'string')
   const today = as_of.slice(0, 10)
   check(Array.isArray(rows) && day(today) && /T([01]\d|2[0-3]):[0-5]\d:[0-5]\d\+08:00$/.test(as_of)
     && [a.cash, a.reserved, a.open_cost].every(n => Number.isFinite(n) && n >= 0) && typeof a.complete === 'boolean')
   check([c.runs, c.incomplete_runs, c.invalid_sources].every(n => Number.isSafeInteger(n) && n >= 0)
     && c.incomplete_runs <= c.runs && (c.runs > 0 ? !!c.first_day && !!c.last_day && day(c.first_day)
       && day(c.last_day) && c.first_day <= c.last_day && c.last_day <= today : rows.length === 0))
-  const first = new Map<string, string>(), seen = new Set<string>()
+  const first = new Map<string, string>(), seen = new Set<string>(), ranks = new Set<string>()
   let open = 0, reserve = 0, gross = 0, fees = 0, slip = 0, net = 0, matched = 0, benchmark = 0
   for (const r of rows) {
+    const stock = r.asset === 'stock'
+    if (stock) {
+      check(!!s && r.budget === s.notional && r.kind === 'leader' && r.reference_basis === 'stock_raw'
+        && /^(00|60)\d{4}$/.test(r.code) && /^\d{6}$/.test(r.sector ?? '')
+        && r.first === r.trade_date && r.source === r.trade_date && r.benchmark === null
+        && Number.isInteger(r.rank) && r.rank! >= 1 && r.rank! <= 9)
+      for (const field of [r.sector, r.rank]) {
+        const key = r.trade_date + '/' + field
+        check(!ranks.has(key))
+        ranks.add(key)
+      }
+    } else check((!r.asset || r.asset === 'etf') && r.reference_basis !== 'stock_raw' && r.kind !== 'leader')
     check([r.trade_date, r.first, r.source].every(day) && r.source <= r.first && r.first <= r.trade_date
       && r.trade_date >= c.first_day! && r.trade_date <= c.last_day! && r.event_id === [r.code, r.kind, r.source].map(part).join(':')
-      && Number.isSafeInteger(r.run_id) && r.run_id > 0 && Number.isSafeInteger(r.decision_id) && r.decision_id > 0
+      && Number.isSafeInteger(r.run_id) && r.run_id > 0 && Number.isSafeInteger(r.decision_id)
+      && (stock ? r.decision_id < 0 : r.decision_id > 0)
       && rowStates.includes(r.state)
       && (r.state === 'repeat') === (r.trade_date !== r.first))
     const key = r.trade_date + ':' + r.event_id
@@ -150,7 +234,7 @@ export function readLedger(data: Ledger) {
         && r.gross === null && r.fees === null && r.slippage === null)
       if (r.buy) {
         check(r.state === 'holding')
-        checkLeg(r.buy, 1, rules)
+        checkLeg(r.buy, 1, rules, stock)
         open += r.buy.amount + r.buy.fee
       } else check(r.state !== 'holding')
       continue
@@ -159,7 +243,7 @@ export function readLedger(data: Ledger) {
     if (!buy || !sell || !r.entry_date || !r.exit_date) throw new Error('结算信息不完整')
     check(day(r.exit_date) && r.exit_date === r.expected_exit && r.entry_date < r.exit_date
       && r.exit_date + 'T15:00:00' <= as_of && r.horizon === rules.horizon)
-    checkSale(buy, sell, r.net, rules)
+    checkSale(buy, sell, r.net, rules, stock)
     check(close(r.gross, (sell.price - buy.price) * buy.shares)
       && close(r.fees, buy.fee + sell.fee) && close(r.slippage, buy.slippage + sell.slippage))
     gross += r.gross!
@@ -186,7 +270,7 @@ export function readLedger(data: Ledger) {
     : a.benchmark_net === null && a.excess === null)
   const gaps = ['suspended_or_no_next_session_bar', 'entry_bar_invalid', 'late_reminder']
   check(a.complete === (c.runs > 0 && !c.incomplete_runs && !c.invalid_sources && !counts.unknown
-    && matched === counts.settled && !rows.some(r =>
+    && matched === rows.filter(r => r.state === 'settled' && r.asset !== 'stock').length && !rows.some(r =>
       (r.state === 'holding' && (r.source_reason !== 'awaiting_exit' || !r.expected_exit || !day(r.expected_exit)
         || r.expected_exit + 'T15:00:00' <= as_of))
       || (r.state === 'unfilled' && gaps.includes(r.source_reason ?? '')))))

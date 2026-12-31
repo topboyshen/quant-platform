@@ -9,10 +9,12 @@ import struct
 import tempfile
 import unittest
 from array import array
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
 from qp.collect import qlib_incremental
+from qp.signals import stock_journal as tape
 
 reader = runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "reader/decision_stocks.py")
@@ -149,3 +151,243 @@ class StockEvidenceTest(unittest.TestCase):
         path.write_bytes(struct.pack("<4f", 78, 1, 2, 3))
         with self.assertRaisesRegex(ValueError, "misaligned"):
             reader["values"](self.qlib, "600000", "amount", 80, 2)
+
+    def journal_values(self, root, code, field, count, length):
+        if length != 2:
+            return self.values(root, code, field, count, length)
+        quotes = {
+            "open": [1.0, 1.02],
+            "close": [1.01 if count == 80 else 1.03, 1.03],
+            "volume": [2500, 3500],
+            "factor": [0.1, 0.1],
+            "amount": [22000, 24000],
+            "adjclose": [10.10 if count == 80 else 10.30, 10.30],
+        }
+        return array("f", quotes[field])
+
+    def journal(self):
+        self.root = self.out.parent
+        self.now = dt.datetime.fromisoformat(self.days[-1] + "T23:25:00+08:00")
+        self.head = self.root / tape.HEAD
+        self.head.write_bytes(b"0" * 64)
+        self.head.chmod(0o640)
+        self.first = self.root / f"stock-{self.days[-1]}.json"
+        self.enterContext(
+            patch.object(qlib_incremental, "valid_generation", return_value=True)
+        )
+        self.enterContext(
+            patch.dict(
+                publish.__globals__,
+                {"clock": lambda: self.now, "values": self.journal_values},
+            )
+        )
+
+    def freeze(self):
+        publish(self.qlib, self.inputs, self.out, journal=True)
+        return tape.read_journal(self.now, self.root)
+
+    def advance(self):
+        self.now += dt.timedelta(days=1)
+        self.days.append(str(self.now.date()))
+        (self.qlib / "calendars/day.txt").write_text("\n".join(self.days))
+        self.receipt.write_text(
+            json.dumps({"sourceCommit": "b" * 32, "targetDate": self.days[-1]})
+        )
+
+    def test_journal_never_backfills_or_replaces_first_evidence(self):
+        self.journal()
+        today = self.now
+        for when in (
+            today.replace(hour=6),
+            today + dt.timedelta(hours=7),
+            today + dt.timedelta(days=1, hours=-6),
+        ):
+            self.now = when
+            self.assertEqual(self.freeze(), [])
+            self.assertEqual(self.head.read_bytes(), tape.GENESIS)
+        self.now = today
+        (first,) = self.freeze()
+        self.assertEqual(first["at"], today.isoformat())
+        self.assertEqual(first["previous_day"], self.days[-2])
+        self.assertEqual(first["panel"], json.loads(self.out.read_bytes()))
+        self.assertEqual(set(first["bars"]), {"000007"})
+        bar = first["bars"]["000007"]
+        self.assertEqual(
+            (bar["open"], bar["close"], bar["previous"]), (10200, 10300, 10100)
+        )
+        self.assertEqual(bar["status"], "ok")
+        self.assertEqual(stat.S_IMODE(self.first.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE(self.head.stat().st_mode), 0o640)
+        stamp = self.first.stat()
+        self.receipt.write_text(
+            json.dumps({"sourceCommit": "c" * 32, "targetDate": self.days[-1]})
+        )
+        self.out.write_text("stale")
+        self.assertEqual(self.freeze(), [first])
+        self.assertEqual(json.loads(self.out.read_bytes()), first["panel"])
+        self.assertEqual(self.first.stat().st_ino, stamp.st_ino)
+        self.assertEqual(self.first.stat().st_mtime_ns, stamp.st_mtime_ns)
+        with self.assertRaises(ValueError):
+            tape.read_journal(today - dt.timedelta(minutes=1), self.root)
+
+    def test_no_ranking_still_covers_old_candidates_and_ex_dates(self):
+        self.journal()
+        (first,) = self.freeze()
+        self.advance()
+        self.roster(offset=-4)
+
+        def action(*args):
+            if args[2] == "factor":
+                return array("f", [0.1, 0.2])
+            return self.journal_values(*args)
+
+        with patch.dict(publish.__globals__, {"values": action}):
+            old, second = self.freeze()
+        self.assertEqual(old, first)
+        self.assertIsNone(second["panel"])
+        self.assertEqual(second["prior"], qlib_incremental.checksum(first))
+        bar = second["bars"]["000007"]
+        self.assertEqual(bar["status"], "action")
+        self.assertEqual((bar["open"], bar["close"]), (5100, 5150))
+        self.assertAlmostEqual(bar["factor"], 0.2)
+        self.assertAlmostEqual(bar["previous_factor"], 0.1)
+        self.advance()
+        for status in ("missing", "invalid"):
+
+            def absent(*args, status=status):
+                if args[2] == "close":
+                    return array("f", [1, float("nan") if status == "missing" else -1])
+                return self.journal_values(*args)
+
+            with patch.dict(publish.__globals__, {"values": absent}):
+                result = self.freeze()[-1]["bars"]["000007"]
+            self.assertEqual(result["status"], status)
+            self.assertIsNone(result["close"])
+            self.advance()
+
+    def test_concurrent_freeze_only_publishes_one_complete_date(self):
+        self.journal()
+        with ThreadPoolExecutor(2) as workers:
+            futures = [workers.submit(self.freeze) for _ in range(2)]
+            left, right = [f.result(timeout=10) for f in futures]
+        self.assertEqual(left, right)
+        self.assertEqual(len(left), 1)
+        self.assertEqual(len(list(self.root.glob("stock-*.json"))), 1)
+
+    def test_changed_qlib_generation_cannot_commit_an_entry(self):
+        self.journal()
+
+        def switched(*args):
+            if args[-1] == 2:
+                self.receipt.write_text("{}")
+            return self.journal_values(*args)
+
+        with (
+            patch.dict(publish.__globals__, {"values": switched}),
+            self.assertRaisesRegex(ValueError, "changed while reading"),
+        ):
+            self.freeze()
+        self.assertEqual(self.head.read_bytes(), tape.GENESIS)
+        self.assertFalse(self.first.exists())
+        self.assertFalse(self.out.exists())
+
+    def test_changed_price_or_adjustment_anchor_is_never_an_open(self):
+        self.journal()
+        self.freeze()
+        self.advance()
+
+        def conflict(*args):
+            if args[-1] == 2:
+                if args[2] == "close":
+                    return array("f", [1.02, 1.03])
+                if args[2] == "adjclose":
+                    return array("f", [10.2, 10.3])
+            return self.journal_values(*args)
+
+        with patch.dict(publish.__globals__, {"values": conflict}):
+            result = self.freeze()[-1]["bars"]["000007"]
+        self.assertEqual(result["status"], "invalid")
+        self.assertIsNone(result["open"])
+
+    def test_incomplete_or_corrupt_tail_cannot_vanish(self):
+        self.journal()
+        self.freeze()
+        self.advance()
+        self.freeze()
+        second = self.root / f"stock-{self.days[-1]}.json"
+        for path in (self.head, second, self.first):
+            hidden = path.with_suffix(".held")
+            path.rename(hidden)
+            with self.assertRaises(ValueError):
+                self.freeze()
+            hidden.rename(path)
+            original = path.read_bytes()
+            path.write_bytes(b"{}")
+            with self.assertRaises(ValueError):
+                self.freeze()
+            path.write_bytes(original)
+        old = json.loads(self.first.read_bytes())
+        old["bars"]["000007"]["close"] = 9000
+        self.first.write_text(json.dumps(old))
+        with self.assertRaises(ValueError):
+            self.freeze()
+
+    def test_directory_errors_and_indirect_or_public_files_are_rejected(self):
+        self.journal()
+        with self.assertRaises(FileNotFoundError):
+            tape.read_journal(self.now, self.root / "absent")
+        self.freeze()
+        with (
+            patch("os.listdir", side_effect=PermissionError()),
+            self.assertRaises(PermissionError),
+        ):
+            tape.read_journal(self.now, self.root)
+        self.first.chmod(0o644)
+        with self.assertRaises(ValueError):
+            self.freeze()
+        hidden = self.root / "private"
+        self.first.rename(hidden)
+        hidden.chmod(0o640)
+        self.first.symlink_to(hidden)
+        with self.assertRaises(OSError):
+            self.freeze()
+        with self.assertRaises(ValueError):
+            publish(self.qlib, self.inputs, self.head)
+        with self.assertRaises(ValueError):
+            publish(self.qlib, self.inputs, self.first)
+
+    def test_only_an_explicit_genesis_can_start_a_new_account(self):
+        self.journal()
+        self.head.unlink()
+        with self.assertRaisesRegex(ValueError, "missing stock journal head"):
+            self.freeze()
+        self.head.write_bytes(b"1" * 64)
+        self.head.chmod(0o640)
+        with self.assertRaisesRegex(ValueError, "head mismatch"):
+            self.freeze()
+        self.head.write_bytes(tape.GENESIS)
+        self.freeze()
+        self.head.write_bytes(tape.GENESIS)
+        with self.assertRaisesRegex(ValueError, "head mismatch"):
+            self.freeze()
+
+    def test_invalid_prices_and_time_are_rejected_even_if_rehashed(self):
+        self.journal()
+        (first,) = self.freeze()
+        for update in (
+            {"at": self.now.replace(hour=13).isoformat()},
+            {"at": self.now.replace(tzinfo=None).isoformat()},
+            {"previous_day": self.days[-1]},
+            {"bars": {}},
+            {"bars": {"000007": dict(first["bars"]["000007"], open=1)}},
+            {"bars": {"000007": dict(first["bars"]["000007"], adjusted=True)}},
+            {"bars": {"000007": dict(first["bars"]["000007"], factor=0.5)}},
+            {"bars": {"000007": dict(first["bars"]["000007"], adjusted=10.6)}},
+            {"bars": {"000007": dict(first["bars"]["000007"], status="missing")}},
+            {"revision": "d" * 32},
+        ):
+            candidate = {**first, **update}
+            self.first.write_text(json.dumps(candidate))
+            self.head.write_text(qlib_incremental.checksum(candidate))
+            with self.assertRaises(ValueError):
+                self.freeze()

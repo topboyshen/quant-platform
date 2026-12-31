@@ -1,4 +1,4 @@
-"""Session-only on-demand ETF valuations. Public quotes never receive account identifiers."""
+"""Session-only on-demand account valuations. Public quotes never receive account identifiers."""
 
 from __future__ import annotations
 
@@ -36,6 +36,7 @@ def portfolio(request: Request) -> JSONResponse:
     # parameters choose the provider, symbols, account or historical cutoff.
     if window is not None:
         active = phase(window, now) == "trading" and ledger["counts"]["holding"]
-        quotes = read_etf_quotes(now=now) if active else {}
+        stocks = any(row.get("asset") == "stock" and row["state"] == "holding" for row in ledger["rows"])
+        quotes = read_etf_quotes(now=now) if active and not stocks else {}
         ledger["valuation"] = value_account(ledger, window, now=now, quotes=quotes)
     return JSONResponse(jsonable_encoder(ledger), headers={"Cache-Control": "private, no-store"})

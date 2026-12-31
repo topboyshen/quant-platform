@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { alerts, type Valuation } from './ledgerValuation'
-import type { Ledger } from './signalLedger'
+import { unit, type Ledger } from './signalLedger'
 import { gain, money, pct } from './resultLibrary'
 import LedgerCurve from './LedgerCurve.vue'
 
@@ -92,7 +92,7 @@ const quoteType = computed(() => {
     </div>
     <details v-for="{ r, p, cost } in holdings" :key="r.event_id" data-testid="position" :data-alert="p?.alert">
       <summary>
-        <span>{{ r.name }} · {{ r.code }}<small>{{ r.buy!.shares.toLocaleString('zh-CN') }} 份</small></span>
+        <span>{{ r.name }} · {{ r.code }}<small>{{ r.asset === 'stock' ? '个股' : 'ETF' }} · {{ r.buy!.shares.toLocaleString('zh-CN') }} {{ unit(r) }}</small></span>
         <span>{{ p?.price ? p.price + ' 元' : '暂无报价' }}<small>{{ p?.at ? dateTime(p.at) : '价格时间待核' }}</small></span>
         <span>市值 {{ yuan(p?.value ?? null) }}<small>成本 {{ yuan(cost) }}</small></span>
         <span :class="p?.floating ? p.floating > 0 ? 'pub-profit' : 'pub-loss' : ''">浮盈亏 {{ pnl(p?.floating ?? null) }}</span>
@@ -102,11 +102,11 @@ const quoteType = computed(() => {
       </summary>
       <div class="detail">
         <p>{{ p?.message || r.reason }}</p>
-        <p v-if="p?.price">{{ p.source === 'tencent' ? '腾讯盘中报价' : p.outcome_uid ? '同日高精度收盘价' : '定时收盘参考价' }}
-          <router-link v-if="p.run_id" :to="{ path: '/signals', query: { run: p.run_id } }">查看运行 #{{ p.run_id }} →</router-link>
+        <p v-if="p?.price">{{ p.source === 'tencent' ? '腾讯盘中报价' : r.asset === 'stock' ? '个股原始收盘价' : p.outcome_uid ? '同日高精度收盘价' : '定时收盘参考价' }}
+          <router-link v-if="p.run_id && r.asset !== 'stock'" :to="{ path: '/signals', query: { run: p.run_id } }">查看运行 #{{ p.run_id }} →</router-link>
         </p>
         <p v-if="p?.outcome_uid">价格来源 {{ p.outcome_uid }}。此记录仅用于核对收盘价，持仓尚未卖出。</p>
-        <p v-if="p?.value != null">浮盈亏 {{ pnl(p.floating) }} ＝ {{ r.buy!.shares }} 份 × {{ p.price }} 元 − 含费买入成本 {{ yuan(cost) }}。</p>
+        <p v-if="p?.value != null">浮盈亏 {{ pnl(p.floating) }} ＝ {{ r.buy!.shares }} {{ unit(r) }} × {{ p.price }} 元 − 含费买入成本 {{ yuan(cost) }}。</p>
         <p v-if="p?.liquidation_pnl != null">假设本笔卖出，再扣费用和滑点 {{ yuan(p.floating! - p.liquidation_pnl) }}，净盈亏约 {{ pnl(p.liquidation_pnl) }}。</p>
         <button type="button" @click="emit('trace', r.event_id)">查看首次买入明细 →</button>
       </div>

@@ -2,7 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { alerts, type Valuation } from './ledgerValuation'
 import { gain, money, pct } from './resultLibrary'
-import type { Ledger } from './signalLedger'
+import { unit, type Ledger } from './signalLedger'
+import LedgerAssets from './LedgerAssets.vue'
 
 const props = defineProps<{ ledger: Ledger; marks?: Valuation; warning: string }>()
 // Only use the feed's checked, unexpired marks. The raw ledger can outlive them.
@@ -26,7 +27,8 @@ const profit = (value?: number | null) => value == null ? '待核对' : gain(val
 const tone = (value?: number | null) => value ? value > 0 ? 'pub-profit' : 'pub-loss' : ''
 const settled = computed(() => props.ledger.counts.settled ? props.ledger.account.net : null)
 // The liquidation total already includes all settled trades and both sides' costs.
-const net = computed(() => holdings.value.length ? prices.value?.liquidation_pnl : settled.value)
+const net = computed(() => holdings.value.length || props.ledger.coverage.invalid_sources
+  ? prices.value?.liquidation_pnl : settled.value)
 const cash = ref(''), time = ref('')
 watch(() => props.ledger.as_of.slice(0, 10), () => { cash.value = time.value = '' })
 const expenses = computed(() => [cash.value, time.value].every(s => /^\d{1,8}(\.\d{1,2})?$/.test(s))
@@ -54,9 +56,10 @@ const expenses = computed(() => [cash.value, time.value].every(s => /^\d{1,8}(\.
       <span>当前回撤 <b>{{ prices?.drawdown ? pct(prices.drawdown.ratio) + ' · ' + money(prices.drawdown.amount) : '待核对' }}</b></span>
       <span>收盘最大回撤 <b>{{ prices?.maximum ? pct(prices.maximum.ratio) + ' · ' + money(prices.maximum.amount) : '暂无数据' }}</b></span>
     </div>
+    <LedgerAssets :ledger="ledger" :marks="prices" />
     <ul v-if="holdings.length" aria-label="持仓与退出提醒">
       <li v-for="{ row, mark, cost, attention } in holdings" :key="row.event_id">
-        <div><b>{{ row.name }}</b><small>{{ row.code }} · {{ row.buy!.shares.toLocaleString('zh-CN') }} 份</small></div>
+        <div><b>{{ row.name }}</b><small>{{ row.asset === 'stock' ? '个股' : 'ETF' }} {{ row.code }} · {{ row.buy!.shares.toLocaleString('zh-CN') }} {{ unit(row) }}</small></div>
         <div>
           <b :class="{ attention }">{{ mark ? alerts[mark.alert] : '提醒待核对' }}</b>
           <small v-if="mark?.alert !== 'unknown' && row.expected_exit">

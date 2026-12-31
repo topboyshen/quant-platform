@@ -89,3 +89,17 @@ def test_source_unavailable_still_returns_funded_ledger(signed_in, monkeypatch):
     monkeypatch.setattr(portfolio, "read_etf_quotes", lambda **kwargs: pytest.fail("no calendar"))
     data = signed_in.get(URL).json()
     assert data.get("valuation") is None and data["counts"]["holding"] == 1
+
+
+def test_stock_positions_never_send_a_ticker_or_mix_live_etf_quotes(signed_in, monkeypatch):
+    from test_stock_account import leader
+
+    cutoff = _at(TUE, 10)
+    stock = leader(entry_date=TUE, expected_exit=None)
+    ledger = book(stock, now=cutoff)
+    assert ledger["counts"]["holding"] == 1
+    monkeypatch.setattr(portfolio, "dt", SimpleNamespace(datetime=SimpleNamespace(now=lambda tz: cutoff)))
+    monkeypatch.setattr(portfolio, "account_inputs", lambda db, now: (ledger, _window(now)))
+    monkeypatch.setattr(portfolio, "read_etf_quotes", lambda **kwargs: pytest.fail("mixed marks"))
+    response = signed_in.get(URL)
+    assert response.status_code == 200 and response.json()["valuation"]["mode"] == "unavailable"
