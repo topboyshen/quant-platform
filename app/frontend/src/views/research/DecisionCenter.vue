@@ -6,6 +6,7 @@ import { setAuthed } from '../../router'
 import DecisionAccount from './DecisionAccount.vue'
 import DecisionMarket from './DecisionMarket.vue'
 import DecisionNotes from './DecisionNotes.vue'
+import LedgerFunds from './LedgerFunds.vue'
 import { allocation, decisionTitle, eventState, marketContext, pairedLedger, riskLabel, showPlan, stockAction, stockBatch } from './decision'
 import { kinds } from './nextSession'
 import { catalog, gain, money, pct, periods, type Catalog } from './resultLibrary'
@@ -62,7 +63,8 @@ onBeforeUnmount(() => request?.abort())
     <section v-if="ready && counts" class="pub-banner today" aria-label="今日安排">
       <div class="pub-row"><b>{{ ready.for_day }} 交易日</b><span>依据 {{ ready.close_day }} 收盘 · {{ riskLabel(ready) }}</span></div>
       <h2>{{ headline }}</h2>
-      <div class="pub-summary">
+      <LedgerFunds v-if="matched" :ledger="matched" />
+      <div class="pub-summary" :class="{ compact: matched?.rules.etf_limit }">
         <div>扫描 ETF<strong>{{ ready.scanned }} 只</strong></div>
         <div>ETF 新增<strong>{{ counts.fresh }} 条</strong></div>
         <div>ETF 重复<strong>{{ counts.repeats }} 条</strong></div>
@@ -70,7 +72,9 @@ onBeforeUnmount(() => request?.abort())
       </div>
       <div class="digest">
         <span v-if="leaders">价格强势行业 · {{ leaders.join('、') || '暂无' }}</span>
-        <span v-if="matched?.account.complete">持仓 {{ matched.counts.holding }} 笔 · 可用 {{ money(matched.account.cash) }} 元</span>
+        <span v-if="matched?.account.complete">
+          持仓 {{ matched.counts.holding }} 笔<span v-if="!matched.rules.etf_limit"> · 可用 {{ money(matched.account.cash) }} 元</span>
+        </span>
         <span v-else>当批账户待核对</span>
       </div>
       <p>{{ budget }}</p>
@@ -85,10 +89,11 @@ onBeforeUnmount(() => request?.abort())
       <h2 v-else-if="result?.state === 'calendar'">交易日历不完整，无法确定下个交易日</h2>
       <h2 v-else-if="result?.state === 'waiting'">等待 {{ result.close_day }} 收盘任务，通常 15:30 开始</h2>
       <h2 v-else>收盘批次或数据来源待核对，已清除旧名单</h2>
+      <LedgerFunds v-if="ledger && !warning" :ledger="ledger" />
       <router-link to="/signals">查看运行记录 →</router-link>
     </section>
     <section v-if="ready" class="pub-panel">
-      <div class="pub-row"><h2>ETF 优先 · 每笔上限 10 万元</h2><router-link to="/research/next">试算 ETF 费用和保本涨幅 →</router-link></div>
+      <div class="pub-row"><h2>ETF 信号 · 每笔上限 10 万元</h2><router-link to="/research/next">试算 ETF 费用和保本涨幅 →</router-link></div>
       <p v-if="!signals.length">本批次没有放行的 ETF 信号。</p>
       <div v-for="s in signals" :key="[s.code, s.kind, s.source].join('/')" class="signal">
         <span><b>{{ s.name }}</b> {{ s.code }}</span>
@@ -99,7 +104,7 @@ onBeforeUnmount(() => request?.abort())
       <p>拦截 {{ ready.blocked_count }} 只 ETF。重复提醒不加仓。</p>
       <div class="pub-row">
         <h2>个股候选 · 每笔上限 3 万元</h2>
-        <span v-if="matched?.account.stock_used != null">个股占用 {{ money(matched.account.stock_used) }} / 90,000 元</span>
+        <span v-if="matched?.account.stock_used != null && !matched.rules.etf_limit">个股占用 {{ money(matched.account.stock_used) }} / 90,000 元</span>
       </div>
       <p v-if="stocks?.state !== 'ready'" class="pub-status" role="status">{{ stocks?.message || '当日个股账本待核对，暂不展示个股分配。' }}</p>
       <p v-else>{{ stocks.message }}</p>
@@ -112,6 +117,7 @@ onBeforeUnmount(() => request?.abort())
       <p>按行业近 60 日涨幅分配，同股不加仓。个股需等日线确认成交。</p>
       <details>
         <summary>如何分配资金？</summary>
+        <p v-if="ledger?.rules.reserve_from">从 {{ ledger.rules.reserve_from }} 收盘信号起，先为个股留足 9 万元，ETF 最多占用 21 万元。含费买入成本和暂留资金占额度，浮动盈亏不改变额度。两类共用现金、合计盈亏。</p>
         <p>强势行业各取第 1 名。现金和剩余额度都要够 3 万元，额度按持仓成本和暂留资金计算。每个决策只尝试一次，收盘卖出款不能用于当天开盘。</p>
         <p>计划 {{ ready.for_day }} 开盘买入，第 20 个交易日收盘退出。信号查询于 {{ ready.as_of.slice(0,19).replace('T',' ') }}，名单在 {{ ready.for_day }} 15:00 失效。</p>
       </details>
@@ -149,6 +155,8 @@ onBeforeUnmount(() => request?.abort())
 .today { gap:13px; background:linear-gradient(115deg,#103344,#114e54); font-size:14px }
 .today h2 { font-size:clamp(21px,3vw,30px) }
 .today strong { font-size:clamp(20px,2.5vw,26px) }
+.today .compact { gap:5px 10px }
+.today .compact strong { display:inline; margin-left:6px; font-size:15px }
 .digest { display:flex; flex-wrap:wrap; gap:5px 28px; color:#b6f3df }
 .first { font-size:13px }
 .today p { color:white; padding-top:10px; border-top:1px solid #518184; font-size:15px }

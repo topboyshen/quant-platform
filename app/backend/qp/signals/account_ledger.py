@@ -23,6 +23,10 @@ from qp.signals.return_convention import compute_ledger
 Row = dict[str, Any]
 SETTINGS = OutcomeSettings()
 CAPITAL = Decimal(300_000)
+# Policy starts with a new closing decision. Re-reading an earlier trade
+# must not evict a holding, change an old charge, or release its cash.
+RESERVE_FROM = dt.date(2026, 12, 31)
+ETF_LIMIT = CAPITAL - stock_fees.LIMIT
 BUDGET = Decimal(str(SETTINGS.notional))
 COMMISSION = Decimal(str(SETTINGS.commission_rate))
 MINIMUM = Decimal(str(SETTINGS.min_commission))
@@ -48,7 +52,9 @@ _REASONS = {
     "limit_down_no_executable_liquidity": "已买入，跌停无法卖出",
     "stock_duplicate": "同一只股票已有持仓或待核实买入，不重复加仓",
     "stock_limit": "个股 9 万元总额度不足一笔完整预算",
-    "stock_cash": "ETF 优先分配后，可用现金不足个股单笔 3 万元预算",
+    "stock_cash": "可用现金不足个股单笔 3 万元预算",
+    "etf_limit": "ETF 剩余额度不足，不能突破 21 万元上限",
+    "stock_reserve": "须先留足个股剩余额度，ETF 可用现金不足",
 }
 
 
@@ -178,7 +184,17 @@ def _stock_block(code: str, cash: Decimal, occupied: dict[str, Decimal]) -> str 
     return None
 
 
-def _plan(rows: list[Row], cash: Decimal, occupied: dict[str, Decimal]) -> None:
+def _etf_room(cash: Decimal, etf_used: Decimal, stock_used: Decimal) -> Decimal:
+    # The reserve is earmarked cash, never an expense or a second deposit.
+    # A realized loss reduces available cash even with spare ETF capacity.
+    return max(Decimal(0), min(ETF_LIMIT - etf_used, cash - (stock_fees.LIMIT - stock_used)))
+
+
+def _etf_block(etf_used: Decimal, required: Decimal) -> str:
+    return "etf_limit" if etf_used + required > ETF_LIMIT else "stock_reserve"
+
+
+def _plan(rows: list[Row], cash: Decimal, occupied: dict[str, Decimal], etf_used: Decimal) -> None:
     """Indicative full budgets for upcoming orders. Never post them as fills."""
     provisioned = occupied.copy()
     for row in rows:
@@ -192,20 +208,35 @@ def _plan(rows: list[Row], cash: Decimal, occupied: dict[str, Decimal]) -> None:
                 row.update(reason=_REASONS[block], source_reason=block)
                 continue
             provisioned[row["code"]] = budget
-        elif cash < budget:
-            row["reason"] = "可用现金不足完整预算，等待开盘核对实际整手成本"
-            continue
+        else:
+            if row["trade_date"] >= RESERVE_FROM:
+                room = _etf_room(cash, etf_used, sum(provisioned.values(), Decimal(0)))
+                if room < budget:
+                    block = _etf_block(etf_used, budget)
+                    note = "，开盘按整手含费成本核对" if room else ""
+                    row.update(reason=_REASONS[block] + note, source_reason=block)
+                    continue
+            elif cash < budget:
+                row["reason"] = "可用现金不足完整预算，等待开盘核对实际整手成本"
+                continue
+            etf_used += budget
         row["planned"] = budget
         cash -= budget
 
 
-def _book_open(row: Row, raw: Row, cash: Decimal, occupied: dict[str, Decimal]) -> Decimal:
+def _book_open(row: Row, raw: Row, cash: Decimal, occupied: dict[str, Decimal], etf_used: Decimal) -> Decimal:
     row["cash_before"] = cash
     stock = row.get("asset") == "stock"
     if stock and (block := _stock_block(row["code"], cash, occupied)):
         row.update(state="unfilled", reason=_REASONS[block], source_reason=block)
         return cash
     if row["state"] == "unfilled":
+        return cash
+    protected = not stock and row["trade_date"] >= RESERVE_FROM
+    room = _etf_room(cash, etf_used, sum(occupied.values(), Decimal(0))) if protected else cash
+    if protected and not room:
+        block = "etf_limit" if etf_used >= ETF_LIMIT else "stock_reserve"
+        row.update(state="unfilled", reason=_REASONS[block], source_reason=block)
         return cash
     opening = raw["entry_open"]
     valid = stock_fees.valid_price(opening) if stock else _price(opening)
@@ -215,6 +246,10 @@ def _book_open(row: Row, raw: Row, cash: Decimal, occupied: dict[str, Decimal]) 
             row.update(state="unfilled", reason=_REASONS["notional_below_one_board_lot"])
             return cash
         due = buy["amount"] + buy["fee"]
+        if protected and due > room:
+            block = _etf_block(etf_used, due)
+            row.update(state="unfilled", reason=_REASONS[block], source_reason=block)
+            return cash
         if due > cash:
             row.update(state="unfilled", reason="开盘可用现金不足，未缩小订单或借款")
             return cash
@@ -224,7 +259,7 @@ def _book_open(row: Row, raw: Row, cash: Decimal, occupied: dict[str, Decimal]) 
     # instead of silently spending the same cash again. This isn't a fill.
     if row["state"] != "unknown":
         row.update(state="unknown", reason=_REASONS["entry_missing"])
-    row["reserved"] = stock_fees.NOTIONAL if stock else min(cash, BUDGET)
+    row["reserved"] = stock_fees.NOTIONAL if stock else min(room, BUDGET)
     return cash - row["reserved"]
 
 
@@ -346,29 +381,47 @@ def build_ledger(source: Row, *, now: dt.datetime) -> Row:
             schedule.append((max(entry, raw["exit_date"] or entry), True, index, raw))
     cash = CAPITAL
     occupied: dict[str, Decimal] = {}
+    etf_used = Decimal(0)
     # Open orders precede ALL sales at the same day's close. Ties are resolved
     # by the stable source order above, never by future performance.
     for _, sale, index, raw in sorted(schedule):
         row = rows[index]
         if sale:
             cash = _book_close(row, raw, cash, now)
-            if row.get("asset") == "stock" and row["sell"]:
-                del occupied[row["code"]]
+            if row["sell"]:
+                if row.get("asset") == "stock":
+                    del occupied[row["code"]]
+                else:
+                    # Release purchase cost only. Sale P&L belongs to cash.
+                    etf_used -= row["buy"]["amount"] + row["buy"]["fee"]
         else:
             before = cash
-            cash = _book_open(row, raw, cash, occupied)
-            if row.get("asset") == "stock" and cash != before:
-                occupied[row["code"]] = before - cash
-    _plan(rows, cash, occupied)
+            cash = _book_open(row, raw, cash, occupied, etf_used)
+            if row.get("asset") == "stock":
+                if cash != before:
+                    occupied[row["code"]] = before - cash
+            else:
+                etf_used += before - cash
+    _plan(rows, cash, occupied, etf_used)
     counts, account = _summary(rows, cash, source["coverage"])
     stock_used = sum(
-        r["reserved"] + (r["buy"]["amount"] + r["buy"]["fee"] if r["state"] == "holding" else 0)
-        for r in rows
-        if r.get("asset") == "stock"
+        (
+            r["reserved"] + (r["buy"]["amount"] + r["buy"]["fee"] if r["state"] == "holding" else 0)
+            for r in rows
+            if r.get("asset") == "stock"
+        ),
+        Decimal(0),
     )
     if stock_used != sum(occupied.values()) or stock_used > stock_fees.LIMIT:
         raise ValueError("stock exposure does not reconcile")
-    account["stock_used"] = stock_used
+    if etf_used < 0 or etf_used + stock_used != account["open_cost"] + account["reserved"]:
+        raise ValueError("ETF and stock costs do not reconcile")
+    account.update(
+        stock_used=stock_used,
+        etf_used=etf_used,
+        stock_available=min(cash, stock_fees.LIMIT - stock_used),
+        etf_available=_etf_room(cash, etf_used, stock_used),
+    )
     rules = {
         name: getattr(SETTINGS, name)
         for name in (
@@ -385,7 +438,14 @@ def build_ledger(source: Row, *, now: dt.datetime) -> Row:
     return dict(
         as_of=now.isoformat(timespec="seconds"),
         coverage=source["coverage"],
-        rules=dict(rules, capital=CAPITAL, horizon=HORIZON, stock=stock_fees.rules()),
+        rules=dict(
+            rules,
+            capital=CAPITAL,
+            horizon=HORIZON,
+            stock=stock_fees.rules(),
+            etf_limit=ETF_LIMIT,
+            reserve_from=RESERVE_FROM,
+        ),
         counts=counts,
         account=account,
         rows=rows,

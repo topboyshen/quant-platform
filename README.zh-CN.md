@@ -10,7 +10,7 @@
 
 | 想看什么 | 研究页入口 | 路径 |
 |---|---|---|
-| 当日安排、强势行业首名、ETF 与个股共用 30 万元模拟账户、十三阶段依据 | 决策中心 | `/next/research/decision` |
+| 当日安排、强势行业首名、30 万元模拟账户（ETF 上限 21 万元，个股预留 9 万元）、十三阶段依据 | 决策中心 | `/next/research/decision` |
 | 当日新信号、重复提醒和单笔费用 | 下一交易日 | `/next/research/next` |
 | 持仓、浮动盈亏、回撤和退出提醒 | 信号账本 | `/next/research/ledger` |
 | 十三个阶段的结论和原始报告 | 成果总览 | `/next/research/results` |
