@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useStudyFile } from './useStudyFile'
 import { industryName, type Band } from './industry'
 import { pct, signed } from './leaders'
-import { clocks, openPatience, type Report } from './patience'
+import { clocks, openPatience } from './patience'
 import PatienceCurve from './PatienceCurve.vue'
 import PatienceReview from './PatienceReview.vue'
 import PatienceAccounts from './PatienceAccounts.vue'
 import './leaders.css'
 
 const props = defineProps<{ embedded?: File }>()
-const report = shallowRef<Report>()
-const busy = ref(false), error = ref('')
+const { report, busy, error, choose } = useStudyFile(props, openPatience, {
+  message: '文件核验失败。请选择本机生成、文件名含完整摘要的第十二阶段原件。',
+  beforeShow: resetView,
+})
 const pages = ['等待时间', '修复时钟', '逐次复查', '名额复用', '账户比较', '开支与提款']
 const page = ref(0), band = ref<Band>('recent'), all = ref(false), focus = ref('')
 const period = computed(() => report.value?.bands[band.value])
@@ -32,30 +35,12 @@ function inspect(key: string) {
   page.value = 2
   focus.value = key
 }
-async function read(file?: File) {
-  if (!file || busy.value) return
-  busy.value = true
-  report.value = undefined
-  error.value = ''
-  try {
-    const next = await openPatience(file)
-    page.value = 0
-    band.value = 'recent'
-    all.value = false
-    focus.value = ''
-    report.value = next
-  } catch {
-    error.value = '文件核验失败。请选择本机生成、文件名含完整摘要的第十二阶段原件。'
-  } finally {
-    busy.value = false
-  }
+function resetView() {
+  page.value = 0
+  band.value = 'recent'
+  all.value = false
+  focus.value = ''
 }
-function choose(e: Event) {
-  const input = e.target as HTMLInputElement
-  void read(input.files?.[0])
-  input.value = ''
-}
-onMounted(() => { void read(props.embedded) })
 </script>
 
 <template>

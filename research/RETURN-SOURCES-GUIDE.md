@@ -22,7 +22,7 @@ cd "$ROOT/app/frontend"
 npm run export:sources -- "$LOCAL"/run-01/sources-*.json.gz "$LOCAL/return-sources-01.html"
 ```
 
-直接打开 HTML，或在本地应用的“研究 → 收益来源”选择 `sources-<sha256>.json.gz`。两种入口使用同一组件。离线文件内嵌模拟结果，禁止外部请求。保留文件名，核对来源与 SHA256SUMS，妥善保管所有本地产物。文件名摘要能发现意外变更，无法证明来源。输入上限为压缩后 32 MB、解压后 96 MB。
+直接打开 HTML，或在本地应用的“研究 → 更多研究 → 收益来源”选择 `sources-<sha256>.json.gz`。两种入口使用同一组件。离线文件内嵌模拟结果，禁止外部请求。保留文件名，核对来源与 SHA256SUMS，妥善保管所有本地产物。文件名摘要能发现意外变更，无法证明来源。输入上限为压缩后 32 MB、解压后 96 MB。
 
 第一次正式回放应先[登记不可变实验](../app/deploy/EXPERIMENT-MANAGEMENT-2026-12-16.md)。固定当前代码提交、数据集清单、协议摘要、参数和输出。登记时将上述 Python 命令的输入目录写为 `{dataset}`，输出写为 `{output_dir}/results`，附加 `--fixed-name`。登记的输出映射包括 `sources.json.gz`、下列七个 CSV 和 `SHA256SUMS`，路径为 `results/` 加各自文件名。完成 `run`、`reproduce`、`verify --inventory` 后，只复制经核验的压缩报告到工作目录，按压缩文件摘要补上文件名。原快照保持不变。
 

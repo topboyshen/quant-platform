@@ -24,7 +24,7 @@ cd "$ROOT/app/frontend"
 npm run export:costs -- "$LOCAL"/history-01/costs-*.json.gz "$LOCAL/full-cost-01.html"
 ```
 
-可直接打开 HTML，或在本机应用“研究 → 全成本”选择 `costs-<sha256>.json.gz`。浏览器核对摘要与金额，压缩后最大 32 MB，解压后最大 96 MB。页面仅在内存中处理数据。HTML 包含所选文件的副本。所有输入、报告及回执留在仓库之外，避免公开个人路径、账目和研究数据。文件名摘要用于发现意外改动，来源需独立确认。
+可直接打开 HTML，或在本机应用“研究 → 更多研究 → 全成本”选择 `costs-<sha256>.json.gz`。浏览器核对摘要与金额，压缩后最大 32 MB，解压后最大 96 MB。页面仅在内存中处理数据。HTML 包含所选文件的副本。所有输入、报告及回执留在仓库之外，避免公开个人路径、账目和研究数据。文件名摘要用于发现意外改动，来源需独立确认。
 
 正式历史回放先按[实验管理](../app/deploy/EXPERIMENT-MANAGEMENT-2026-12-16.md)登记版本、协议摘要、参数和数据清单。使用 `{dataset}`、`{output_dir}/results` 和 `--fixed-name`。登记输出为该目录下的 `costs.json.gz`、`SHA256SUMS` 和下面九份 CSV。完成 `run`、`reproduce`、`verify --inventory` 后，只给核验过的报告副本补上文件摘要。实验库原件不改名。额外凭证和自填费率复算另存，单独保留其摘要，不能覆盖原登记。
 

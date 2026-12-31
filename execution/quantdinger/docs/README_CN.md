@@ -1,6 +1,6 @@
 <div align="center">
   <a href="https://github.com/brokermr810/QuantDinger">
-    <img src="screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
+    <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
   </a>
 
   <h1>QuantDinger</h1>
@@ -150,12 +150,12 @@ QuantDinger 是**可自托管、本地优先**的量化基础设施层——不�
 ---
 
 <div align="center">
-  <img src="screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger 快速演示：安装、登录、图表、AI 分析与策略工作流" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger 快速演示：安装、登录、图表、AI 分析与策略工作流" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
   <p><sub><em>从零到跑通——图表、AI 研究与策略工作流，几分钟搞定。</em></sub></p>
 </div>
 
 <div align="center">
-  <img src="screenshots/architecture.png" alt="QuantDinger 系统架构：行情数据 → 指标 / 信号 / 策略 / 回测 / AI 分析 → 执行，闭环量化工作流（想法 → 指标 → 策略 → 回测 → 优化 → 执行 → 监控）" width="960">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/architecture.png" alt="QuantDinger 系统架构：行情数据 → 指标 / 信号 / 策略 / 回测 / AI 分析 → 执行，闭环量化工作流（想法 → 指标 → 策略 → 回测 → 优化 → 执行 → 监控）" width="960">
   <p><sub><em>闭环：<strong>AI 研究 → 策略代码 → 回测 → 模拟/实盘执行 → 监控</strong>——行情进，审计订单出。</em></sub></p>
 </div>
 
@@ -234,7 +234,7 @@ QuantDinger 自带 **Agent Gateway**（`/api/agent/v1`）和已发布到 PyPI �
   <tr>
     <td colspan="2" align="center">
       <a href="https://www.youtube.com/watch?v=wHIvvv6fmHA">
-        <img src="screenshots/video_demo.png" alt="产品演示视频" width="80%" style="border-radius: 12px;">
+        <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/video_demo.png" alt="产品演示视频" width="80%" style="border-radius: 12px;">
       </a>
       <br/>
       <sub>
@@ -247,12 +247,12 @@ QuantDinger 自带 **Agent Gateway**（`/api/agent/v1`）和已发布到 PyPI �
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="screenshots/v31.png" alt="Indicator IDE" style="border-radius: 6px;"><br/><sub>指标 IDE、图表研究、回测与快速交易</sub></td>
-    <td width="50%" align="center"><img src="screenshots/v32.png" alt="AI Asset Analysis" style="border-radius: 6px;"><br/><sub>AI 资产分析与机会雷达</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v31.png" alt="Indicator IDE" style="border-radius: 6px;"><br/><sub>指标 IDE、图表研究、回测与快速交易</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v32.png" alt="AI Asset Analysis" style="border-radius: 6px;"><br/><sub>AI 资产分析与机会雷达</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/v33.png" alt="Trading Bots" style="border-radius: 6px;"><br/><sub>交易机器人工作台与自动化模板</sub></td>
-    <td align="center"><img src="screenshots/v34.png" alt="Strategy Live" style="border-radius: 6px;"><br/><sub>策略实盘运营、绩效与监控</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v33.png" alt="Trading Bots" style="border-radius: 6px;"><br/><sub>交易机器人工作台与自动化模板</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v34.png" alt="Strategy Live" style="border-radius: 6px;"><br/><sub>策略实盘运营、绩效与监控</sub></td>
   </tr>
 </table>
 

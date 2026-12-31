@@ -1,6 +1,6 @@
 <div align="center">
   <a href="https://github.com/brokermr810/QuantDinger">
-    <img src="screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
+    <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
   </a>
 
   <h1>QuantDinger</h1>
@@ -66,12 +66,12 @@
 > QuantDinger là **quant OS tự lưu trữ, ưu tiên cục bộ** — không phải chatbot có nút mua. Gom **nghiên cứu đa LLM**, **chiến lược Python gốc**, **backtest phía server** và **live đa broker** (10+ crypto venue, IBKR, MT5, Alpaca) trong một stack production bạn kiểm soát hoàn toàn.
 
 <div align="center">
-  <img src="screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger demo" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger demo" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
   <p><sub><em>Từ zero đến chạy được—biểu đồ, AI nghiên cứu và workflow chiến lược trong vài phút.</em></sub></p>
 </div>
 
 <div align="center">
-  <img src="screenshots/architecture.png" alt="Kiến trúc QuantDinger" width="960">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/architecture.png" alt="Kiến trúc QuantDinger" width="960">
   <p><sub><em>Vòng lặp 5 tầng: <strong>Ý tưởng → Chỉ báo → Chiến lược → Backtest → Tối ưu → Thực thi → Giám sát</strong></em></sub></p>
 </div>
 
@@ -169,18 +169,18 @@ Môi trường **AI + chiến lược Python + backtest + live** tự host. Thay
   <tr>
     <td colspan="2" align="center">
       <a href="https://www.youtube.com/watch?v=wHIvvv6fmHA">
-        <img src="screenshots/video_demo.png" alt="Video" width="80%" style="border-radius: 12px;">
+        <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/video_demo.png" alt="Video" width="80%" style="border-radius: 12px;">
       </a>
       <br/><sub><a href="https://www.youtube.com/watch?v=wHIvvv6fmHA"><strong>▶ Xem video demo</strong></a></sub>
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="screenshots/v31.png" alt="IDE" style="border-radius: 6px;"><br/><sub>IDE chỉ báo, biểu đồ, kiểm thử lùi</sub></td>
-    <td width="50%" align="center"><img src="screenshots/v32.png" alt="AI" style="border-radius: 6px;"><br/><sub>Phân tích tài sản bằng AI</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v31.png" alt="IDE" style="border-radius: 6px;"><br/><sub>IDE chỉ báo, biểu đồ, kiểm thử lùi</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v32.png" alt="AI" style="border-radius: 6px;"><br/><sub>Phân tích tài sản bằng AI</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/v33.png" alt="Bots" style="border-radius: 6px;"><br/><sub>Bot giao dịch</sub></td>
-    <td align="center"><img src="screenshots/v34.png" alt="Live" style="border-radius: 6px;"><br/><sub>Chiến lược thực &amp; hiệu suất</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v33.png" alt="Bots" style="border-radius: 6px;"><br/><sub>Bot giao dịch</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v34.png" alt="Live" style="border-radius: 6px;"><br/><sub>Chiến lược thực &amp; hiệu suất</sub></td>
   </tr>
 </table>
 

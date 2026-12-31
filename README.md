@@ -10,7 +10,7 @@ The nnG8 platform collects market data, evaluates signals, reconciles research r
 |---|---|
 | Change an API or page | [FastAPI](app/backend/qp/api/) · [Vue routes](app/frontend/src/router.ts) · [Tests](app/backend/tests/) |
 | Trace a scheduled job | [Timeline](ARCHITECTURE.md#4-production-daily-timeline-scheduled-cst) · [Job registry](app/backend/qp/jobs/registry.py) · [Upstream checks](app/deploy/JOB-GATES.md) |
-| Reproduce research | [Protocols, scripts and snapshots](research/README.md) · [Observation provenance](app/deploy/NATURAL-OBSERVATION-PROVENANCE-2026-12-18.md) |
+| Reproduce research | [Protocols, scripts and snapshots](research/README.md) · [On-demand reconciliation](app/deploy/CONTINUOUS-DUAL-ENGINE-RECONCILIATION-2026-12-16.md) |
 | Inspect simulated account statements | [Offline monthly statements, withdrawal scenarios and local reconciliation](research/PERSONAL-ACCOUNT.md) |
 | Verify return sources | [Matched risk, costs, drawdowns and forward evidence](research/RETURN-SOURCES-GUIDE.md) |
 | Review personal costs | [Cash replicas, low-turnover control, dated expenses and local reports](research/FULL-COST-GUIDE.md) |

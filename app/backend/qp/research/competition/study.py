@@ -11,7 +11,6 @@ from qp.research import patience
 from qp.research.industry import BANDS, GROUPS
 from qp.research.industry.panel import build_panel
 from qp.research.industry.signals import observe
-from qp.research.leaders.__main__ import cell
 from qp.research.leaders.signals import Sample, sample
 from qp.research.leaders.tape import Tape
 from qp.research.patience.outcomes import score
@@ -22,6 +21,7 @@ from qp.research.precursor.study import Study, identities
 from qp.research.rebound.signals import confirm, freeze, openings
 from qp.research.return_sources.diagnostics import BLOCK, DRAWS, SEED
 from qp.research.rotation import signals as previous
+from qp.research.study_report import cell
 from qp.research.trend.signals import digest
 
 from . import BOOKS, CASES, FORMAT, LINKED, PROTOCOL

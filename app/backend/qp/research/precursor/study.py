@@ -17,7 +17,6 @@ from qp.research.full_cost.economics import amounts
 from qp.research.industry import BANDS, GROUPS
 from qp.research.industry.panel import build_panel
 from qp.research.industry.signals import observe
-from qp.research.leaders.__main__ import cell
 from qp.research.leaders.inference import bridge, costs
 from qp.research.leaders.signals import Event, Sample, allocate, sample
 from qp.research.leaders.tape import Tape
@@ -30,6 +29,7 @@ from qp.research.return_sources.diagnostics import BLOCK, DRAWS, SEED
 from qp.research.rotation import signals as previous
 from qp.research.rotation.exposure import explain, legs, match
 from qp.research.rotation.portfolio import Ledger
+from qp.research.study_report import cell
 from qp.research.trend.signals import digest
 
 from . import BOOKS, CASES, FORMAT, PROTOCOL

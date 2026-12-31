@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useStudyFile } from './useStudyFile'
 import { tiers, type Band, type Tier } from './industry'
-import { books, labels, money, openLeaders, pct, pp, reasons, signed, spans, titles, type Horizon, type Report } from './leaders'
+import { books, labels, money, openLeaders, pct, pp, reasons, signed, spans, titles, type Horizon } from './leaders'
 import LeadersChart from './LeadersChart.vue'
 import './leaders.css'
 
 const props = defineProps<{embedded?:File}>()
-const report = shallowRef<Report>()
-const busy=ref(false), error=ref('')
+const { report, busy, error, choose } = useStudyFile(props, openLeaders, {
+  message: '无法核对文件。请使用本机生成、文件名含完整摘要的个股研究原件。',
+  beforeShow: resetView,
+})
 const pages=['账户比较','收益集中度','逐次主线','开支与提款','研究边界']
 const page=ref(0), band=ref<Band>('recent'), tier=ref<Tier>('standard')
 const horizon=ref<Horizon>(20), scope=ref<'admitted'|'all'>('admitted')
@@ -41,32 +44,14 @@ function inspect(key:string) {
   page.value=2
 }
 watch(band,()=>{ group.value=''; focus.value='' })
-async function read(file?:File) {
-  if (busy.value || !file) return
-  report.value=undefined
-  busy.value=true
-  error.value=''
-  try {
-    const result=await openLeaders(file)
-    band.value='recent'
-    tier.value='standard'
-    horizon.value=20
-    scope.value='admitted'
-    group.value=focus.value=''
-    page.value=expense.value=0
-    report.value=result
-  } catch {
-    error.value='无法核对文件。请使用本机生成、文件名含完整摘要的个股研究原件。'
-  } finally {
-    busy.value=false
-  }
+function resetView() {
+  band.value='recent'
+  tier.value='standard'
+  horizon.value=20
+  scope.value='admitted'
+  group.value=focus.value=''
+  page.value=expense.value=0
 }
-function choose(e:globalThis.Event) {
-  const input=e.target as HTMLInputElement
-  void read(input.files?.[0])
-  input.value=''
-}
-onMounted(()=>{ void read(props.embedded) })
 </script>
 
 <template>

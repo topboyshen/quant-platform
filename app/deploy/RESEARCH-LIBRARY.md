@@ -1,6 +1,7 @@
 # 站点研究报告
 
 登录后点击「研究」，默认打开「下一交易日」 `/next/research/next`。
+信号账本在 `/next/research/ledger`。其余报告在「更多研究」中按账户与成本、趋势研究、研究工具分组。
 成果总览在 `/next/research/results`，组合测算在 `/next/research/combined`。
 原回测页面仍在 `/next/research`。十三个阶段沿用
 原有路由，每页的「读本机文件」保留浏览器内核验流程，支持 `?local=1`。

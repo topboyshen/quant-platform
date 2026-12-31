@@ -37,27 +37,9 @@
 
 ## 回放与查看
 
-从仓库根目录运行，先设置上述变量、一个尚不存在的 `OUT` 目录和新的 `HTML` 文件路径。直接运行时使用含摘要的报告文件名。
+按[离线复算](README.md#离线复算)设置环境变量，在仓库根目录执行 `make study STAGE=leaders`。
 
-```bash
-set -eu
-umask 077
-(
-  cd app/backend
-  python -B -m qp.research.leaders \
-    --dataset "${FROZEN:?}" --manifest-sha256 "${PIN:?}" \
-    --stocks "${STOCKS:?}" --stocks-sha256 "${STOCK_PIN:?}" \
-    --trading "${TRADING:?}" --trading-sha256 "${TRADING_PIN:?}" \
-    --signal-root "${INDUSTRY_ROOT:?}" --out "${OUT:?}"
-)
-(cd "$OUT" && sha256sum -c SHA256SUMS)
-(
-  cd app/frontend
-  npm run export:leaders -- "$OUT"/leaders-*.json.gz "${HTML:?}"
-)
-```
-
-如使用登记模式，保持 `leaders.json.gz` 和原清单只读，另复制为 `leaders-<压缩文件的完整 SHA-256>.json.gz` 供查看器使用。“研究 → 个股强度”可导入同一文件。独立 HTML 内嵌数据并禁用外部连接。查看器会核对摘要、协议、时段、名单、盈亏、归因与决策摘要。只打开可信来源生成的 HTML。摘要本身不能证明签发者身份。
+如使用登记模式，保持 `leaders.json.gz` 和原清单只读，另复制为 `leaders-<压缩文件的完整 SHA-256>.json.gz` 供查看器使用。“研究 → 更多研究 → 个股强度”可导入同一文件。独立 HTML 内嵌数据并禁用外部连接。查看器会核对摘要、协议、时段、名单、盈亏、归因与决策摘要。只打开可信来源生成的 HTML。摘要本身不能证明签发者身份。
 
 ## 复核顺序
 

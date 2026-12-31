@@ -1,6 +1,6 @@
 <div align="center">
   <a href="https://github.com/brokermr810/QuantDinger">
-    <img src="screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
+    <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
   </a>
 
   <h1>QuantDinger</h1>
@@ -66,12 +66,12 @@
 > QuantDinger เป็น **quant OS แบบ self-hosted และเน้นโลคัล** — ไม่ใช่แชทบอทที่มีปุ่มซื้อ รวม **มัลติ LLM วิจัย** **กลยุทธ์ Python เนทีฟ** **แบ็คเทสต์ฝั่งเซิร์ฟเวอร์** และ **ไลฟ์หลายโบรกเกอร์** (10+ crypto venue, IBKR, MT5, Alpaca) ในสแต็กระดับ production ที่คุณควบคุมได้ทั้งหมด
 
 <div align="center">
-  <img src="screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger demo" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger demo" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
   <p><sub><em>จากศูนย์ถึงรันได้—กราฟ AI วิจัย และเวิร์กโฟลว์กลยุทธ์ในไม่กี่นาที</em></sub></p>
 </div>
 
 <div align="center">
-  <img src="screenshots/architecture.png" alt="สถาปัตยกรรม QuantDinger" width="960">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/architecture.png" alt="สถาปัตยกรรม QuantDinger" width="960">
   <p><sub><em>ลูปปิด 5 ชั้น: <strong>ไอเดีย → อินดิเคเตอร์ → กลยุทธ์ → แบ็คเทสต์ → ปรับแต่ง → ดำเนินการ → มอนิเตอร์</strong></em></sub></p>
 </div>
 
@@ -169,18 +169,18 @@ docker-compose up -d --build
   <tr>
     <td colspan="2" align="center">
       <a href="https://www.youtube.com/watch?v=wHIvvv6fmHA">
-        <img src="screenshots/video_demo.png" alt="วิดีโอ" width="80%" style="border-radius: 12px;">
+        <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/video_demo.png" alt="วิดีโอ" width="80%" style="border-radius: 12px;">
       </a>
       <br/><sub><a href="https://www.youtube.com/watch?v=wHIvvv6fmHA"><strong>▶ ดูวิดีโอสาธิต</strong></a></sub>
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="screenshots/v31.png" alt="IDE" style="border-radius: 6px;"><br/><sub>IDE อินดิเคเตอร์ กราฟ การทดสอบย้อนหลัง</sub></td>
-    <td width="50%" align="center"><img src="screenshots/v32.png" alt="AI" style="border-radius: 6px;"><br/><sub>การวิเคราะห์สินทรัพย์ด้วย AI</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v31.png" alt="IDE" style="border-radius: 6px;"><br/><sub>IDE อินดิเคเตอร์ กราฟ การทดสอบย้อนหลัง</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v32.png" alt="AI" style="border-radius: 6px;"><br/><sub>การวิเคราะห์สินทรัพย์ด้วย AI</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/v33.png" alt="Bots" style="border-radius: 6px;"><br/><sub>บอทเทรด</sub></td>
-    <td align="center"><img src="screenshots/v34.png" alt="Live" style="border-radius: 6px;"><br/><sub>กลยุทธ์จริงและผลงาน</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v33.png" alt="Bots" style="border-radius: 6px;"><br/><sub>บอทเทรด</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v34.png" alt="Live" style="border-radius: 6px;"><br/><sub>กลยุทธ์จริงและผลงาน</sub></td>
   </tr>
 </table>
 

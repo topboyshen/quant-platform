@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useStudyFile } from './useStudyFile'
 import type { Band } from './industry'
 import { money, pct, pp, reasons, signed } from './leaders'
 import LeadersChart from './LeadersChart.vue'
 import { states } from './rotation'
-import { books, labels, openRestart, plans, tiers, titles, type Reference, type Report, type Tier } from './restart'
+import { books, labels, openRestart, plans, tiers, titles, type Reference, type Tier } from './restart'
 import './leaders.css'
 
 const props = defineProps<{ embedded?: File }>()
-const report = shallowRef<Report>()
-const busy = ref(false), error = ref('')
+const { report, busy, error, choose } = useStudyFile(props, openRestart, {
+  message: '文件核验失败。请在安全环境中使用本机生成、文件名含完整摘要的第六阶段原件。',
+  beforeShow: resetView,
+})
 const pages = ['识别结果', '事件复查', '账户比较', '开支与提款']
 const page = ref(0), band = ref<Band>('recent'), all = ref(false)
 const reference = ref<Reference>('W'), tier = ref<Tier>('standard'), expense = ref(0)
@@ -49,32 +52,14 @@ const trigger = computed(() => {
 watch([band, all, candidatesOnly], () => { focus.value = '' })
 watch([band, all, candidatesOnly, event, page], () => { reveal.value = false })
 
-async function read(file?: File) {
-  if (!file || busy.value) return
-  busy.value = true
-  report.value = undefined
-  error.value = ''
-  try {
-    const next = await openRestart(file)
-    page.value = expense.value = 0
-    all.value = candidatesOnly.value = reveal.value = false
-    focus.value = ''
-    band.value = 'recent'
-    tier.value = 'standard'
-    reference.value = 'W'
-    report.value = next
-  } catch {
-    error.value = '文件核验失败。请在安全环境中使用本机生成、文件名含完整摘要的第六阶段原件。'
-  } finally {
-    busy.value = false
-  }
+function resetView() {
+  page.value = expense.value = 0
+  all.value = candidatesOnly.value = reveal.value = false
+  focus.value = ''
+  band.value = 'recent'
+  tier.value = 'standard'
+  reference.value = 'W'
 }
-function choose(e: Event) {
-  const input = e.target as HTMLInputElement
-  void read(input.files?.[0])
-  input.value = ''
-}
-onMounted(() => { void read(props.embedded) })
 </script>
 
 <template>

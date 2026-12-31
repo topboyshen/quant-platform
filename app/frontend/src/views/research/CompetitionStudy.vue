@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, ref } from 'vue'
+import { useStudyFile } from './useStudyFile'
 import { type Band } from './industry'
-import { amount, openCompetition, tiers, titles, type Control, type Report, type Tier } from './competition'
+import { amount, openCompetition, tiers, titles, type Control, type Tier } from './competition'
 import CompetitionCosts from './CompetitionCosts.vue'
 import CompetitionSeats from './CompetitionSeats.vue'
 import CompetitionReview from './CompetitionReview.vue'
@@ -11,8 +12,11 @@ import './leaders.css'
 
 const props = defineProps<{ embedded?: File }>()
 const pages = ['成本与持续性', '名额竞争', '逐次决策', '八账与同额', '随机与剔除'] as const
-const report = shallowRef<Report>()
-const busy = ref(false), error = ref(''), band = ref<Band>('recent')
+const { report, busy, error, choose } = useStudyFile(props, openCompetition, {
+  message: '文件核验失败。请使用第十三阶段原件，保留带完整摘要的文件名。',
+  beforeShow: resetView,
+})
+const band = ref<Band>('recent')
 const tier = ref<Tier>('standard'), page = ref(0), focus = ref(''), nav = ref<HTMLElement>()
 const expense = ref(0), benchmark = ref<Control>('R')
 const period = computed(() => report.value?.bands[band.value])
@@ -35,31 +39,13 @@ function inspect(key: string) {
     nav.value?.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus({ preventScroll: true })
   })
 }
-async function read(file?: File) {
-  if (!file || busy.value) return
-  busy.value = true
-  report.value = undefined
-  error.value = ''
-  try {
-    const next = await openCompetition(file)
-    band.value = 'recent'
-    tier.value = 'standard'
-    page.value = expense.value = 0
-    benchmark.value = 'R'
-    focus.value = ''
-    report.value = next
-  } catch {
-    error.value = '文件核验失败。请使用第十三阶段原件，保留带完整摘要的文件名。'
-  } finally {
-    busy.value = false
-  }
+function resetView() {
+  band.value = 'recent'
+  tier.value = 'standard'
+  page.value = expense.value = 0
+  benchmark.value = 'R'
+  focus.value = ''
 }
-function choose(e: Event) {
-  const input = e.target as HTMLInputElement
-  void read(input.files?.[0])
-  input.value = ''
-}
-onMounted(() => { void read(props.embedded) })
 </script>
 
 <template>

@@ -6,14 +6,13 @@ import random
 from collections import defaultdict
 from statistics import median
 
-from qp.research.industry import BANDS
-from qp.research.leaders.__main__ import check_chain
 from qp.research.persistence.attribution import cents
 from qp.research.personal.report import Row
 from qp.research.return_sources.diagnostics import SEED
 from qp.research.rotation import portfolio
 from qp.research.rotation.exposure import explain, legs, match
 from qp.research.rotation.signals import industry
+from qp.research.study_report import check_chain, group_rows, matches_header
 from qp.research.trend.signals import digest
 
 from . import BOOKS, CASES, FORMAT, PROTOCOL
@@ -119,30 +118,9 @@ def verify_events(
 
 def verify(study: Study) -> None:
     report = study.report
-    if (
-        set(study.tables) != set(TABLES)
-        or any(x["band"] not in BANDS for rows in study.tables.values() for x in rows)
-        or report["protocol"] != PROTOCOL
-        or report["format"] != FORMAT
-        or tuple(report["books"]) != BOOKS
-        or report["historical"] is not True
-        or report["actual_expenses"] is not False
-        or report["forward_samples"] != 0
-        or report["promotion_allowed"] is not False
-        or set(report["bands"]) != set(BANDS)
-    ):
+    if not matches_header(study, TABLES, PROTOCOL, FORMAT, BOOKS):
         raise ValueError("unexpected rebound study")
-    batches: dict[tuple[str, str, str, str], list[Row]] = defaultdict(list)
-    for table, records in study.tables.items():
-        for row in records:
-            case = row.get("case", "")
-            book = row["book"] if table in ("daily", "legs", "trades", "matched", "issues", "holdings") else ""
-            omit = {"band"}
-            if case:
-                omit.add("case")
-            if book:
-                omit.add("book")
-            batches[table, row["band"], case, book].append({k: v for k, v in row.items() if k not in omit})
+    batches = group_rows(study.tables, split_positions=True)
     for name, b in report["bands"].items():
         if batches["comparisons", name, "", ""] != b["events"]:
             raise ValueError("unlinked opportunities")

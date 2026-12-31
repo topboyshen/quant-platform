@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 
-.PHONY: help docs verify backend assets frontend check
+.PHONY: help docs verify backend assets frontend check study
 
 help:
 	@printf '%s\n' \
@@ -11,6 +11,7 @@ help:
 	  'make assets    Check repository files, deployment and restore scenarios' \
 	  'make frontend  Run lint, Vitest, acceptance helpers and a production build' \
 	  'make check     Run backend, assets and frontend locally' \
+	  'make study STAGE=competition  Offline replay and HTML export (inputs in research/README.md)' \
 	  'Setup and full CI scope: app/README.md'
 
 docs:
@@ -18,6 +19,9 @@ docs:
 
 verify:
 	@$(PYTHON) app/deploy/bin/qp-verify-development
+
+study:
+	@$(PYTHON) tools/study.py
 
 backend assets:
 	$(PYTHON) tools/test_backend.py $@

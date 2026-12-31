@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { auth } from './api/client'
 import Layout from './views/Layout.vue'
 import Login from './views/Login.vue'
+import { researchRoutes } from './views/research/pages'
 
 // Route-level code splitting: every page (and ECharts) is a lazy chunk.
 
@@ -34,35 +35,7 @@ export const router = createRouter({
           ],
         },
         {
-          path: 'research', component: () => import('./views/research/ResearchLayout.vue'), children: [
-            { path: '', name: 'research-backtests', component: () => import('./views/research/Backtests.vue') },
-            { path: 'next', name: 'research-next', component: () => import('./views/research/NextSession.vue') },
-            { path: 'ledger', name: 'research-ledger', component: () => import('./views/research/SignalLedger.vue') },
-            { path: 'results', name: 'research-results', component: () => import('./views/research/ResultsOverview.vue') },
-            { path: 'combined', name: 'research-combined', component: () => import('./views/research/CombinedPlan.vue') },
-            { path: 'account', name: 'research-account', component: () => import('./views/research/PersonalAccount.vue') },
-            { path: 'sources', name: 'research-sources', component: () => import('./views/research/ReturnSources.vue') },
-            { path: 'costs', name: 'research-costs', component: () => import('./views/research/FullCost.vue') },
-            { path: 'trend', name: 'research-trend', component: () => import('./views/research/TrendStudy.vue') },
-            { path: 'industry', name: 'research-industry', component: () => import('./views/research/IndustryStudy.vue') },
-            { path: 'leaders', name: 'research-leaders', component: () => import('./views/research/LeadersStudy.vue') },
-            { path: 'persistence', name: 'research-persistence', component: () => import('./views/research/PersistenceStudy.vue') },
-            { path: 'rotation', name: 'research-rotation', component: () => import('./views/research/RotationStudy.vue') },
-            { path: 'restart', name: 'research-restart', component: () => import('./views/research/RestartStudy.vue') },
-            { path: 'precursor', name: 'research-precursor', component: () => import('./views/research/PrecursorStudy.vue') },
-            { path: 'relay', name: 'research-relay', component: () => import('./views/research/RelayStudy.vue') },
-            { path: 'horizon', name: 'research-horizon', component: () => import('./views/research/HorizonStudy.vue') },
-            { path: 'capture', name: 'research-capture', component: () => import('./views/research/CaptureStudy.vue') },
-            { path: 'rebound', name: 'research-rebound', component: () => import('./views/research/ReboundStudy.vue') },
-            { path: 'patience', name: 'research-patience', component: () => import('./views/research/PatienceStudy.vue') },
-            { path: 'competition', name: 'research-competition', component: () => import('./views/research/CompetitionStudy.vue') },
-            { path: 'ai', name: 'research-ai', component: () => import('./views/research/Ai.vue') },
-            { path: 'projects', name: 'research-projects', component: () => import('./views/research/Projects.vue') },
-            { path: 'etf-score', name: 'research-etf-score',
-              props: r => ({ job: r.query.job, initialHorizon: r.query.horizon === '5' ? 5 : 20, snapshot: r.query.snapshot,
-                missingFor: r.query.missingFor, noCompare: r.query.noCompare }),
-              component: () => import('./views/research/EtfScore.vue') },
-          ],
+          path: 'research', component: () => import('./views/research/ResearchLayout.vue'), children: researchRoutes,
         },
         {
           path: 'signals', component: () => import('./views/signals/SignalsLayout.vue'), children: [

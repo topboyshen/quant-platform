@@ -23,29 +23,9 @@
 
 ## 在本机生成
 
-在已激活项目 Python 环境、已安装前端锁定依赖的仓库根目录执行。登记运行在命令末尾加 `--fixed-name`，压缩内容相同，文件名固定为 `rotation.json.gz`。普通方式如下。
+按[离线复算](README.md#离线复算)设置环境变量，在仓库根目录执行 `make study STAGE=rotation`。
 
-```bash
-set -eu
-umask 077
-(
-  cd app/backend
-  python -B -m qp.research.rotation \
-    --dataset "${FROZEN:?}" --manifest-sha256 "${PIN:?}" \
-    --stocks "${STOCKS:?}" --stocks-sha256 "${STOCK_PIN:?}" \
-    --trading "${TRADING:?}" --trading-sha256 "${TRADING_PIN:?}" \
-    --signal-root "${INDUSTRY_ROOT:?}" --leaders-sha256 "${LEADERS_PIN:?}" \
-    --parent "${PARENT:?}" --parent-sha256 "${PARENT_PIN:?}" \
-    --trades-sha256 "${TRADES_PIN:?}" --out "${OUT:?}"
-)
-(cd "$OUT" && sha256sum -c SHA256SUMS)
-(
-  cd app/frontend
-  npm run export:rotation -- "$OUT"/rotation-*.json.gz "${HTML:?}"
-)
-```
-
-在“研究 → 退潮与回调”导入 `rotation-<完整小写摘要>.json.gz`。登记方式保留原件，另复制一份按压缩文件摘要命名供浏览器读取。文件名校验不证明签发人。只打开可信来源的本地页面。导出页含私人数据，打开后无需联网。
+在“研究 → 更多研究 → 退潮与回调”导入 `rotation-<完整小写摘要>.json.gz`。登记方式保留原件，另复制一份按压缩文件摘要命名供浏览器读取。文件名校验不证明签发人。只打开可信来源的本地页面。导出页含私人数据，打开后无需联网。
 
 ## 逐项核对
 

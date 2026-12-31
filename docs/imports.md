@@ -50,6 +50,8 @@ the scheduler or read a live account.
 - The [radar copy of QuantDinger](../signals/trading-radar/QuantDinger/) and the
   [execution copy](../execution/quantdinger/) came from different snapshots.
   Keep their distinct code, licenses and attribution files together in each tree.
+  Both sets of guides use [one copy of the identical screenshots](../signals/trading-radar/QuantDinger/docs/screenshots/).
+  When reading the execution snapshot outside this repository, keep that path alongside it for the images to render.
 - Read the local instructions in [trading-radar](../signals/trading-radar/AGENTS.md) and
   [astock](../research/astock/AGENTS.md) before working there.
 - The [archive policy](../archive/README.md) documents retirement evidence and path retention.

@@ -1,6 +1,6 @@
 <div align="center" dir="rtl">
   <a href="https://github.com/brokermr810/QuantDinger">
-    <img src="screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
+    <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
   </a>
 
   <h1>QuantDinger</h1>
@@ -70,12 +70,12 @@
 </div>
 
 <div align="center">
-  <img src="screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger demo" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger demo" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
   <p dir="rtl"><sub><em>من الصفر إلى التشغيل—رسوم، بحث AI، وسير عمل الاستراتيجية في دقائق.</em></sub></p>
 </div>
 
 <div align="center">
-  <img src="screenshots/architecture.png" alt="بنية QuantDinger" width="960">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/architecture.png" alt="بنية QuantDinger" width="960">
   <p dir="rtl"><sub><em>حلقة مغلقة من 5 طبقات: <strong>فكرة → مؤشر → استراتيجية → اختبار رجعي → تحسين → تنفيذ → مراقبة</strong></em></sub></p>
 </div>
 
@@ -191,18 +191,18 @@ docker-compose up -d --build
   <tr>
     <td colspan="2" align="center">
       <a href="https://www.youtube.com/watch?v=wHIvvv6fmHA">
-        <img src="screenshots/video_demo.png" alt="فيديو" width="80%" style="border-radius: 12px;">
+        <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/video_demo.png" alt="فيديو" width="80%" style="border-radius: 12px;">
       </a>
       <br/><sub><a href="https://www.youtube.com/watch?v=wHIvvv6fmHA"><strong>▶ مشاهدة العرض</strong></a></sub>
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="screenshots/v31.png" alt="IDE" style="border-radius: 6px;"><br/><sub>IDE للمؤشرات، الرسوم، الاختبار الرجعي</sub></td>
-    <td width="50%" align="center"><img src="screenshots/v32.png" alt="AI" style="border-radius: 6px;"><br/><sub>تحليل الأصول بالذكاء الاصطناعي</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v31.png" alt="IDE" style="border-radius: 6px;"><br/><sub>IDE للمؤشرات، الرسوم، الاختبار الرجعي</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v32.png" alt="AI" style="border-radius: 6px;"><br/><sub>تحليل الأصول بالذكاء الاصطناعي</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/v33.png" alt="Bots" style="border-radius: 6px;"><br/><sub>بوتات التداول</sub></td>
-    <td align="center"><img src="screenshots/v34.png" alt="Live" style="border-radius: 6px;"><br/><sub>استراتيجيات مباشرة والأداء</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v33.png" alt="Bots" style="border-radius: 6px;"><br/><sub>بوتات التداول</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v34.png" alt="Live" style="border-radius: 6px;"><br/><sub>استراتيجيات مباشرة والأداء</sub></td>
   </tr>
 </table>
 

@@ -6,9 +6,8 @@ import math
 from collections import defaultdict
 from statistics import fmean, median
 
-from qp.research.industry import BANDS
-from qp.research.leaders.__main__ import check_chain
 from qp.research.personal.report import Row
+from qp.research.study_report import check_chain, matches_header
 from qp.research.trend.signals import digest
 
 from . import BOOKS, CASES, FORMAT, HORIZONS, MIN_PEERS, PROTOCOL, REVIEW, portfolio
@@ -181,18 +180,7 @@ def validate_evidence(b: Row, scheduled: list[Row]) -> None:
 
 def verify(study: Study) -> None:
     report = study.report
-    if (
-        set(study.tables) != set(TABLES)
-        or any(x["band"] not in BANDS for rows in study.tables.values() for x in rows)
-        or report["protocol"] != PROTOCOL
-        or report["format"] != FORMAT
-        or tuple(report["books"]) != BOOKS
-        or report["historical"] is not True
-        or report["actual_expenses"] is not False
-        or report["forward_samples"] != 0
-        or report["promotion_allowed"] is not False
-        or set(report["bands"]) != set(BANDS)
-    ):
+    if not matches_header(study, TABLES, PROTOCOL, FORMAT, BOOKS):
         raise ValueError("unexpected study")
     daily: dict[tuple[str, str, str], list[Row]] = defaultdict(list)
     seats: dict[tuple[str, str], list[Row]] = defaultdict(list)

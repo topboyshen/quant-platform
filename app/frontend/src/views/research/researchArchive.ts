@@ -1,5 +1,9 @@
+import type reports from './reportPages.json'
+
+type ReportPrefix = keyof typeof reports.accounts | keyof typeof reports.studies
+
 // Local-only archive. A name digest detects corruption, not the identity of the sender.
-export async function archive(file: File, prefix: 'personal' | 'sources' | 'costs' | 'trend' | 'industry' | 'leaders' | 'persistence' | 'rotation' | 'restart' | 'precursor' | 'relay' | 'horizon' | 'capture' | 'rebound' | 'patience' | 'competition') {
+export async function archive(file: File, prefix: ReportPrefix) {
   function check(ok: boolean) {
     if (!ok) throw new Error('文件摘要或大小不符合要求。')
   }
