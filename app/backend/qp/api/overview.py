@@ -588,18 +588,23 @@ def _reports_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]
         gaps.append("etf_notification_failed")
     latest_report = session.scalar(select(func.max(Report.business_date)))
     report_count = session.scalar(select(func.count()).select_from(Report)) or 0
-    return _module(
+    summary = "日报尚未完成" if due else "今日日报尚未到点"
+    if daily:
+        if daily["mode"] != "live":
+            summary = "日报为模拟记录"
+        else:
+            summary = {
+                "sent": "日报已发送",
+                "sending": "日报发送中",
+                "pending": "日报等待发送",
+                "failed": "日报发送失败",
+            }.get(daily["status"], "日报尚未完成")
+    result = _module(
         True,
         status,
         deadline=DEADLINES["reports"],
         actual_at=daily.get("processed_at") if daily else None,
-        summary=(
-            "日报已发送"
-            if daily and daily["mode"] == "live" and daily["status"] == "sent"
-            else "日报尚未完成"
-            if due
-            else "今日日报尚未到点"
-        ),
+        summary=summary,
         metrics={
             "business_date": day.isoformat(),
             "daily": daily,
@@ -617,6 +622,10 @@ def _reports_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]
             "etf_outbox_id": etf["id"] if etf else daily["id"] if daily and combined else None,
         },
     )
+    # Messages may already be sent before the delivery check is due.
+    if not due:
+        result["status_label"] = "未到核对时间"
+    return result
 
 
 def _ops_module(session: Session, day: dt.date, now: dt.datetime) -> dict[str, Any]:

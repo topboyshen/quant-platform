@@ -283,10 +283,17 @@ def test_daily_evidence_is_scoped_to_current_outbox_without_archive(engine, clie
         denied = _get(client, engine, ["market:read"])
         assert denied["modules"]["reports"] == {"available": False, "required_scope": "reports:read"}
         assert "outbox_id" not in str(denied)
-        if not state:
-            monkeypatch.setattr("qp.api.overview._now", lambda: NOW.replace(hour=17, minute=39))
-            before = _get(client, engine, ["reports:read"])["modules"]["reports"]
-            assert before["status"] == "pending" and not before["gaps"]
+        monkeypatch.setattr("qp.api.overview._now", lambda: NOW.replace(hour=17, minute=39))
+        before = _get(client, engine, ["reports:read"])["modules"]["reports"]
+        assert before["status"] == "pending" and not before["gaps"]
+        assert before["status_label"] == "未到核对时间"
+        expected_summary = {
+            "sent": "日报已发送",
+            "pending": "日报等待发送",
+            "failed": "日报发送失败",
+            None: "今日日报尚未到点",
+        }[state]
+        assert before["summary"] == expected_summary
     finally:
         cleanup(engine)
 
