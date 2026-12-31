@@ -28,14 +28,24 @@ const asset = ref<'all' | 'stock' | 'etf'>('all')
 const search = ref(''), limit = ref(20)
 watch([search, filter, asset], () => { limit.value = 20 })
 const first = computed(() => new Map(result.value?.rows.filter(r => r.state !== 'repeat').map(r => [r.event_id, r])))
-const entries = computed(() => {
+const matching = computed(() => {
   const term = search.value.trim().toLowerCase()
   return result.value?.rows.filter(r =>
     (asset.value === 'all' || (r.asset ?? 'etf') === asset.value) &&
-    (filter.value === 'all' || (filter.value === 'new' ? r.state !== 'repeat' : r.state === filter.value)) &&
     (!term || r.name.toLowerCase().includes(term) || r.event_id.toLowerCase().includes(term))
   ) ?? []
 })
+const matchingCounts = computed(() => {
+  const counts = { new: 0, repeat: 0, pending: 0, unfilled: 0, holding: 0, settled: 0, unknown: 0 }
+  for (const row of matching.value) {
+    counts[row.state]++
+    if (row.state !== 'repeat') counts.new++
+  }
+  return counts
+})
+const entries = computed(() => filter.value === 'all' ? matching.value : matching.value.filter(r =>
+  filter.value === 'new' ? r.state !== 'repeat' : r.state === filter.value
+))
 const cash = ref(''), time = ref('')
 const extra = computed(() => [cash.value, time.value].every(s => /^\d{1,8}(\.\d{1,2})?$/.test(s))
   ? Number(cash.value) + Number(time.value) : null)
@@ -104,11 +114,11 @@ onMounted(() => {
         <section class="pub-panel">
           <h2>这笔账怎么算？</h2>
           <p v-if="rules.reserve_from">从 {{ rules.reserve_from }} 收盘信号起，个股预留 9 万元，ETF 上限 21 万元。两类共用现金和盈亏。持仓含费成本和暂留资金占用额度，市值涨跌不改变额度。</p>
-          <p>ETF 每单预算 {{ money(rules.notional) }} 元。<span v-if="rules.stock">个股单笔上限 {{ money(rules.stock.notional) }} 元，合计最多 {{ money(rules.stock.limit) }} 元，同股不加仓。</span>收盘卖出款不能用于当天开盘。</p>
+          <p>ETF 新单预算 {{ money(rules.notional) }} 元。<span v-if="rules.etf_max_positions">最多 {{ rules.etf_max_positions }} 笔，含已暂留资金的订单。此前的信号沿用每笔 10 万元预算。</span><span v-if="rules.stock">个股单笔上限 {{ money(rules.stock.notional) }} 元，合计最多 {{ money(rules.stock.limit) }} 元，同股不加仓。</span>收盘卖出款不能用于当天开盘。</p>
           <p v-if="result.stock_feed">个股资料 · {{ result.stock_feed.day }} {{ result.stock_feed.message }}</p>
           <details>
             <summary>交易规则和数据覆盖</summary>
-            <p v-if="rules.reserve_from">ETF 可用额取剩余额度与扣除个股预留后现金的较小值。开盘前按完整预算预分配，开盘时按整手含费实付核对。原有超限持仓按原计划退出。</p>
+            <p v-if="rules.reserve_from"><span v-if="rules.etf_max_positions">满 3 笔时 ETF 可用额为零，未满时</span><span v-else>ETF 可用额</span>取剩余额度与扣除个股预留后现金的较小值。开盘前按完整预算预分配，开盘时按整手含费实付核对。原有超限持仓按原计划退出。</p>
             <p>同次决策只尝试一笔买入。按下一交易日开盘、持有第 {{ rules.horizon }} 个交易日收盘模拟。一手 {{ rules.lot_size }} 份或股。买卖各收佣金 {{ rules.commission_rate * 100 }}%，最低 {{ rules.min_commission }} 元。</p>
             <p>ETF 按代码、类型和数据日排队，现金不足时不缩单、不借款。卖出印花税 {{ rules.stamp_duty_rate * 100 }}%，每边滑点 {{ rules.slippage_rate * 100 }}%。按原值计算后显示到分。</p>
             <p v-if="rules.stock">个股取各强势行业首名。可用现金与个股剩余额度均须覆盖整笔预算。按原价金额计算，每边过户费 {{ rules.stock.transfer_rate * 100 }}%、滑点 {{ rules.stock.slippage_rate * 100 }}%，卖出收印花税 {{ rules.stock.stamp_duty_rate * 100 }}%。各项分别四舍五入到分。</p>
@@ -141,15 +151,15 @@ onMounted(() => {
           <input v-model="search" type="search" aria-label="筛选明细" placeholder="代码、名称或事件编号">
         </div>
         <div class="pub-options" role="group" aria-label="按信号或成交状态筛选">
-          <button :aria-pressed="filter === 'all'" @click="filter = 'all'">全部 {{ result.rows.length }}</button>
+          <button :aria-pressed="filter === 'all'" @click="filter = 'all'">全部 {{ matching.length }}</button>
           <button v-for="(label, key) in states" :key="key" :aria-pressed="filter === key" :data-filter="key"
-            @click="filter = key">{{ label }} {{ result.counts[key] }}</button>
+            @click="filter = key">{{ label }} {{ matchingCounts[key] }}</button>
         </div>
         <p>每条信号首次出现时算新增，之后按成交状态分类。点开一笔查看信号来源、现金和费用。</p>
         <p v-if="!entries.length" role="status">{{ result.rows.length ? '没有符合筛选条件的记录。' : '暂无可列出的信号。' }}</p>
         <div v-else>
           <LedgerLine v-for="r in entries.slice(0, limit)" :key="r.run_id + ':' + r.event_id"
-            :row="r" :origin="first.get(r.event_id)!" :show-plan="account.complete && !warning" />
+            :row="r" :origin="first.get(r.event_id)!" :rules="rules" :show-plan="account.complete && !warning" />
         </div>
         <button v-if="entries.length > limit" @click="limit += 20">继续查看（还剩 {{ entries.length - limit }} 条）</button>
       </section>

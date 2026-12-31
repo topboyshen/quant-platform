@@ -210,6 +210,29 @@ it('shows stock tax, cost and net exactly once, without manufacturing a benchmar
   expect(() => readLedger(l)).toThrow()
 })
 
+it('keeps detail counts in sync with the selected asset and search without changing the whole account', async () => {
+  vi.mocked(api).mockResolvedValueOnce(ledger())
+  const book = mount(SignalLedger, { global })
+  await flushPromises()
+  const check = (n: number) => {
+    expect(book.get('.records .pub-options button').text()).toBe('全部 ' + n)
+    expect(book.get('[data-filter="new"]').text()).toBe('新增 ' + n)
+    expect(book.get('[data-filter="pending"]').text()).toBe('待开盘 ' + n)
+    expect(book.findAll('.entry')).toHaveLength(n)
+    expect(book.get('.activity').text()).toContain('本期 6 条提醒')
+  }
+  check(6)
+  await book.get('select').setValue('etf')
+  check(2)
+  await book.get('[data-filter="pending"]').trigger('click')
+  await book.get('[aria-label="筛选明细"]').setValue('510300')
+  check(1)
+  await book.get('select').setValue('stock')
+  check(0)
+  await book.get('[aria-label="筛选明细"]').setValue('')
+  check(4)
+})
+
 function protect(l: Ledger, etf_used: number, etf_available: number, stock_available: number) {
   Object.assign(l.rules, { etf_limit: 210000, reserve_from: day })
   Object.assign(l.account, { etf_used, etf_available, stock_available })
@@ -328,5 +351,100 @@ it('protects the remaining stock reserve after entry and makes the shared accoun
     stock_available: 90000, etf_available: 209909.52 })
   expect(readLedger(l)).toBe(l)
   l.account.etf_available = 210000
+  expect(() => readLedger(l)).toThrow()
+})
+
+function slots(l: Ledger, used: number) {
+  Object.assign(l.rules, { notional: 70000, etf_max_positions: 3 })
+  l.account.etf_slots_used = used
+  return l
+}
+
+it('previews three 70,000 ETF orders without taking slots from cash or stocks', async () => {
+  const l = slots(protect(ledger(), 0, 210000, 90000), 0)
+  for (const r of l.rows) if (r.asset !== 'stock') r.planned = 70000
+  l.rows.push(pending('510900', 0, 70000), { ...pending('510999', 0, 0), source_reason: 'etf_slots', reason: 'ETF 已占满 3 笔' })
+  l.counts.new = l.counts.pending = 8
+  expect(readLedger(l)).toBe(l)
+  expect(allocation(brief(l), l)).toContain('ETF 210,000.00 元，个股 90,000.00 元，预计剩余 0.00 元。预计占用 ETF 3 / 3 笔')
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')))
+  vi.mocked(api).mockImplementation(async path => path.endsWith('?center=1') ? brief(l) : l)
+  const center = mount(DecisionCenter, { global })
+  await flushPromises()
+  expect(center.get('.funds').text()).toContain('已用 0 / 3 笔')
+  expect(center.get('.today').text()).toContain('预计占用 ETF 3 / 3 笔')
+  for (const damage of [
+    (x: Ledger) => delete x.account.etf_slots_used,
+    (x: Ledger) => delete x.rules.etf_max_positions,
+    (x: Ledger) => x.rules.etf_max_positions = 4,
+    (x: Ledger) => x.rules.notional = 100000,
+    (x: Ledger) => x.rows[6].source_reason = 'etf_slots',
+    (x: Ledger) => x.rows[7].planned = 70000,
+    (x: Ledger) => x.account.etf_slots_used = 3,
+  ]) {
+    const changed = structuredClone(l)
+    damage(changed)
+    expect(() => readLedger(changed)).toThrow()
+  }
+})
+
+it('keeps the original 100,000 budget if the signal predates the cutoff, even when the fill comes later', async () => {
+  const l = slots(threeEtfs('2026-12-30'), 3)
+  expect(readLedger(l)).toBe(l)
+  expect(() => readLedger(slots(threeEtfs(day), 3))).toThrow()
+  vi.mocked(api).mockResolvedValueOnce(l)
+  const book = mount(SignalLedger, { global })
+  await flushPromises()
+  expect(book.get('.funds').text()).toContain('已用 3 / 3 笔')
+  expect(book.get('.funds').text()).toContain('3 笔旧单沿用 10 万元预算')
+  expect(book.get('.trace').text()).toContain('首次 ETF 信号预算 100,000.00 元')
+})
+
+const cost = 69055.21035
+function fundedEtfs() {
+  const l = slots(threeEtfs(day), 3)
+  l.rows.forEach((r, i) => {
+    r.buy = { price: 10, shares: 6900, fill: 10.005, amount: 69034.5, slippage: 34.5, fee: 20.71035 }
+    r.cash_before = 300000 - i * cost
+    r.cash_after_buy = r.cash_before - cost
+  })
+  Object.assign(l.account, { open_cost: 3 * cost, cash: 300000 - 3 * cost, stock_available: 90000, etf_used: 3 * cost })
+  return l
+}
+
+it('a third funded or reserved entry closes the ETF allowance despite spare budget', () => {
+  const l = fundedEtfs()
+  for (const unknown of [false, true]) {
+    if (unknown) {
+      Object.assign(l.rows[2], { buy: null, state: 'unknown', reserved: 70000, cash_after_buy: null })
+      Object.assign(l.counts, { holding: 2, unknown: 1 })
+      Object.assign(l.account, { cash: 230000 - 2 * cost, reserved: 70000, open_cost: 2 * cost,
+        complete: false, etf_used: 2 * cost + 70000 })
+    }
+    expect(readLedger(l)).toBe(l)
+    l.account.etf_available = 210000 - l.account.etf_used!
+    expect(() => readLedger(l)).toThrow()
+    l.account.etf_available = 0
+    l.account.etf_slots_used = 2
+    expect(() => readLedger(l)).toThrow()
+    l.account.etf_slots_used = 3
+  }
+})
+
+it('releases the slot on sale and uses the original order size for the ETF benchmark', () => {
+  const l = fundedEtfs(), r = l.rows[0]
+  const sell = { price: 10, shares: 6900, fill: 9.995, amount: 68965.5, slippage: 34.5, fee: 20.68965 }
+  l.rows = [r]
+  l.as_of = exit + 'T18:00:00+08:00'
+  Object.assign(r, { state: 'settled', sell, cash_after_exit: 299889.6, exit_date: exit, net: -110.4, gross: 0,
+    fees: 41.4, slippage: 69, excess: 0, benchmark: { code: '510300', buy: r.buy, sell, net: -110.4 } })
+  Object.assign(l.counts, { new: 1, holding: 0, settled: 1 })
+  Object.assign(l.account, { cash: 299889.6, open_cost: 0, fees: 41.4, slippage: 69, net: -110.4, matched: 1,
+    benchmark_net: -110.4, excess: 0, etf_used: 0, etf_available: 209889.6, etf_slots_used: 0 })
+  expect(readLedger(l)).toBe(l)
+  r.benchmark = { code: '510300', buy: threeEtfs(day).rows[0].buy!, net: -158.4,
+    sell: { price: 10, shares: 9900, fill: 9.995, amount: 98950.5, slippage: 49.5, fee: 29.68515 } }
+  l.account.benchmark_net = -158.4
+  l.account.excess = r.excess = 48
   expect(() => readLedger(l)).toThrow()
 })

@@ -1,4 +1,6 @@
+import { mount } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
+import TradeCosts from './TradeCosts.vue'
 import { roundTrip } from './tradeCosts'
 
 function ready(...args: Parameters<typeof roundTrip>) {
@@ -8,6 +10,17 @@ function ready(...args: Parameters<typeof roundTrip>) {
 }
 
 describe('one simulated ETF trade', () => {
+  it('defaults to the new 70,000 budget, allows old orders and resets to the new size', async () => {
+    const view = mount(TradeCosts)
+    expect(view.get('input').element.value).toBe('70000')
+    expect(view.text()).toContain('69,900 份')
+    expect(view.text()).toContain('亏 111.84 元')
+    await view.get('input').setValue('100000')
+    expect(view.text()).toContain('亏 159.84 元')
+    await view.get('button').trigger('click')
+    expect(view.get('input').element.value).toBe('70000')
+    view.unmount()
+  })
   it('matches the funded ledger including slippage, both commissions and cash left over', () => {
     const v = ready('100000', '1.000', '0')
     expect(v.shares).toBe(99900)

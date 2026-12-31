@@ -3,10 +3,11 @@ import { computed, ref } from 'vue'
 import { roundTrip } from './tradeCosts'
 import { money } from './resultLibrary'
 
-const budget = ref('100000'), price = ref('1.000'), extra = ref('0')
+const defaultBudget = '70000'
+const budget = ref(defaultBudget), price = ref('1.000'), extra = ref('0')
 const estimate = computed(() => roundTrip(budget.value, price.value, extra.value))
 function reset() {
-  budget.value = '100000'
+  budget.value = defaultBudget
   price.value = '1.000'
   extra.value = '0'
 }
@@ -20,7 +21,7 @@ function reset() {
     </div>
     <div aria-live="polite">
       <template v-if="estimate.state === 'ready'">
-        <p>按下方假设，价格不动也要付出 <b>{{ money(estimate.tradingCost) }} 元</b>交易成本。
+        <p>按下方假设买入 {{ estimate.shares.toLocaleString('zh-CN') }} 份，价格不动也要付出 <b>{{ money(estimate.tradingCost) }} 元</b>交易成本。
           {{ estimate.extra ? '再算上个人开支' : '暂不计个人开支' }}，涨幅约需
           <b class="threshold">{{ estimate.requiredPct.toFixed(4) }}%</b> 才能保本。</p>
         <div class="examples">
@@ -39,7 +40,7 @@ function reset() {
       <label>本次个人开支（元）<input v-model="extra" inputmode="decimal" autocomplete="off"></label>
       <button type="button" @click="reset">恢复示例</button>
     </div>
-    <p class="pub-caption">默认用 10 万元和 1 元假设价演示，金额和价格由你修改。个人开支填分摊到这一笔的现金和时间成本。输入只在当前页面计算。</p>
+    <p class="pub-caption">按 ETF 新单预算 7 万元和 1 元假设价演示。核对旧单时可改为 10 万元。个人开支填分摊到这一笔的现金和时间成本。试算只在本页进行，不改账户额度和持仓。</p>
     <details>
       <summary>费用怎么算？</summary>
       <p>按系统 ETF 模拟口径，买卖各计万分之三佣金，单边最低 5 元，各计万分之五滑点，模拟印花税为零。按 100 份一手计入买入费用后取可买整手，剩余现金不计息。个人开支另扣一次。</p>

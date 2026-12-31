@@ -93,7 +93,11 @@ onBeforeUnmount(() => request?.abort())
       <router-link to="/signals">查看运行记录 →</router-link>
     </section>
     <section v-if="ready" class="pub-panel">
-      <div class="pub-row"><h2>ETF 信号 · 每笔上限 10 万元</h2><router-link to="/research/next">试算 ETF 费用和保本涨幅 →</router-link></div>
+      <div class="pub-row">
+        <h2>ETF 信号<template v-if="matched"> · {{ matched.rules.etf_max_positions ? '新单每笔 7 万元，最多 3 笔' : '每笔上限 10 万元' }}</template></h2>
+        <router-link to="/research/next">试算 ETF 费用和保本涨幅 →</router-link>
+      </div>
+      <p v-if="matched?.rules.etf_max_positions && ready.close_day < matched.rules.reserve_from!">本批信号早于 {{ matched.rules.reserve_from }}，原始预算仍为每笔 10 万元。</p>
       <p v-if="!signals.length">本批次没有放行的 ETF 信号。</p>
       <div v-for="s in signals" :key="[s.code, s.kind, s.source].join('/')" class="signal">
         <span><b>{{ s.name }}</b> {{ s.code }}</span>
@@ -118,6 +122,7 @@ onBeforeUnmount(() => request?.abort())
       <details>
         <summary>如何分配资金？</summary>
         <p v-if="ledger?.rules.reserve_from">从 {{ ledger.rules.reserve_from }} 收盘信号起，先为个股留足 9 万元，ETF 最多占用 21 万元。含费买入成本和暂留资金占额度，浮动盈亏不改变额度。两类共用现金、合计盈亏。</p>
+        <p v-if="ledger?.rules.etf_max_positions">ETF 持仓和已暂留资金的订单各占一笔，满 3 笔即停止新增。预分配仅为开盘前的计划。旧订单按原预算核算，同一信号不追加。</p>
         <p>强势行业各取第 1 名。现金和剩余额度都要够 3 万元，额度按持仓成本和暂留资金计算。每个决策只尝试一次，收盘卖出款不能用于当天开盘。</p>
         <p>计划 {{ ready.for_day }} 开盘买入，第 20 个交易日收盘退出。信号查询于 {{ ready.as_of.slice(0,19).replace('T',' ') }}，名单在 {{ ready.for_day }} 15:00 失效。</p>
       </details>
