@@ -8,8 +8,6 @@ from statistics import median
 
 from qp.research import rebound
 from qp.research.full_cost.economics import EXPENSES, amounts, scenario
-from qp.research.industry import BANDS
-from qp.research.leaders.__main__ import check_chain
 from qp.research.leaders.execution import charges, value
 from qp.research.leaders.inference import bridge
 from qp.research.persistence.attribution import cents
@@ -20,6 +18,7 @@ from qp.research.return_sources.diagnostics import SEED
 from qp.research.rotation import portfolio
 from qp.research.rotation.exposure import COSTS, explain, legs, match
 from qp.research.rotation.signals import industry
+from qp.research.study_report import check_chain, group_rows, matches_header
 from qp.research.trend.signals import digest
 
 from . import BOOKS, CASES, FORMAT, GRID_CASES, PROTOCOL
@@ -302,16 +301,7 @@ def verify_rolling(s: Row, rows: list[Row], months: list[Row]) -> None:
 def verify(study: Study) -> None:
     report = study.report
     if (
-        set(study.tables) != set(TABLES)
-        or any(x["band"] not in BANDS for rows in study.tables.values() for x in rows)
-        or report["protocol"] != PROTOCOL
-        or report["format"] != FORMAT
-        or tuple(report["books"]) != BOOKS
-        or report["historical"] is not True
-        or report["actual_expenses"] is not False
-        or report["forward_samples"] != 0
-        or report["promotion_allowed"] is not False
-        or set(report["bands"]) != set(BANDS)
+        not matches_header(study, TABLES, PROTOCOL, FORMAT, BOOKS)
         or report["source"]["rebound_protocol"] != rebound.PROTOCOL
         or report["initial"] != INITIAL
         or report["withdrawal"] != MONTHLY
@@ -320,17 +310,7 @@ def verify(study: Study) -> None:
         or report["block"] != 4
     ):
         raise ValueError("unexpected patience study")
-    batches: dict[tuple[str, str, str, str], list[Row]] = defaultdict(list)
-    for table, records in study.tables.items():
-        for row in records:
-            case = row.get("case", "")
-            book = row["book"] if table in ("daily", "legs", "trades", "matched", "issues", "holdings") else ""
-            omit = {"band"}
-            if case:
-                omit.add("case")
-            if book:
-                omit.add("book")
-            batches[table, row["band"], case, book].append({k: v for k, v in row.items() if k not in omit})
+    batches = group_rows(study.tables, split_positions=True)
     for name, b in report["bands"].items():
         if (
             batches["comparisons", name, "", ""] != b["events"]

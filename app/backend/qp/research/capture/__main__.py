@@ -3,8 +3,9 @@
 import os
 from pathlib import Path
 
-from qp.research.precursor.__main__ import export, invoke
 from qp.research.precursor.study import Study
+from qp.research.study_cli import invoke
+from qp.research.study_report import export
 
 from .study import build
 from .validation import verify

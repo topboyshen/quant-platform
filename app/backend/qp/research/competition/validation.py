@@ -8,9 +8,8 @@ from statistics import median, quantiles
 
 from qp.research import patience, rebound
 from qp.research.full_cost.economics import amounts
-from qp.research.industry import BANDS, GROUPS
+from qp.research.industry import GROUPS
 from qp.research.leaders import HOLD
-from qp.research.leaders.__main__ import cell, check_chain
 from qp.research.leaders.execution import charges, value
 from qp.research.leaders.inference import bridge
 from qp.research.patience.diagnostics import efficiency
@@ -24,6 +23,7 @@ from qp.research.return_sources.diagnostics import SEED
 from qp.research.rotation import portfolio
 from qp.research.rotation.exposure import COSTS, explain, legs, match
 from qp.research.rotation.signals import industry
+from qp.research.study_report import cell, check_chain, matches_header
 from qp.research.trend.signals import digest
 
 from . import BOOKS, CASES, FORMAT, LINKED, PROTOCOL
@@ -382,16 +382,7 @@ def verify_rolling(s: Row, rows: list[Row], months: list[Row]) -> None:
 def verify(study: Study) -> None:
     report = study.report
     if (
-        set(study.tables) != set(TABLES)
-        or any(x["band"] not in BANDS for rows in study.tables.values() for x in rows)
-        or report["protocol"] != PROTOCOL
-        or report["format"] != FORMAT
-        or tuple(report["books"]) != BOOKS
-        or report["historical"] is not True
-        or report["actual_expenses"] is not False
-        or report["forward_samples"] != 0
-        or report["promotion_allowed"] is not False
-        or set(report["bands"]) != set(BANDS)
+        not matches_header(study, TABLES, PROTOCOL, FORMAT, BOOKS)
         or report["source"]["patience_protocol"] != patience.PROTOCOL
         or report["groups"] != GROUPS
         or report["initial"] != INITIAL

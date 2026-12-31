@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import gzip
-import hashlib
 import json
 import os
 import sys
@@ -16,9 +14,10 @@ from pathlib import Path
 from qp.research.freeze import FreezeError
 from qp.research.industry import BANDS
 from qp.research.industry.members import Stocks
-from qp.research.industry.prepare import sha
 from qp.research.industry.signals import inputs
-from qp.research.personal.report import Row, encoded
+from qp.research.personal.report import Row
+from qp.research.study_report import cell as cell
+from qp.research.study_report import check_chain, export
 from qp.research.trend.signals import digest
 
 from . import BOOKS, CASES, FORMAT, PROTOCOL
@@ -26,16 +25,6 @@ from .inference import verdict
 from .signals import rank
 from .study import TABLES, Study, build
 from .tape import Tape
-
-
-def check_chain(rows: list[Row], root: str) -> None:
-    previous = None
-    for r in rows:
-        if r["previous"] != previous or digest({k: v for k, v in r.items() if k != "seal"}) != r["seal"]:
-            raise ValueError("broken ledger or plan chain")
-        previous = r["seal"]
-    if not previous or previous != root:
-        raise ValueError("incorrect final seal")
 
 
 def verify(study: Study) -> None:
@@ -120,31 +109,9 @@ def verify(study: Study) -> None:
             raise ValueError("inconsistent stop decision")
 
 
-def cell(value: object) -> object:
-    if isinstance(value, (tuple, list, dict)):
-        return encoded(value).decode()
-    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
-        return "'" + value
-    return value
-
-
 def write_report(study: Study, out: Path, fixed_name: bool = False) -> str:
     verify(study)
-    data = gzip.compress(encoded(study.report), compresslevel=5, mtime=0)
-    name = "leaders.json.gz" if fixed_name else f"leaders-{hashlib.sha256(data).hexdigest()}.json.gz"
-    out.mkdir(exist_ok=False, parents=True, mode=0o700)
-    (out / name).write_bytes(data)
-    for table in TABLES:
-        rows = study.tables[table]
-        columns = list(dict.fromkeys(k for r in rows for k in r))
-        with (out / (table + ".csv")).open("x", encoding="utf-8-sig", newline="") as stream:
-            writer = csv.DictWriter(stream, fieldnames=columns or ["band", "case", "book"])
-            writer.writeheader()
-            for r in rows:
-                writer.writerow({k: cell(v) for k, v in r.items()})
-    checks = [f"{sha(p)}  {p.name}\n" for p in sorted(out.iterdir())]
-    (out / "SHA256SUMS").write_text("".join(checks), encoding="ascii")
-    return name
+    return export(study, out, fixed_name, "leaders", tables=TABLES)
 
 
 def main() -> int:
