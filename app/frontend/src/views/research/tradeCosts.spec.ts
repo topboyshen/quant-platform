@@ -21,6 +21,21 @@ describe('one simulated ETF trade', () => {
     expect(view.get('input').element.value).toBe('70000')
     view.unmount()
   })
+  it('uses the signal date across the budget transition and respects custom inputs during refresh', async () => {
+    const view = mount(TradeCosts, { props: { day: '2026-12-30' } })
+    expect(view.get('input').element.value).toBe('100000')
+    expect(view.text()).toContain('单笔假设开支')
+    expect(view.text()).toContain('佣金 0.03%，单边最低 5 元，滑点各 0.05%，卖出印花税 0%')
+    await view.setProps({ day: '2026-12-31' })
+    expect(view.get('input').element.value).toBe('70000')
+    await view.get('input').setValue('12345.67')
+    await view.setProps({ day: '2026-12-30' })
+    expect(view.get('input').element.value).toBe('12345.67')
+    await view.get('button').trigger('click')
+    expect(view.get('input').element.value).toBe('100000')
+    view.unmount()
+  })
+
   it('matches the funded ledger including slippage, both commissions and cash left over', () => {
     const v = ready('100000', '1.000', '0')
     expect(v.shares).toBe(99900)

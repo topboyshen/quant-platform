@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from qp.api.main import Principal, get_db, require_auth
 from qp.jobs.alert_rules import SHADOW_JOB, shadow_failure
@@ -30,7 +30,7 @@ from qp.research import etf_score
 from qp.signals.acceptance import accepted_timer_run, delivery_summaries, delivery_summary
 from qp.signals.chain_base import scheduled_run, scheduled_run_filter
 
-router = APIRouter(prefix="/api/overview")
+router: APIRouter = APIRouter(prefix="/api/overview")
 
 CST = dt.timezone(dt.timedelta(hours=8))
 MODULE_SCOPES = {
@@ -41,7 +41,6 @@ MODULE_SCOPES = {
     "ops": "ops:read",
 }
 DEADLINES = {"market": "07:05", "signals": "17:50", "research": "18:10", "reports": "17:40"}
-DAILY_PREFIXES = ("watchdog:", "daily-combined:")
 SAME_DAY_ACK_FIELD = "same_day_failure"
 SAME_DAY_ACK_VALUE = "acknowledged"
 
@@ -246,7 +245,14 @@ def _daily_outbox(session: Session, day: dt.date, prefix: str) -> Outbox | None:
         keys = [f"etf-shadow:{day.isoformat()}"]
     else:
         keys = [f"watchdog:{day.isoformat()}:daily", f"daily-combined:{day.isoformat()}"]
-    rows = list(session.scalars(select(Outbox).where(Outbox.dedup_key.in_(keys)).order_by(Outbox.id.desc())))
+    rows = list(
+        session.scalars(
+            select(Outbox)
+            .options(defer(Outbox.body, raiseload=True))
+            .where(Outbox.dedup_key.in_(keys))
+            .order_by(Outbox.id.desc())
+        )
+    )
     return next((row for row in rows if row.mode == "live" and row.status == "sent"), rows[0] if rows else None)
 
 
@@ -556,6 +562,7 @@ def _research_module(session: Session, now: dt.datetime) -> dict[str, Any]:
 def _reports_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]:
     daily = _outbox_summary(session, _daily_outbox(session, day, "daily"))
     etf = _outbox_summary(session, _daily_outbox(session, day, "etf"))
+    combined = daily is not None and daily["dedup_key"] == f"daily-combined:{day}"
     gaps: list[str] = []
     if not due:
         status = "pending"
@@ -581,24 +588,44 @@ def _reports_module(session: Session, day: dt.date, due: bool) -> dict[str, Any]
         gaps.append("etf_notification_failed")
     latest_report = session.scalar(select(func.max(Report.business_date)))
     report_count = session.scalar(select(func.count()).select_from(Report)) or 0
-    return _module(
+    summary = "日报尚未完成" if due else "今日日报尚未到点"
+    if daily:
+        if daily["mode"] != "live":
+            summary = "日报为模拟记录"
+        else:
+            summary = {
+                "sent": "日报已发送",
+                "sending": "日报发送中",
+                "pending": "日报等待发送",
+                "failed": "日报发送失败",
+            }.get(daily["status"], "日报尚未完成")
+    result = _module(
         True,
         status,
         deadline=DEADLINES["reports"],
         actual_at=daily.get("processed_at") if daily else None,
-        summary=(
-            "日报已发送" if daily and daily["status"] == "sent" else "日报尚未完成" if due else "今日日报尚未到点"
-        ),
+        summary=summary,
         metrics={
             "business_date": day.isoformat(),
             "daily": daily,
             "etf": etf,
+            "combined": combined,
             "archive_reports": int(report_count),
             "latest_archive_date": _iso(latest_report),
         },
         gaps=gaps,
-        evidence={"api": "/api/reports/deliveries"},
+        evidence={
+            "api": "/api/overview",
+            "source": "notify.outbox",
+            "business_date": day.isoformat(),
+            "daily_outbox_id": daily["id"] if daily else None,
+            "etf_outbox_id": etf["id"] if etf else daily["id"] if daily and combined else None,
+        },
     )
+    # Messages may already be sent before the delivery check is due.
+    if not due:
+        result["status_label"] = "未到核对时间"
+    return result
 
 
 def _ops_module(session: Session, day: dt.date, now: dt.datetime) -> dict[str, Any]:
@@ -726,6 +753,7 @@ def _recent_quality(session: Session, day: dt.date, now: dt.datetime, limit: int
     daily_rows: dict[dt.date, Outbox] = {}
     for row in session.scalars(
         select(Outbox)
+        .options(defer(Outbox.body, raiseload=True))
         .where(Outbox.dedup_key.in_(keys))
         .order_by(((Outbox.mode == "live") & (Outbox.status == "sent")).desc(), Outbox.id.desc())
     ):

@@ -6,10 +6,12 @@ import { setAuthed } from '../../router'
 import DecisionAccount from './DecisionAccount.vue'
 import DecisionMarket from './DecisionMarket.vue'
 import DecisionNotes from './DecisionNotes.vue'
+import EtfSignals from './EtfSignals.vue'
+import LedgerRules from './LedgerRules.vue'
+import { wan } from './ledgerRules'
 import LedgerFunds from './LedgerFunds.vue'
 import TradeCosts from './TradeCosts.vue'
-import { allocation, decisionTitle, eventState, marketContext, pairedLedger, riskLabel, showPlan, stockAction, stockBatch } from './decision'
-import { kinds } from './nextSession'
+import { allocation, decisionTitle, marketContext, pairedLedger, riskLabel, showPlan, stockAction, stockBatch } from './decision'
 import { catalog, gain, money, pct, periods, type Catalog } from './resultLibrary'
 import { states } from './signalLedger'
 import { qualityLabels, useBrief } from './useBrief'
@@ -17,16 +19,16 @@ import { useLedgerFeed } from './useLedgerFeed'
 import './publication.css'
 
 const { result, ready, signals, counts, busy, error, load } = useBrief(true)
-const { result: ledger, valuation, busy: reading, error: accountError, warning, load: refreshAccount } = useLedgerFeed()
+const { result: ledger, summary, busy: reading, error: accountError, warning, load: refreshAccount } = useLedgerFeed()
 const router = useRouter(), route = useRoute()
 const research = shallowRef<Catalog>()
 const failed = ref(false)
-const held = computed(() => ledger.value?.rows.filter(r => r.state === 'holding').map(r => r.code) ?? [])
+const held = computed(() => summary.value?.holdings.map(({ r }) => r.code) ?? [])
 const matched = computed(() => ready.value && !warning.value ? pairedLedger(ready.value, ledger.value) : undefined)
 const context = computed(() => ready.value && marketContext(ready.value))
 const budget = computed(() => ready.value && allocation(ready.value, matched.value))
 const stocks = computed(() => ready.value && stockBatch(ready.value, matched.value))
-const headline = computed(() => ready.value && decisionTitle(ready.value, valuation.value, matched.value))
+const headline = computed(() => ready.value && decisionTitle(ready.value, summary.value, matched.value))
 let request: AbortController | undefined
 
 async function history() {
@@ -62,15 +64,14 @@ onBeforeUnmount(() => request?.abort())
         <h1>每日交易决策中心</h1>
         <button type="button" :disabled="busy || reading" @click="refresh">刷新数据</button>
       </div>
-      <small>ETF 和个股共用 30 万元模拟账户 · 只读，不连接券商</small>
+      <small>ETF 和个股共用<template v-if="ledger"> {{ wan(ledger.rules.capital) }} </template>模拟账户 · 只读，不连接券商</small>
     </header>
     <section v-if="ready && counts" class="pub-banner today" aria-label="今日安排">
       <div class="pub-row"><b>{{ ready.for_day }} 交易日</b><span>依据 {{ ready.close_day }} 收盘 · {{ riskLabel(ready) }}</span></div>
       <h2>{{ headline }}</h2>
       <p>{{ budget }}</p>
-      <LedgerFunds v-if="matched" :ledger="matched" />
+      <LedgerFunds v-if="matched && summary" :summary="summary" />
       <span v-if="!matched?.account.complete" class="caution">当批账户待核对</span>
-      <span v-else-if="!matched.rules.etf_limit">持仓 {{ matched.counts.holding }} 笔 · 可用 {{ money(matched.account.cash) }} 元</span>
       <div class="pub-row">
         <span :class="{ caution: ready.quality === 'warning' }">{{ qualityLabels[ready.quality] }}</span>
         <router-link :to="{ path: '/signals', query: { run: ready.run_id } }">查看本批次 →</router-link>
@@ -82,28 +83,23 @@ onBeforeUnmount(() => request?.abort())
       <h2 v-else-if="result?.state === 'calendar'">交易日历不完整，无法确定下个交易日</h2>
       <h2 v-else-if="result?.state === 'waiting'">等待 {{ result.close_day }} 收盘任务，通常 15:30 开始</h2>
       <h2 v-else>收盘批次或数据来源待核对，已清除旧名单</h2>
-      <LedgerFunds v-if="ledger && !warning" :ledger="ledger" />
+      <LedgerFunds v-if="summary && !warning" :summary="summary" />
       <router-link to="/signals">查看运行记录 →</router-link>
     </section>
-    <DecisionAccount v-if="ledger" :ledger="ledger" :marks="valuation" :warning="warning" />
+    <DecisionAccount v-if="summary" :summary="summary" :warning="warning"
+      :show-cash="!!warning || (!!ready && !matched)" />
     <p v-else class="pub-state" role="status">{{ accountError || '正在核对模拟账户与持仓…' }}</p>
 
     <section v-if="ready && counts" class="pub-panel">
       <div class="pub-row">
         <h2>ETF 信号</h2>
-        <router-link to="/research/next">查看 ETF 明细 →</router-link>
+        <router-link to="/research/next">轻量查看 ETF →</router-link>
       </div>
-      <p v-if="matched?.rules.etf_max_positions && ready.close_day < matched.rules.reserve_from!" class="pub-status">本批信号早于 {{ matched.rules.reserve_from }}，原始预算仍为每笔 10 万元。</p>
       <p>扫描 {{ ready.scanned }} 只 · 新增 {{ counts.fresh }} 条 · 重复 {{ counts.repeats }} 条 · 拦截 {{ ready.blocked_count }} 只。重复提醒不加仓。</p>
-      <div v-for="s in signals" :key="[s.code, s.kind, s.source].join('/')" class="signal">
-        <span><b>{{ s.name }}</b> {{ s.code }}</span>
-        <span>{{ kinds[s.kind] || s.kind }}<small>数据日 {{ s.source }}</small></span>
-        <b class="first">{{ s.first === ready.close_day ? '新增' : '重复 · 首次 ' + s.first }}</b>
-        <span>{{ eventState(ready, s, matched) }}</span>
-      </div>
+      <EtfSignals :ready="ready" :signals="signals" :ledger="matched" center />
       <div class="pub-row">
-        <h2>个股候选 · 每笔上限 3 万元</h2>
-        <span v-if="matched?.account.stock_used != null && !matched.rules.etf_limit">个股占用 {{ money(matched.account.stock_used) }} / 90,000 元</span>
+        <h2>个股候选<template v-if="matched?.rules.stock"> · 每笔上限 {{ wan(matched.rules.stock.notional) }}</template></h2>
+        <span v-if="matched?.account.stock_used != null && matched.rules.stock && !matched.rules.etf_limit">个股占用 {{ money(matched.account.stock_used) }} / {{ money(matched.rules.stock.limit) }} 元</span>
       </div>
       <p v-if="stocks?.state !== 'ready'" class="pub-status" role="status">{{ stocks?.message || '当日个股账本待核对，暂不展示个股分配。' }}</p>
       <p v-else>{{ stocks.message }}</p>
@@ -115,17 +111,14 @@ onBeforeUnmount(() => request?.abort())
       </div>
       <details>
         <summary>如何分配资金？</summary>
-        <p v-if="matched?.rules.etf_max_positions">ETF 新单每笔 7 万元，最多 3 笔。{{ matched.rules.reserve_from }} 之前的信号沿用 10 万元预算。</p>
-        <p v-else-if="matched">ETF 每笔上限 10 万元。</p>
-        <p v-if="ledger?.rules.reserve_from">从 {{ ledger.rules.reserve_from }} 收盘信号起，先为个股留足 9 万元，ETF 最多占用 21 万元。含费买入成本和暂留资金占额度，浮动盈亏不改变额度。两类共用现金、合计盈亏。</p>
-        <p v-if="ledger?.rules.etf_max_positions">ETF 持仓和已暂留资金的订单各占一笔，满 3 笔即停止新增。预分配仅为开盘前的计划。旧订单按原预算核算，同一信号不追加。</p>
-        <p>强势行业各取第 1 名，按行业近 60 日涨幅分配，同股不加仓。现金和个股剩余额度都要够 3 万元。个股需等日线确认成交。每个决策只尝试一次，收盘卖出款不能用于当天开盘。</p>
-        <p>计划 {{ ready.for_day }} 开盘买入，第 20 个交易日收盘退出。信号查询于 {{ ready.as_of.slice(0,19).replace('T',' ') }}，名单在 {{ ready.for_day }} 15:00 失效。</p>
+        <LedgerRules v-if="matched" :rules="matched.rules" />
+        <p v-else>当批账户规则待核对，暂不展示资金分配规则。</p>
+        <p>计划 {{ ready.for_day }} 开盘买入。信号查询于 {{ ready.as_of.slice(0,19).replace('T',' ') }}，名单在 {{ ready.for_day }} 15:00 失效。</p>
       </details>
     </section>
     <details class="trial">
       <summary>试算 ETF 单笔费用和保本涨幅</summary>
-      <TradeCosts />
+      <TradeCosts :rules="matched?.rules" :day="ready?.close_day" />
     </details>
     <DecisionMarket v-if="ready" :brief="ready" :held="matched?.account.complete ? held : undefined" :candidates="stocks?.rows" />
 

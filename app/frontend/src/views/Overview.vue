@@ -108,7 +108,7 @@
               <n-tag size="small" :type="statusType(module('reports').status)">
                 {{ module('reports').status_label || module('reports').status }}
               </n-tag>
-              <n-text depth="3">业务日 {{ data.business_date }} · 截止 {{ module('reports').deadline }}</n-text>
+              <n-text depth="3">发件箱 · 业务日 {{ data.business_date }} · 截止 {{ module('reports').deadline }}</n-text>
             </n-space>
             <n-grid :cols="2" :x-gap="12" responsive="screen" item-responsive style="margin-top: 8px">
               <n-gi span="2 m:1">
@@ -118,10 +118,20 @@
               </n-gi>
               <n-gi span="2 m:1">
                 <n-card title="ETF 研究通知" size="small">
-                  <n-text>{{ deliveryText(module('reports').metrics?.etf) }}</n-text>
+                  <n-text v-if="module('reports').metrics?.combined && !module('reports').metrics?.etf">
+                    与日报合并投递 · 同一条记录 #{{ module('reports').metrics?.daily?.id }}
+                  </n-text>
+                  <n-text v-else>{{ deliveryText(module('reports').metrics?.etf) }}</n-text>
                 </n-card>
               </n-gi>
             </n-grid>
+            <n-text depth="3" style="display: block; margin-top: 8px">
+              <template v-if="module('reports').metrics?.latest_archive_date">
+                历史报告归档至 {{ module('reports').metrics?.latest_archive_date }}
+              </template>
+              <template v-else>暂无历史报告归档</template>
+              · 当前发送状态以当日发件箱为准
+            </n-text>
             <n-text v-if="module('reports').gaps?.length" depth="3" type="warning"
                     style="display: block; margin-top: 8px">
               缺口：{{ gapsText('reports') }}
@@ -302,6 +312,10 @@ function issueType(severity: string): 'error' | 'warning' | 'info' {
 function evidenceText(value: any): string {
   if (!value) return ''
   if (typeof value === 'string') return value
+  if (value.source === 'notify.outbox') {
+    const ids = [...new Set([value.daily_outbox_id, value.etf_outbox_id].filter(Boolean))]
+    return `${value.business_date} 发件箱 · ${ids.length ? ids.map(id => '#' + id).join('、') : '无当日记录'}`
+  }
   if (value.api) return String(value.api)
   return JSON.stringify(value)
 }
@@ -312,8 +326,11 @@ function gapsText(key: string): string {
   return (module(key).gaps || []).join('、')
 }
 function deliveryText(row: any): string {
-  if (!row) return '没有记录'
-  const bits = [`${row.mode}/${row.status}`]
+  if (!row) return module('reports').status === 'pending' ? '尚未到点' : '无当日记录'
+  const states: Record<string, string> = {
+    sent: '已发送', pending: '等待发送', sending: '发送中', failed: '发送失败', shadowed: '模拟记录',
+  }
+  const bits = [`#${row.id}`, row.mode === 'live' ? states[row.status] || row.status : '模拟，未实际发送']
   if (row.message_id) bits.push(`msg ${row.message_id}`)
   if (row.recovery) bits.push(`恢复 ${QUALITY_LABEL[row.recovery] || row.recovery}`)
   if (row.attempts) bits.push(`${row.attempts} 次尝试`)

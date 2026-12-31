@@ -372,6 +372,12 @@ it('previews three 70,000 ETF orders without taking slots from cash or stocks', 
   const center = mount(DecisionCenter, { global })
   await flushPromises()
   expect(center.get('.funds').text()).toContain('已用 0 / 3 笔')
+  expect(center.get('.funds').text()).toContain('ETF 可覆盖 3 笔 · 个股可覆盖 3 笔，每笔 3 万元')
+  expect(center.get('.funds').text()).toContain('ETF 新单每笔 7 万元')
+  expect(center.get('.trade-costs').text()).toContain('按 2026-12-31 新增信号计算')
+  expect(center.get<HTMLInputElement>('.trade-costs input').element.value).toBe('70000')
+  expect(center.get('.account').find('input').exists()).toBe(false)
+  expect(center.findAll('.watch-row')).toHaveLength(4)
   expect(center.get('.today').text()).toContain('预计占用 ETF 3 / 3 笔')
   for (const damage of [
     (x: Ledger) => delete x.account.etf_slots_used,

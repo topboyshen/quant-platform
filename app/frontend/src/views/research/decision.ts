@@ -1,6 +1,6 @@
 import { states, type Ledger, type LedgerRow } from './signalLedger'
 import type { Ready, Observation } from './nextSession'
-import type { Valuation } from './ledgerValuation'
+import type { AccountSummary } from './accountSummary'
 import { money } from './resultLibrary'
 
 export interface Sector {
@@ -123,8 +123,8 @@ export function allocation(d: Daily, input?: Ledger) {
     + ' 笔完整预算，共 ' + money(available * budget) + ' 元。整手数量与是否成交以开盘记录为准。'
 }
 
-export function decisionTitle(d: Ready, marks?: Valuation, ledger?: Ledger) {
-  const check = marks?.positions.filter(p => p.alert !== 'planned').length
+export function decisionTitle(d: Ready, summary?: AccountSummary, ledger?: Ledger) {
+  const check = summary?.attention.length
   if (d.quality === 'warning') return '数据检查有异常，先核对本次收盘记录'
   if (check) return '先核对 ' + check + ' 笔持仓的退出提醒'
   const n = d.watch.filter(s => s.first === d.close_day).length

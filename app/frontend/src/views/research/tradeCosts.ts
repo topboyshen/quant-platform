@@ -3,6 +3,11 @@
 const k = 10000n
 const scale = k ** 3n // four place price × slippage factor × commission factor
 const lotSize = 100n, slip = 5n, rate = 3n, minimum = 5n * scale
+// The lightweight ETF page uses the calculator's own terms without requesting an account.
+export const trialFees = {
+  lot_size: Number(lotSize), commission_rate: Number(rate) / Number(k), min_commission: Number(minimum / scale),
+  slippage_rate: Number(slip) / Number(k), stamp_duty_rate: 0,
+}
 const max = (a: bigint, b: bigint) => a > b ? a : b
 const min = (a: bigint, b: bigint) => a < b ? a : b
 const fee = (value: bigint) => max(minimum, value * rate / k)

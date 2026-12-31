@@ -25,7 +25,7 @@ onMounted(() => requestAnimationFrame(() => {
     <n-tabs type="line" :value="String(route.name)" @update:value="go">
       <n-tab v-for="page in group.pages" :key="page.name" :name="page.name">{{ page.label }}</n-tab>
     </n-tabs>
-    <n-alert v-if="section === 'reports'" type="info" :bordered="false">这里只保留历史归档，2026 年 11 月 13 日起不再生成或投递这些报告。</n-alert>
+    <n-alert v-if="section === 'reports'" type="info" :bordered="false">这里只显示历史归档。<router-link to="/overview">查看当日日报和投递状态</router-link></n-alert>
     <n-alert v-if="section === 'market'" type="info" :bordered="false">平台独立抓取行情，旧数据仅供对照。</n-alert>
     <router-view :key="section === 'signals' ? route.fullPath : undefined" />
   </n-space>

@@ -1,6 +1,8 @@
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../api/client'
+import { useRoute, useRouter } from 'vue-router'
+import { setAuthed } from '../../router'
+import { api, ApiError } from '../../api/client'
 import NextSession from './NextSession.vue'
 import { briefCounts, briefSummary, verifyBrief, type Ready } from './nextSession'
 
@@ -125,6 +127,41 @@ describe('visible next-session page', () => {
     expect(view.text()).toContain('本次没有可列出的信号')
     expect(calls).toHaveBeenCalledTimes(4)
     await vi.advanceTimersByTimeAsync(300_000)
-    expect(view.text()).toContain('这次查询已过期')
+    expect(calls).toHaveBeenCalledTimes(5)
+    expect(view.text()).toContain('暂时无法读取最新收盘记录')
+    calls.mockResolvedValueOnce(sample())
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(view.findAll('.watch-row')).toHaveLength(2)
+    expect(calls.mock.calls.every(([path]) => path === '/research-library/session.json')).toBe(true)
+  })
+
+  it('rejects a response already past its exchange close while in flight', async () => {
+    let elapsed = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => elapsed)
+    vi.mocked(api).mockImplementationOnce(async () => {
+      elapsed = 1100
+      return { ...sample(), as_of: '2025-01-07T14:59:59+08:00' }
+    })
+    const view = page()
+    await flushPromises()
+    expect(view.find('.watch-row').exists()).toBe(false)
+    expect(view.get('[role=alert]').text()).toContain('暂时无法读取')
+  })
+
+  it.each([401, 403])('clears the list on HTTP %i and stops polling until authentication', async status => {
+    const replace = vi.fn(), fullPath = '/research/next'
+    vi.mocked(useRouter).mockReturnValue({ replace } as unknown as ReturnType<typeof useRouter>)
+    vi.mocked(useRoute).mockReturnValue({ fullPath } as ReturnType<typeof useRoute>)
+    const calls = vi.mocked(api).mockResolvedValueOnce(sample())
+      .mockRejectedValueOnce(Object.assign(new ApiError(status, 'expired'), { status }))
+    const view = page()
+    await flushPromises()
+    expect(view.findAll('.watch-row')).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(view.find('.watch-row').exists()).toBe(false)
+    expect(setAuthed).toHaveBeenCalledWith(false)
+    expect(replace).toHaveBeenCalledWith({ name: 'login', query: { redirect: fullPath } })
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(calls).toHaveBeenCalledTimes(2)
   })
 })

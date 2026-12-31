@@ -43,7 +43,8 @@
           </n-switch>
         </n-space>
       </template>
-      <n-data-table :columns="jobCols" :data="visibleJobs" size="small" :bordered="false" />
+      <p class="muted">时间为北京时间。调度取自运行站点的定时器，标有“参考”的任务未取得实际计划。</p>
+      <n-data-table :columns="jobCols" :data="visibleJobs" size="small" :bordered="false" :scroll-x="930" />
     </n-card>
     <n-card>
       <template #header>
@@ -67,7 +68,10 @@ import { NButton, NCard, NDataTable, NH2, NSelect, NSpace, NSwitch, NTag, type D
 import { api } from '../api/client'
 
 interface Run { id: number; job_name: string; status: string; trigger: string; started_at: string; duration_s: number | null; error: string | null }
-interface Job { name: string; schedule_hint: string | null; last_status: string | null; last_started_at: string | null }
+interface Job {
+  name: string; schedule_hint: string | null; last_status: string | null; last_started_at: string | null
+  schedule_source?: 'systemd' | 'reference' | 'inactive'; next_scheduled_at?: string | null
+}
 interface DeliveryAttempt {
   id: number; at: string | null; mode: string; ok: boolean | null; attempt: number | null
   error: string | null; retryable: boolean | null; status_code: number | null
@@ -88,7 +92,7 @@ const jobFilter = ref<string | null>(null), onlyProblems = ref(false), showManua
 // "manual only" / "manual one-off" jobs never fire on their own (report timers were removed)
 const isManual = (j: Job) => !!j.schedule_hint && j.schedule_hint.toLowerCase().includes("manual")
 const manualCount = computed(() => jobs.value.filter(isManual).length)
-const scheduledCount = computed(() => jobs.value.length - manualCount.value)
+const scheduledCount = computed(() => jobs.value.filter(j => j.schedule_source === 'systemd').length)
 const visibleJobs = computed(() => (showManual.value ? jobs.value : jobs.value.filter((j) => !isManual(j))))
 const jobOptions = computed(() => [...new Set(runs.value.map((r) => r.job_name))].sort()
   .map((n) => ({ label: n, value: n })))
@@ -153,8 +157,13 @@ const statusTag = (s: string | null) => h(NTag,
 const jobCols: DataTableColumns<Job> = [
   { title: '任务', key: 'name', minWidth: 180 },
   { title: '最近状态', key: 'last_status', width: 100, render: (r) => statusTag(r.last_status) },
-  { title: '最近开始 (CST)', key: 'last_started_at', width: 160, render: (r) => fmt(r.last_started_at) },
-  { title: '调度', key: 'schedule_hint', minWidth: 240, ellipsis: { tooltip: true } },
+  { title: '上次开始', key: 'last_started_at', width: 165, render: (r) => fmt(r.last_started_at) },
+  { title: '下次计划', key: 'next_scheduled_at', width: 165, render: (r) => fmt(r.next_scheduled_at ?? null) },
+  { title: '调度', key: 'schedule_hint', minWidth: 240, render: (r) => {
+    const hint = r.schedule_hint || '暂无计划'
+    if (r.schedule_source === 'inactive') return '未运行 · ' + hint
+    return r.schedule_source === 'systemd' || isManual(r) ? hint : '参考 · ' + hint
+  } },
 ]
 const runCols: DataTableColumns<Run> = [
   { title: '任务', key: 'job_name', minWidth: 180 },

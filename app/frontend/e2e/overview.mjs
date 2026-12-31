@@ -47,7 +47,9 @@ async function verifyScopes(browser, urlFor, token) {
     await scoped.goto(urlFor('/overview'))
     await scoped.getByTestId('evidence-research').waitFor()
     assert.equal(await scoped.getByTestId('evidence-market').count(), 0)
-    assert.doesNotMatch(await scoped.locator('body').innerText(), /market\.health|880500|880501|e2e_coverage/)
+    const body = await scoped.locator('body').innerText()
+    assert.match(body, /无权限：需要 reports:read/)
+    assert.doesNotMatch(body, /market\.health|880500|880501|e2e_coverage|发件箱 · 业务日|notify\.outbox|\/api\/reports\/deliveries/)
     for (const [path, status, hint] of [
       ['market?job=880501', 403, '无权查看此领域的运行证据'],
       ['research/etf-score?job=880501', 404, '找不到对应的运行证据'],
@@ -67,6 +69,8 @@ export async function verifyOverview(page, urlFor, token) {
     if (key === 'market') {
       await page.getByText('market.health', { exact: true }).first().waitFor()
       const summary = await page.locator('body').innerText()
+      assert.match(summary, /发件箱 · 业务日/)
+      assert.doesNotMatch(summary, /\/api\/reports\/deliveries/)
       assert.match(summary, /run 880500/)
       assert.match(summary, /后续成功 run 880501/)
     }

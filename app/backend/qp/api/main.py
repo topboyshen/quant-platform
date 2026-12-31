@@ -11,6 +11,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from qp import __version__
+from qp.api import schedules
 from qp.auth.passwords import hash_password, needs_rehash, verify_password
 from qp.auth.sessions import (
     create_session,
@@ -185,6 +186,7 @@ def me(p: Principal = Depends(require_auth)) -> Principal:
 
 @app.get("/api/ops/jobs", dependencies=[Depends(require_scope("ops:read"))])
 def ops_jobs(p: Principal = Depends(require_auth), db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    timers = schedules.read_timers()
     # skipped_locked is a no-op attempt while another run holds the lock; it must not
     # mask the real outcome of the job. One windowed query avoids a per-job round trip.
     ranked = (
@@ -206,7 +208,7 @@ def ops_jobs(p: Principal = Depends(require_auth), db: Session = Depends(get_db)
             {
                 "name": d.name,
                 "description": d.description,
-                "schedule_hint": d.schedule_hint,
+                **schedules.schedule(d, timers.get(d.name)),
                 "enabled": d.enabled,
                 "last_status": last.status if last else None,
                 "last_started_at": last.started_at if last else None,
@@ -251,7 +253,7 @@ def ops_health(p: Principal = Depends(require_auth), db: Session = Depends(get_d
             select(HealthCheck).distinct(HealthCheck.check).order_by(HealthCheck.check, HealthCheck.at.desc())
         ).scalars()
     ]
-    counts = dict(db.execute(select(Outbox.status, func.count()).group_by(Outbox.status)).all())
+    counts = dict(db.execute(select(Outbox.status, func.count()).group_by(Outbox.status)).tuples().all())
     st = get_settings()
     return {
         "checks": checks,

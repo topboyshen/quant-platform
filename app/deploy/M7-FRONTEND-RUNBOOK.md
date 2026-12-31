@@ -46,9 +46,9 @@ curl -fsS -o /dev/null -w '%{http_code}\n' https://<host>/next/api/health # 200
 | # | 页面 | 路径 | 验收点 |
 |---|---|---|---|
 | A | 交易决策 | `/next/research/decision` | 资金、信号、退出提醒和异常可见，展开历史研究后才读取目录 |
-| B | 模拟账户 | `/next/research/ledger` | 持仓、净盈亏、回撤和逐笔记录，费用与核算工具按需展开 |
+| B | 模拟账户 | `/next/research/ledger` | 持仓、净盈亏、回撤和逐笔记录，`#expenses` 定位试算并列两种扣费结果 |
 | C | 研究 | `/next/research/results` | 13 个阶段的报告、历史组合和本机文件 |
-| D | 更多 | `/next/more` | 搜索和清空，原有工具可达 |
+| D | 更多 | `/next/more` | 默认 6 个分类，键盘与触屏可展开 35 个入口。旧称与报告标题可搜，清空搜索后分类收起 |
 | 1 | 系统总览 | `/next/overview` | 业务日、交易时段、版本、待处理事项、数据质量和投递回执 |
 | 2 | 行情 · 健康 | `/next/market` | 与既有 M3 页面一致 |
 | 3 | 行情 · 证券 | `/next/market/instruments` | 搜索/筛选 |

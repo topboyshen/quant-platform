@@ -41,7 +41,7 @@ DEFAULT_REPORT_DIR = "/var/lib/qp/research-reports"
 @job(
     "research.import_ledger",
     "Mirror research_ledger into research.* (read-only source)",
-    schedule_hint="every 10 min (qp-research-ledger.timer)",
+    schedule_hint="Mon-Fri 09:40, 16:40 CST (qp-research-ledger.timer)",
 )
 def import_ledger_job(ctx: JobContext) -> dict:
     dsn = os.getenv("QP_LEDGER_DSN", "").strip()
@@ -58,7 +58,7 @@ def import_ledger_job(ctx: JobContext) -> dict:
 @job(
     "research.import_phase2",
     "Mirror phase2 lineage into research.* (SQLite read-only)",
-    schedule_hint="every 10 min (qp-research-phase2.timer)",
+    schedule_hint="Mon-Fri 16:45 CST (qp-research-phase2.timer)",
 )
 def import_phase2_job(ctx: JobContext) -> dict:
     path = os.getenv("QP_PHASE2_DB", DEFAULT_PHASE2_DB).strip()
@@ -74,7 +74,7 @@ DEFAULT_ETF_SCORE_INBOX = "/var/lib/qp/etf-score/latest.json"
 @job(
     "research.etf_score_import",
     "Import an offline ETF research score snapshot (read-only; never an order/notification)",
-    schedule_hint="Mon-Fri 16:55 CST (after 16:45 offline score)",
+    schedule_hint="Mon-Fri 16:55, 17:25 CST (qp-research-etf-score.timer)",
 )
 def import_etf_score_job(ctx: JobContext) -> dict:
     """Import the 20d snapshot and, when present, the independent 5d shadow.

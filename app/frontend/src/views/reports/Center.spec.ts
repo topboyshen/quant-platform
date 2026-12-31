@@ -3,6 +3,7 @@ import { NPagination, NSelect } from 'naive-ui'
 import { expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import Center from './Center.vue'
+import Deliveries from './Deliveries.vue'
 
 vi.mock('../../api/client', () => ({ api: vi.fn() }))
 
@@ -19,7 +20,7 @@ function report(id: number) {
 }
 
 function page(ids: number[], total = 201) {
-  return { total, counts: { daily: total }, rows: ids.map(report) }
+  return { total, first_day: total ? '2026-10-11' : null, last_day: total ? '2026-12-07' : null, counts: { daily: total }, rows: ids.map(report) }
 }
 
 it('pages the report list instead of silently truncating at 200', async () => {
@@ -32,6 +33,7 @@ it('pages the report list instead of silently truncating at 200', async () => {
     await flushPromises()
     expect(api).toHaveBeenLastCalledWith('/reports?limit=50&offset=0')
     expect(wrapper.text()).toContain('共 201 份')
+    expect(wrapper.text()).toContain('历史业务日 2026-10-11 至 2026-12-07')
 
     const page2 = wrapper.findAll('.n-pagination-item').find((item) => item.text() === '2')
     expect(page2).toBeTruthy()
@@ -102,8 +104,25 @@ it('shows an empty state for zero reports', async () => {
   try {
     await flushPromises()
     expect(api).toHaveBeenLastCalledWith('/reports?limit=50&offset=0')
-    expect(wrapper.text()).toContain('暂无报告')
+    expect(wrapper.text()).toContain('暂无历史报告')
   } finally {
     wrapper.unmount()
+  }
+})
+
+it('shows the delivery archive period without suggesting that today failed', async () => {
+  vi.mocked(api)
+    .mockResolvedValueOnce({ ...page([1], 1), first_day: '2026-12-07' })
+    .mockResolvedValueOnce(page([], 0))
+  for (const text of ['历史业务日 2026-12-07 · 共 1 次历史投递', '暂无历史投递记录']) {
+    const wrapper = mount(Deliveries)
+    try {
+      await flushPromises()
+      expect(api).toHaveBeenLastCalledWith('/reports/deliveries?limit=200')
+      expect(wrapper.text()).toContain(text)
+      expect(wrapper.text()).not.toContain('未发送')
+    } finally {
+      wrapper.unmount()
+    }
   }
 })

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 
-def verify(root: Path, checkout: Path | None) -> None:
+def verify(root: Path, checkout: Path | None, *, candidate: bool = False) -> None:
     # Pin current once, even if a release switches during the check.
     root = root.resolve(strict=True)
     manifest = json.loads((root / "CONTENT.sha256.json").read_bytes())
@@ -41,6 +41,13 @@ def verify(root: Path, checkout: Path | None) -> None:
         raise ValueError(
             f"manifest file list differs from release: {sorted(installed ^ set(manifest))[:5]}"
         )
+    if candidate:
+        # Historical releases remain verifiable without installing their units.
+        for path in root.rglob("qp-offsite-push*"):
+            raise ValueError(f"retired backup sender in candidate: {path.relative_to(root)}")
+        for unit in (root / "deploy/systemd").rglob("*"):
+            if unit.is_file() and b"qp-offsite-push" in unit.read_bytes():
+                raise ValueError(f"retired backup sender reference: {unit.relative_to(root)}")
     for filename, expected in manifest.items():
         if hashlib.sha256((root / filename).read_bytes()).hexdigest() != expected:
             raise ValueError(f"release mismatch: {filename}")
@@ -64,8 +71,11 @@ if __name__ == "__main__":
         type=Path,
         help="source checkout with a freshly built app/frontend/dist",
     )
+    parser.add_argument(
+        "--candidate", action="store_true", help="Reject retired deployment assets in a new build"
+    )
     args = parser.parse_args()
     try:
-        verify(args.release, args.checkout)
+        verify(args.release, args.checkout, candidate=args.candidate)
     except (OSError, ValueError) as exc:
         sys.exit(f"Release verification failed: {exc}")

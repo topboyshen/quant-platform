@@ -1,7 +1,8 @@
-import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError } from '../../api/client'
 import { setAuthed } from '../../router'
+import { accountSummary } from './accountSummary'
 import { readLedger, type Ledger } from './signalLedger'
 import { readValuation, type Valuation } from './ledgerValuation'
 
@@ -126,5 +127,6 @@ export function useLedgerFeed() {
     pause()
   })
 
-  return { result, valuation, offline, busy, error, warning, load: () => read(base, true) }
+  const summary = computed(() => result.value && accountSummary(result.value, valuation.value, offline))
+  return { result, summary, offline, busy, error, warning, load: () => read(base, true) }
 }

@@ -1,9 +1,9 @@
 <template>
   <n-space vertical>
-    <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !rows.length" emptyText="暂无报告">
+    <AsyncState :loading="loading" :error="error" :empty="!loading && !error && !rows.length" emptyText="暂无历史报告">
     <n-space>
       <n-select v-model:value="kind" :options="kindOptions" clearable placeholder="全部类型" style="width: 260px" @update:value="applyKind" />
-      <n-text depth="3">共 {{ total }} 份</n-text>
+      <n-text depth="3">历史业务日 {{ period }} · 共 {{ total }} 份</n-text>
     </n-space>
     <n-data-table :columns="columns" :data="rows" :loading="loading" :row-props="rowProps" size="small" />
     <n-pagination
@@ -41,6 +41,7 @@ import { onMounted, ref } from 'vue'
 import { NCard, NDataTable, NDescriptions, NDescriptionsItem, NDrawer, NDrawerContent, NH4, NPagination, NSelect, NSpace, NText } from 'naive-ui'
 import AsyncState from '../../components/AsyncState.vue'
 import { api } from '../../api/client'
+import { archivePeriod, type Archive } from './archive'
 import { fmt } from '../../util'
 
 interface Report { id: number; kind: string; business_date: string; version: number; status: string; content_sha256: string; frozen_at: string | null }
@@ -51,7 +52,7 @@ interface Detail { report: Report & { payload: { text?: string } }; sources: Sou
 const kind = ref<string | null>(null)
 const rows = ref<Report[]>([])
 const total = ref(0)
-const counts = ref<Record<string, number>>({})
+const period = ref('')
 const loading = ref(false)
 const error = ref('')
 const show = ref(false)
@@ -89,11 +90,11 @@ async function load() {
   const seq = ++loadSeq
   loading.value = true
   try {
-    const data = await api<{ total: number; counts: Record<string, number>; rows: Report[] }>(query())
+    const data = await api<Archive & { counts: Record<string, number>; rows: Report[] }>(query())
     if (seq !== loadSeq) return
     rows.value = data.rows
     total.value = data.total
-    counts.value = data.counts
+    period.value = archivePeriod(data)
     kindOptions.value = Object.entries(data.counts).map(([value, n]) => ({ label: `${value} (${n})`, value }))
   } catch (e) {
     if (seq === loadSeq) error.value = (e as Error).message
