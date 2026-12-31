@@ -77,6 +77,16 @@ try {
   await page.getByRole('link', { name: '更多', exact: true }).click()
   const directory = page.locator('.directory')
   await directory.waitFor({ state: 'visible' })
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 780 })
+    const links = page.locator('.nav a')
+    const rects = await links.evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().toJSON()))
+    check(rects.length === 4 && rects.every((r, i) =>
+      r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= width && r.top >= 0 && r.bottom <= 780 &&
+      (!i || r.left >= rects[i - 1].right)), `navigation clipped or overlapping at ${width}px`)
+    for (const link of await links.all()) await link.click({ trial: true })
+  }
+  await page.setViewportSize({ width: 1280, height: 800 })
   for (const [path] of ROUTES) {
     if (!path.startsWith('/research/')) {
       const href = new URL(urlFor(path)).pathname

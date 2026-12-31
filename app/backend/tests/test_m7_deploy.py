@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -15,12 +16,24 @@ DEPLOY = APP / "deploy"
 
 
 def test_router_covers_all_nav_sections():
-    text = (FRONTEND / "src" / "router.ts").read_text(encoding="utf-8")
-    for label in ("总览", "行情", "研究", "信号", "报告", "运维", "设置"):
-        assert f"label: '{label}'" in text, label
-    assert "Placeholder" not in text
-    for route in ("research", "signals", "reports", "settings", "market", "ops"):
-        assert f"path: '{route}'" in text, route
+    src = FRONTEND / "src"
+    router = (src / "router.ts").read_text(encoding="utf-8")
+    nav = (src / "navigation.ts").read_text(encoding="utf-8")
+    directory = (src / "views" / "Directory.vue").read_text(encoding="utf-8")
+    primary = nav.split("export const mainLinks = [", 1)[1].split("]", 1)[0]
+    assert re.findall(r"name: '([^']+)', label: '([^']+)'", primary) == [
+        ("research-decision", "交易决策"),
+        ("research-ledger", "模拟账户"),
+        ("research-results", "研究"),
+        ("more", "更多"),
+    ]
+    assert "Placeholder" not in router
+    for route in ("overview", "more", "research", "signals", "reports", "settings", "market", "ops"):
+        assert f"path: '{route}'" in router, route
+    for group in ("market", "signals", "reports", "ops"):
+        assert f"tools.{group}" in directory and f"section: '{group}'" in router
+    for route in ("overview", "settings"):
+        assert f"name: '{route}'" in directory
 
 
 def test_all_data_pages_use_shared_async_state():
@@ -41,12 +54,18 @@ def test_runbook_documents_build_release_and_rollback():
     assert "逐页验收" in text and "回滚" in text
     assert "node_modules" in text and "sourcemap" in text
     assert "/next/settings" in text
+    for page in ("overview", "more", "research/decision", "research/ledger", "research/results"):
+        assert f"`/next/{page}`" in text
 
 
-def test_layout_collapses_navigation_on_narrow_screens():
+def test_layout_keeps_primary_navigation_visible_on_narrow_screens():
     text = (FRONTEND / "src" / "views" / "Layout.vue").read_text(encoding="utf-8")
-    assert "menu-toggle" in text and "@media (max-width: 860px)" in text
-    assert "n-drawer" in text.lower() and "navOpen" in text
+    assert 'aria-label="主导航"' in text and 'v-for="link in mainLinks"' in text
+    mobile = re.search(r"@media\s*\(max-width:\s*\d+px\)(.*)", text, re.S)
+    assert mobile
+    nav = re.search(r"\.nav\s*\{([^}]+)\}", mobile[1])
+    assert nav and re.search(r"display:\s*grid", nav[1])
+    assert "grid-template-columns" in nav[1]
 
 
 def test_mobile_styles_keep_tables_scrollable():
