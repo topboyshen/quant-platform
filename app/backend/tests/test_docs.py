@@ -142,6 +142,19 @@ def test_research_index_covers_documented_projects():
     assert not (projects - linked)
 
 
+def test_imported_documentation_uses_shared_images():
+    directory = root() / "execution/quantdinger"
+    shared = root() / "signals/trading-radar/QuantDinger/docs/screenshots"
+    guides = [directory / "README.md", *(directory / "docs").glob("README_*.md")]
+    guides.extend((directory / "docs").glob("NOTIFICATION_TELEGRAM_CONFIG_*.md"))
+    for guide in guides:
+        images = re.findall(r'<img\s+src="([^"]*screenshots/[^"]+)"', guide.read_text(encoding="utf-8"))
+        assert images, guide
+        for image in images:
+            target = (guide.parent / image).resolve()
+            assert target.parent == shared and target.is_file(), image
+
+
 def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
     # Check only the repository rules, without requiring a Git checkout or
     # inheriting a developer's global ignore file.
@@ -149,53 +162,8 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
     env = {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
     ignored = {
-        ".ashare-trend/results/daily.csv",
-        "trend-bundle.json.gz",
-        "trend.json.gz",
         "trend-expenses.csv",
         "trend-roster.json",
-        "ashare-trend.html",
-        ".ashare-industry/private-input/quotes.bin",
-        "industry-sample.json.gz",
-        "industry.json.gz",
-        "ashare-industry.html",
-        "industry-study-local/coverage.csv",
-        "industry-study-local.zip",
-        ".ashare-leaders/private-input/market.bin",
-        "leaders-example.json.gz",
-        "leaders.json.gz",
-        "ashare-leaders.html",
-        "leaders-study-local/trades.csv",
-        "leaders-study-local.zip",
-        "leaders-study-local.zip.sha256",
-        ".ashare-persistence/parent/leaders.json.gz",
-        "persistence-example.json.gz",
-        "persistence.json.gz",
-        "ashare-persistence.html",
-        "persistence-study-local/forecasts.csv",
-        "persistence-study-local.zip",
-        "persistence-study-local.zip.sha256",
-        ".ashare-rotation/persistence/persistence.json.gz",
-        "rotation-example.json.gz",
-        "rotation.json.gz",
-        "ashare-rotation.html",
-        "rotation-study-local/forecasts.csv",
-        "rotation-study-local.zip",
-        "rotation-study-local.zip.sha256",
-        ".ashare-restart/rotation/rotation.json.gz",
-        "restart-example.json.gz",
-        "restart.json.gz",
-        "ashare-restart.html",
-        "restart-study-local/forecasts.csv",
-        "restart-study-local.zip",
-        "restart-study-local.zip.sha256",
-        ".ashare-precursor/restart/restart.json.gz",
-        "precursor-example.json.gz",
-        "precursor.json.gz",
-        "ashare-precursor.html",
-        "precursor-study-local/forecasts.csv",
-        "precursor-study-local.zip",
-        "precursor-study-local.zip.sha256",
         "web/workbench/.env",
         "web/workbench/private.key",
         "web/workbench/example.db",
@@ -221,15 +189,41 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
         "app/deploy/qp.env.example",
         "web/workbench/index.html",
         "app/frontend/src/main.ts",
-        "app/frontend/src/views/research/persistence.ts",
-        "app/backend/qp/research/persistence/study.py",
-        "app/frontend/src/views/research/rotation.ts",
-        "app/backend/qp/research/rotation/study.py",
-        "app/frontend/src/views/research/restart.ts",
-        "app/backend/qp/research/restart/study.py",
-        "app/frontend/src/views/research/precursor.ts",
-        "app/backend/qp/research/precursor/study.py",
+        "app/frontend/src/views/research/reportPages.json",
     }
+    for name in (
+        "trend",
+        "industry",
+        "leaders",
+        "persistence",
+        "rotation",
+        "restart",
+        "precursor",
+        "relay",
+        "horizon",
+        "capture",
+        "rebound",
+        "patience",
+        "competition",
+    ):
+        ignored.update(
+            {
+                f".ashare-{name}/private-input/day.csv",
+                f"{name}-bundle.json.gz",
+                f"{name}.json.gz",
+                f"ashare-{name}.html",
+                f"{name}-study-local/forecasts.csv",
+                f"{name}-study-local.zip",
+                f"{name}-study-local.zip.sha256",
+            }
+        )
+        tracked.update(
+            {
+                f"app/frontend/src/views/research/{name}.ts",
+                f"app/backend/qp/research/{name}/study.py",
+                f"research/{name.upper()}-GUIDE.md",
+            }
+        )
     result = subprocess.run(
         ["git", "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "--stdin"],
         cwd=tmp_path,

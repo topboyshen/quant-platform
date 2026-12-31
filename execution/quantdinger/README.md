@@ -1,6 +1,6 @@
 <div align="center">
   <a href="https://github.com/brokermr810/QuantDinger">
-    <img src="docs/screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
+    <img src="../../signals/trading-radar/QuantDinger/docs/screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
   </a>
 
   <h1>QuantDinger</h1>
@@ -151,12 +151,12 @@ QuantDinger is a **self-hosted, local-first** quantitative infrastructure layer 
 ---
 
 <div align="center">
-  <img src="docs/screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger quick demo: install, sign in, charting, AI analysis, and strategy workflow" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
+  <img src="../../signals/trading-radar/QuantDinger/docs/screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger quick demo: install, sign in, charting, AI analysis, and strategy workflow" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
   <p><sub><em>From zero to running stack — charting, AI research, and strategy workflow in minutes.</em></sub></p>
 </div>
 
 <div align="center">
-  <img src="docs/screenshots/architecture.png" alt="QuantDinger system architecture: Data Sources → Indicator / Signal / Strategy / Backtesting / AI Analysis layers → Execution, with the closed-loop quant workflow (Idea → Indicator → Strategy → Backtest → Optimize → Execute → Monitor)" width="960">
+  <img src="../../signals/trading-radar/QuantDinger/docs/screenshots/architecture.png" alt="QuantDinger system architecture: Data Sources → Indicator / Signal / Strategy / Backtesting / AI Analysis layers → Execution, with the closed-loop quant workflow (Idea → Indicator → Strategy → Backtest → Optimize → Execute → Monitor)" width="960">
   <p><sub><em>Closed loop: <strong>AI research → Strategy code → Backtest → Paper/Live execution → Monitoring</strong> — market data in, audited orders out.</em></sub></p>
 </div>
 
@@ -235,7 +235,7 @@ Deeper references: [AI Integration design](docs/agent/AI_INTEGRATION_DESIGN.md) 
   <tr>
     <td colspan="2" align="center">
       <a href="https://www.youtube.com/watch?v=wHIvvv6fmHA">
-        <img src="docs/screenshots/video_demo.png" alt="Video Demo" width="80%" style="border-radius: 12px;">
+        <img src="../../signals/trading-radar/QuantDinger/docs/screenshots/video_demo.png" alt="Video Demo" width="80%" style="border-radius: 12px;">
       </a>
       <br/>
       <sub>
@@ -248,12 +248,12 @@ Deeper references: [AI Integration design](docs/agent/AI_INTEGRATION_DESIGN.md) 
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="docs/screenshots/v31.png" alt="Indicator IDE" style="border-radius: 6px;"><br/><sub>Indicator IDE, charting, backtest, and quick trade</sub></td>
-    <td width="50%" align="center"><img src="docs/screenshots/v32.png" alt="AI Asset Analysis" style="border-radius: 6px;"><br/><sub>AI asset analysis and opportunity radar</sub></td>
+    <td width="50%" align="center"><img src="../../signals/trading-radar/QuantDinger/docs/screenshots/v31.png" alt="Indicator IDE" style="border-radius: 6px;"><br/><sub>Indicator IDE, charting, backtest, and quick trade</sub></td>
+    <td width="50%" align="center"><img src="../../signals/trading-radar/QuantDinger/docs/screenshots/v32.png" alt="AI Asset Analysis" style="border-radius: 6px;"><br/><sub>AI asset analysis and opportunity radar</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/screenshots/v33.png" alt="Trading Bots" style="border-radius: 6px;"><br/><sub>Trading bot workspace and automation templates</sub></td>
-    <td align="center"><img src="docs/screenshots/v34.png" alt="Strategy Live" style="border-radius: 6px;"><br/><sub>Strategy live operations, performance, and monitoring</sub></td>
+    <td align="center"><img src="../../signals/trading-radar/QuantDinger/docs/screenshots/v33.png" alt="Trading Bots" style="border-radius: 6px;"><br/><sub>Trading bot workspace and automation templates</sub></td>
+    <td align="center"><img src="../../signals/trading-radar/QuantDinger/docs/screenshots/v34.png" alt="Strategy Live" style="border-radius: 6px;"><br/><sub>Strategy live operations, performance, and monitoring</sub></td>
   </tr>
 </table>
 

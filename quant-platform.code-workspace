@@ -1,0 +1,25 @@
+{
+  "folders": [{ "path": "." }],
+  "settings": {
+    "files.exclude": {
+      ".venv": true,
+      "**/__pycache__": true,
+      "**/.pytest_cache": true,
+      "**/.ruff_cache": true,
+      "**/.mypy_cache": true,
+      "**/node_modules": true,
+      "app/frontend/dist": true,
+      "app/backend/build": true,
+      "archive": true,
+      "execution": true,
+      "market-data": true,
+      "ops": true,
+      "reports": true,
+      "signals": true,
+      "web": true,
+      "research/astock": true,
+      "research/research-ledger": true,
+      "research/research-system-phase2": true
+    }
+  }
+}

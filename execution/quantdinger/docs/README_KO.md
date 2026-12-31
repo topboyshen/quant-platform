@@ -1,6 +1,6 @@
 <div align="center">
   <a href="https://github.com/brokermr810/QuantDinger">
-    <img src="screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
+    <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
   </a>
 
   <h1>QuantDinger</h1>
@@ -66,12 +66,12 @@
 > QuantDinger는 **셀프호스트·로컬 우선** 퀀트 **OS**입니다. 매수 버튼 챗봇이 아니라 **멀티 LLM 리서치**, **Python 네이티브 전략**, **서버 사이드 백테스트**, **멀티 브로커 라이브**(10+ crypto venue, IBKR, MT5, Alpaca)를 하나의 프로덕션급 스택에 통합합니다.
 
 <div align="center">
-  <img src="screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger 빠른 데모" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger 빠른 데모" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
   <p><sub><em>제로에서 실행까지—차트, AI 리서치, 전략 워크플로를 몇 분 만에.</em></sub></p>
 </div>
 
 <div align="center">
-  <img src="screenshots/architecture.png" alt="QuantDinger 아키텍처" width="960">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/architecture.png" alt="QuantDinger 아키텍처" width="960">
   <p><sub><em>5계층 엔진 폐쇄 루프: <strong>아이디어 → 인디케이터 → 전략 → 백테스트 → 최적화 → 실행 → 모니터링</strong></em></sub></p>
 </div>
 
@@ -169,18 +169,18 @@ Git for Windows Bash에서는 위 macOS/Linux 한 줄 명령을 그대로 사용
   <tr>
     <td colspan="2" align="center">
       <a href="https://www.youtube.com/watch?v=wHIvvv6fmHA">
-        <img src="screenshots/video_demo.png" alt="데모" width="80%" style="border-radius: 12px;">
+        <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/video_demo.png" alt="데모" width="80%" style="border-radius: 12px;">
       </a>
       <br/><sub><a href="https://www.youtube.com/watch?v=wHIvvv6fmHA"><strong>▶ 데모 영상 보기</strong></a></sub>
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="screenshots/v31.png" alt="IDE" style="border-radius: 6px;"><br/><sub>인디케이터 IDE·차트·백테스트</sub></td>
-    <td width="50%" align="center"><img src="screenshots/v32.png" alt="AI" style="border-radius: 6px;"><br/><sub>AI 자산 분석</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v31.png" alt="IDE" style="border-radius: 6px;"><br/><sub>인디케이터 IDE·차트·백테스트</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v32.png" alt="AI" style="border-radius: 6px;"><br/><sub>AI 자산 분석</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/v33.png" alt="Bots" style="border-radius: 6px;"><br/><sub>트레이딩 봇</sub></td>
-    <td align="center"><img src="screenshots/v34.png" alt="Live" style="border-radius: 6px;"><br/><sub>라이브 전략·성과</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v33.png" alt="Bots" style="border-radius: 6px;"><br/><sub>트레이딩 봇</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v34.png" alt="Live" style="border-radius: 6px;"><br/><sub>라이브 전략·성과</sub></td>
   </tr>
 </table>
 

@@ -6,45 +6,11 @@
 
 ## 冻结输入
 
-使用第六阶段相同的项目环境、原始数据和各自独立保留的摘要。报告、名单、账本和实验目录保存在仓库外。先登记协议、干净版本和所有输入输出。不要用待验证文件自己生成的摘要代替原收据。
-
-| 变量 | 含义 |
-|---|---|
-| `FROZEN`、`PIN` | ETF 冻结目录和清单摘要 |
-| `STOCKS`、`STOCK_PIN` | 分类、历史权重及个股行情目录和清单摘要 |
-| `TRADING`、`TRADING_PIN` | 原价、权益、名称和状态目录及清单摘要 |
-| `INDUSTRY_ROOT` | 第二阶段行业信号链根摘要 |
-| `PARENT`、`PARENT_PIN` | 第六阶段压缩报告及其 SHA-256 |
-| `TRADES_PIN` | 第六阶段报告同目录的 `trades.csv` 摘要 |
-| `OUT`、`HTML` | 输入目录之外尚不存在的输出目录和单文件报告路径 |
-
-全部路径使用绝对路径，摘要用完整小写十六进制。在仓库根目录激活项目 Python 环境，安装前端锁定依赖后执行以下命令。
-
-```bash
-set -eu
-umask 077
-(
-  cd app/backend
-  python -B -m qp.research.precursor \
-    --dataset "${FROZEN:?}" --manifest-sha256 "${PIN:?}" \
-    --stocks "${STOCKS:?}" --stocks-sha256 "${STOCK_PIN:?}" \
-    --trading "${TRADING:?}" --trading-sha256 "${TRADING_PIN:?}" \
-    --signal-root "${INDUSTRY_ROOT:?}" \
-    --parent "${PARENT:?}" --parent-sha256 "${PARENT_PIN:?}" \
-    --trades-sha256 "${TRADES_PIN:?}" --out "${OUT:?}"
-)
-(cd "$OUT" && sha256sum -c SHA256SUMS)
-(
-  cd app/frontend
-  npm run export:precursor -- "$OUT"/precursor-*.json.gz "${HTML:?}"
-)
-```
-
-登记运行可给 Python 命令加 `--fixed-name`，保留原件，另复制一份按 `precursor-<压缩文件的完整小写 SHA-256>.json.gz` 命名后导入或导出。浏览器在本地读取。摘要仅核对内容与文件名是否一致。报告包含私人数据，只打开可信来源的文件。
+按[离线复算](README.md#离线复算)设置环境变量。使用上一阶段的压缩报告和同目录的成交表，在仓库根目录执行 `make study STAGE=precursor`。
 
 ## 在项目页和离线报告中核对
 
-打开「研究 → 启动前兆」后选择本机压缩报告，或直接用浏览器打开导出的单文件报告。个人报告包含交易模拟和研究明细，请妥善保管。
+打开「研究 → 更多研究 → 启动前兆」后选择本机压缩报告，或直接用浏览器打开导出的单文件报告。个人报告包含交易模拟和研究明细，请妥善保管。
 
 1. 先检查样本。原分配是主口径。全部机会包含因名额和重叠未参与的机会，切换后只改变识别样本。主样本与早期反证各自从 30 万元开始，同一历史已在前几轮使用。
 2. 识别页统计初筛通过的机会。原三席中至少有一个回调席同时转强且行业广度改善，即预测修复。主差为有前兆与无前兆两组后续修复率之差，单位为百分点。未到第十日或覆盖不足不能判错。无支持的组别不填零。

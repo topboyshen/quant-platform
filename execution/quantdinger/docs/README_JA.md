@@ -1,6 +1,6 @@
 <div align="center">
   <a href="https://github.com/brokermr810/QuantDinger">
-    <img src="screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
+    <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/logo.jpg" alt="QuantDinger Logo" width="220" height="220">
   </a>
 
   <h1>QuantDinger</h1>
@@ -66,12 +66,12 @@
 > QuantDinger は **セルフホスト・ローカルファースト** のクオンツ **OS** です。買いボタン付きチャットボットではなく、**マルチ LLM リサーチ**、**Python ネイティブ戦略**、**サーバサイドバックテスト**、**マルチブローカーライブ**（10+ crypto venue、IBKR、MT5、Alpaca）を 1 つの本番グレードスタックに統合します。
 
 <div align="center">
-  <img src="screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger クイックデモ" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/ezgif.com-animated-gif-maker.gif" alt="QuantDinger クイックデモ" width="920" style="border-radius: 12px; border: 1px solid #eaeef2;">
   <p><sub><em>ゼロから起動まで—チャート、AI リサーチ、戦略ワークフローを数分で。</em></sub></p>
 </div>
 
 <div align="center">
-  <img src="screenshots/architecture.png" alt="QuantDinger アーキテクチャ" width="960">
+  <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/architecture.png" alt="QuantDinger アーキテクチャ" width="960">
   <p><sub><em>五層エンジンのクローズドループ：<strong>アイデア → インジケータ → 戦略 → バックテスト → 最適化 → 執行 → 監視</strong></em></sub></p>
 </div>
 
@@ -169,18 +169,18 @@ Git for Windows の Bash なら、上記 macOS/Linux の 1 行コマンドが使
   <tr>
     <td colspan="2" align="center">
       <a href="https://www.youtube.com/watch?v=wHIvvv6fmHA">
-        <img src="screenshots/video_demo.png" alt="デモ動画" width="80%" style="border-radius: 12px;">
+        <img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/video_demo.png" alt="デモ動画" width="80%" style="border-radius: 12px;">
       </a>
       <br/><sub><a href="https://www.youtube.com/watch?v=wHIvvv6fmHA"><strong>▶ デモ動画を見る</strong></a></sub>
     </td>
   </tr>
   <tr>
-    <td width="50%" align="center"><img src="screenshots/v31.png" alt="IDE" style="border-radius: 6px;"><br/><sub>インジケータ IDE・チャート・バックテスト</sub></td>
-    <td width="50%" align="center"><img src="screenshots/v32.png" alt="AI" style="border-radius: 6px;"><br/><sub>AI アセット分析</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v31.png" alt="IDE" style="border-radius: 6px;"><br/><sub>インジケータ IDE・チャート・バックテスト</sub></td>
+    <td width="50%" align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v32.png" alt="AI" style="border-radius: 6px;"><br/><sub>AI アセット分析</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/v33.png" alt="Bots" style="border-radius: 6px;"><br/><sub>トレーディングボット</sub></td>
-    <td align="center"><img src="screenshots/v34.png" alt="Live" style="border-radius: 6px;"><br/><sub>ライブ戦略・パフォーマンス</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v33.png" alt="Bots" style="border-radius: 6px;"><br/><sub>トレーディングボット</sub></td>
+    <td align="center"><img src="../../../signals/trading-radar/QuantDinger/docs/screenshots/v34.png" alt="Live" style="border-radius: 6px;"><br/><sub>ライブ戦略・パフォーマンス</sub></td>
   </tr>
 </table>
 

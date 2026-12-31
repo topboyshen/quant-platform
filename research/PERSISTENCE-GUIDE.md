@@ -21,29 +21,9 @@
 
 ## 在本机重放
 
-从仓库根目录运行。普通模式的压缩文件名包含校验值，登记模式在命令末尾加 `--fixed-name`，固定输出为 `persistence.json.gz`。两种模式的压缩内容相同。
+按[离线复算](README.md#离线复算)设置环境变量，在仓库根目录执行 `make study STAGE=persistence`。
 
-```bash
-set -eu
-umask 077
-(
-  cd app/backend
-  python -B -m qp.research.persistence \
-    --dataset "${FROZEN:?}" --manifest-sha256 "${PIN:?}" \
-    --stocks "${STOCKS:?}" --stocks-sha256 "${STOCK_PIN:?}" \
-    --trading "${TRADING:?}" --trading-sha256 "${TRADING_PIN:?}" \
-    --signal-root "${INDUSTRY_ROOT:?}" \
-    --parent "${PARENT:?}" --parent-sha256 "${PARENT_PIN:?}" \
-    --out "${OUT:?}"
-)
-(cd "$OUT" && sha256sum -c SHA256SUMS)
-(
-  cd app/frontend
-  npm run export:persistence -- "$OUT"/persistence-*.json.gz "${HTML:?}"
-)
-```
-
-登记模式保留原件与 `SHA256SUMS`。另将压缩文件复制为 `persistence-<完整小写摘要>.json.gz` 供“研究 → 持续与衰竭”读取或传给导出命令。查看器在浏览器本机校验文件名摘要、时点、三项判据、名次分组、日账和结论。摘要无法证明签发人。仅打开来自可信工作区的报告和 HTML。导出时页面内嵌全部数据并禁止外部连接。
+登记模式保留原件与 `SHA256SUMS`。另将压缩文件复制为 `persistence-<完整小写摘要>.json.gz` 供“研究 → 更多研究 → 持续与衰竭”读取或传给导出命令。查看器在浏览器本机校验文件名摘要、时点、三项判据、名次分组、日账和结论。摘要无法证明签发人。仅打开来自可信工作区的报告和 HTML。导出时页面内嵌全部数据并禁止外部连接。
 
 ## 读懂 19 张表
 
