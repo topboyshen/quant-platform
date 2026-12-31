@@ -28,9 +28,9 @@ async function submit() {
   if (!username.value || !password.value) { error.value = '请输入用户名和密码'; return }
   loading.value = true; error.value = ''
   try {
-    await auth.login(username.value, password.value)
+    const user = await auth.login(username.value, password.value)
     password.value = ''
-    setAuthed(true)
+    setAuthed(true, user.username)
     const r = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/') ? route.query.redirect : '/'
     router.replace(r)
   } catch (e) {

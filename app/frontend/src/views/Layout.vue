@@ -1,54 +1,57 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { NButton, NLayout, NLayoutContent, NLayoutHeader } from 'naive-ui'
+import { auth } from '../api/client'
+import { activeSection, mainLinks } from '../navigation'
+import { sessionName, setAuthed } from '../router'
+
+const route = useRoute(), router = useRouter()
+const active = computed(() => activeSection(String(route.name)))
+async function logout() {
+  try { await auth.logout() } finally { setAuthed(false); router.replace({ name: 'login' }) }
+}
+</script>
+
 <template>
-  <n-layout style="height: 100%">
+  <n-layout style="height:100%">
     <n-layout-header bordered class="top">
-      <n-button class="menu-toggle" size="small" quaternary @click="navOpen = true">☰</n-button>
-      <span class="brand">Quant Platform</span>
-      <n-menu class="nav" mode="horizontal" :value="active" :options="menu" @update:value="go" />
-      <span class="user">{{ me?.name }}</span>
+      <router-link class="brand" to="/research/decision">
+        <svg width="25" height="25" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect width="28" height="28" rx="7" fill="#08695f"/>
+          <path d="M7 20v-4m7 4v-8m7 8V7" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+        </svg>
+        Quant Platform
+      </router-link>
+      <nav class="nav" aria-label="主导航">
+        <router-link v-for="link in mainLinks" :key="link.name" :to="{ name: link.name }"
+          :aria-current="link.name === active ? link.name === route.name ? 'page' : 'location' : undefined">
+          {{ link.label }}
+        </router-link>
+      </nav>
+      <span class="user">{{ sessionName }}</span>
       <n-button size="small" quaternary @click="logout">退出</n-button>
     </n-layout-header>
-    <n-drawer v-model:show="navOpen" placement="left" :width="220">
-      <n-drawer-content title="Quant Platform" closable>
-        <n-menu :value="active" :options="menu" @update:value="go" />
-      </n-drawer-content>
-    </n-drawer>
     <n-layout-content content-class="qp-content" content-style="padding: 20px;">
       <router-view />
     </n-layout-content>
   </n-layout>
 </template>
-<script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
-import { NButton, NDrawer, NDrawerContent, NLayout, NLayoutContent, NLayoutHeader, NMenu } from 'naive-ui'
-import { auth, type Me } from '../api/client'
-import { NAV, setAuthed } from '../router'
 
-const route = useRoute(), router = useRouter()
-const me = ref<Me | null>(null)
-const navOpen = ref(false)
-const menu = NAV.map((n) => ({ key: n.name, label: n.label }))
-const active = computed(() => { const n = String(route.name || 'overview'); return n.split('-')[0] })
-const DEFAULT_CHILD: Record<string, string> = {
-  research: 'research-decision',
-  signals: 'signals-runs',
-  reports: 'reports-center',
-}
-function go(key: string) { navOpen.value = false; router.push({ name: DEFAULT_CHILD[key] ?? key }) }
-async function logout() {
-  try { await auth.logout() } finally { setAuthed(false); router.replace({ name: 'login' }) }
-}
-onMounted(async () => { try { me.value = await auth.me() } catch { /* guard handles */ } })
-</script>
 <style scoped>
-.top { display: flex; align-items: center; gap: 16px; padding: 0 20px; height: 56px; }
-.brand { font-weight: 600; font-size: 16px; white-space: nowrap; }
-.nav { flex: 1 1 auto; min-width: 0; }
-.user { margin-left: auto; color: #666; font-size: 13px; white-space: nowrap; }
-.menu-toggle { display: none; font-size: 18px; }
-@media (max-width: 860px) {
-  .top { gap: 10px; padding: 0 12px; }
-  .nav { display: none; }
-  .menu-toggle { display: inline-flex; }
+.top { display:flex; align-items:center; gap:18px; padding:0 max(20px, (100% - 1160px) / 2); min-height:58px; }
+.brand { display:flex; align-items:center; gap:9px; font-weight:680; font-size:16px; white-space:nowrap; color:#173749; text-decoration:none }
+.nav { display:flex; align-self:stretch; margin-left:20px; gap:8px }
+.nav a { display:flex; align-items:center; justify-content:center; padding:2px 14px 0; border-bottom:3px solid transparent; color:#485e69; text-decoration:none; font-weight:550; white-space:nowrap; font-size:15px }
+.nav a:hover { color:#056c63; background:#f2f8f7 }
+.nav a[aria-current] { color:#056c63; border-color:currentColor; font-weight:700 }
+.user { margin-left:auto; min-width:0; font-size:13px; color:#5b707a; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+@media(max-width:780px) {
+  .top { padding:0 12px; gap:0 8px; flex-wrap:wrap }
+  .brand { height:44px; font-size:15px }
+  .brand svg { width:21px; height:21px }
+  .nav { order:1; margin:0; flex:0 0 100%; gap:0; display:grid; grid-template-columns:1.25fr 1.25fr 1fr 1fr }
+  .nav a { padding:0; min-height:41px; font-size:14px }
+  .user { max-width:calc(100% - 218px) }
 }
 </style>

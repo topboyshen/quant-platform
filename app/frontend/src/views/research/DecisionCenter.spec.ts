@@ -1,16 +1,18 @@
 import { enableAutoUnmount, flushPromises, mount, RouterLinkStub } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
+import { useRoute, useRouter } from 'vue-router'
 import { api } from '../../api/client'
+import { setAuthed } from '../../router'
 import DecisionCenter from './DecisionCenter.vue'
 import { allocation, decisionTitle, eventState, marketContext, type Daily } from './decision'
 import { bands, stages } from './resultLibrary'
 import type { Ledger } from './signalLedger'
 
-vi.mock('../../api/client', () => ({ api: vi.fn(), ApiError: class extends Error {} }))
+vi.mock(import('../../api/client'), async original => ({ ...await original(), api: vi.fn() }))
 vi.mock('../../router', () => ({ setAuthed: vi.fn() }))
 vi.mock('vue-router', () => ({ useRouter: vi.fn(), useRoute: vi.fn() }))
 enableAutoUnmount(afterEach)
-afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.mocked(api).mockReset() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.resetAllMocks() })
 
 const close = '2025-03-06', target = '2025-03-07'
 function sample(): Daily {
@@ -96,19 +98,84 @@ function show(d: Daily, ok = true) {
   }), { status: ok ? 200 : 503 })))
   return mount(DecisionCenter, { global: { stubs: { RouterLink: RouterLinkStub } } })
 }
-it('combines all thirteen research conclusions with today’s distinct signals even without a ledger', async () => {
-  const w = show(sample())
+async function openHistory(w: ReturnType<typeof show>) {
+  const details = w.get<HTMLDetailsElement>('details.history')
+  details.element.open = true
+  await details.trigger('toggle')
   await flushPromises()
+}
+it('keeps signals and warnings visible while loading all thirteen stages only on demand', async () => {
+  const d = sample()
+  d.watch[0] = { ...d.watch[0], kind: 'weekly_macd_golden_cross', source: '2025-02-28' }
+  const w = show(d)
+  await flushPromises()
+  expect(fetch).not.toHaveBeenCalled()
+  expect(w.get<HTMLDetailsElement>('details.history').element.open).toBe(false)
+  expect(w.get<HTMLDetailsElement>('details.industry').element.open).toBe(false)
+  expect(w.get('.market > [role="status"]').text()).toContain('未列出个股排名')
+  expect(w.get('.signal').text()).toContain('数据日 2025-02-28')
   expect(w.text()).toContain('成长类信号受限')
   expect(w.text()).toContain('账本待核对')
+  await w.get('.industry > summary').trigger('click')
   expect(w.text()).toContain('行业样本2')
   expect(w.text()).not.toContain('行业样本3')
   expect(w.text()).toContain('未确认强势')
+  await openHistory(w)
   expect(w.text()).toContain('两段历史模拟')
   const links = w.findAllComponents(RouterLinkStub).map(l => l.props('to'))
+  expect(links).toContain('/research/next')
+  expect(links).toContain('/research/combined')
   for (const slug of stages) expect(links.filter(l => l === '/research/' + slug)).toHaveLength(1)
+  await w.get('.history > summary').trigger('click')
+  await openHistory(w)
+  expect(fetch).toHaveBeenCalledTimes(1)
   await w.get('.ranks button').trigger('click')
   expect(w.text()).toContain('行业样本8')
+})
+it('estimates ETF costs inline without extra market or catalog reads', async () => {
+  const w = show(sample())
+  await flushPromises()
+  expect(w.get<HTMLDetailsElement>('details.trial').element.open).toBe(false)
+  await w.get('.trial > summary').trigger('click')
+  await w.get('.trial input').setValue('100000')
+  expect(w.get('.trade-costs').text()).toContain('99,900 份')
+  expect(fetch).not.toHaveBeenCalled()
+  expect(api).toHaveBeenCalledTimes(2)
+})
+it('retries a failed catalog independently from the signal and ledger feeds', async () => {
+  const w = show(sample())
+  vi.mocked(fetch).mockResolvedValueOnce(new Response('', { status: 503 }))
+  await openHistory(w)
+  expect(w.get('.history [role="alert"]').text()).toContain('历史研究未能核对')
+  await w.get('.history button').trigger('click')
+  await flushPromises()
+  expect(w.get('.history').text()).toContain('两段历史模拟')
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(api).toHaveBeenCalledTimes(2)
+})
+it.each([401, 403])('redirects an expired history session on HTTP %i', async status => {
+  const replace = vi.fn(), fullPath = '/research/decision'
+  vi.mocked(useRouter).mockReturnValue({ replace } as unknown as ReturnType<typeof useRouter>)
+  vi.mocked(useRoute).mockReturnValue({ fullPath } as ReturnType<typeof useRoute>)
+  const w = show(sample())
+  vi.mocked(fetch).mockResolvedValueOnce(new Response('', { status }))
+  await openHistory(w)
+  expect(setAuthed).toHaveBeenCalledWith(false)
+  expect(replace).toHaveBeenCalledWith({ name: 'login', query: { redirect: fullPath } })
+})
+it('cancels a pending history request on navigation, ignoring late auth failures', async () => {
+  const w = show(sample())
+  let finish!: (res: Response) => void
+  vi.mocked(fetch).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await openHistory(w)
+  await openHistory(w)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  const signal = vi.mocked(fetch).mock.calls[0][1]?.signal
+  w.unmount()
+  expect(signal?.aborted).toBe(true)
+  finish(new Response('', { status: 401 }))
+  await flushPromises()
+  expect(setAuthed).not.toHaveBeenCalled()
 })
 it('clears both lists at the exchange close even when historical files fail', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout','clearTimeout'] })
@@ -116,6 +183,7 @@ it('clears both lists at the exchange close even when historical files fail', as
   d.as_of = target + 'T14:59:59+08:00'
   const w = show(d, false)
   await flushPromises()
+  await openHistory(w)
   expect(w.text()).toContain('历史研究未能核对')
   expect(w.text()).toContain('行业样本0')
   vi.mocked(api).mockResolvedValue({ state: 'waiting', watch: [], run_id: null, close_day: target, for_day:'2025-03-10', as_of:target+'T15:00:01+08:00' })

@@ -1,21 +1,11 @@
-import { nextTick } from 'vue'
+import { nextTick, ref } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import { auth } from './api/client'
 import Layout from './views/Layout.vue'
 import Login from './views/Login.vue'
 import { researchRoutes } from './views/research/pages'
 
-// Route-level code splitting: every page (and ECharts) is a lazy chunk.
-
-export const NAV = [
-  { path: '/', name: 'overview', label: '总览' },
-  { path: '/market', name: 'market', label: '行情' },
-  { path: '/research', name: 'research', label: '研究' },
-  { path: '/signals', name: 'signals', label: '信号' },
-  { path: '/reports', name: 'reports', label: '报告' },
-  { path: '/ops', name: 'ops', label: '运维' },
-  { path: '/settings', name: 'settings', label: '设置' },
-]
+const tools = () => import('./views/ToolLayout.vue')
 
 export const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -23,9 +13,11 @@ export const router = createRouter({
     { path: '/login', name: 'login', component: Login, meta: { public: true } },
     {
       path: '/', component: Layout, children: [
-        { path: '', name: 'overview', component: () => import('./views/Overview.vue') },
+        { path: '', redirect: { name: 'research-decision' } },
+        { path: 'overview', name: 'overview', component: () => import('./views/Overview.vue') },
+        { path: 'more', name: 'more', component: () => import('./views/Directory.vue') },
         {
-          path: 'market', component: () => import('./views/market/MarketLayout.vue'), children: [
+          path: 'market', component: tools, props: { section: 'market' }, children: [
             { path: '', name: 'market', props: r => ({ job: r.query.job }), component: () => import('./views/market/Health.vue') },
             { path: 'instruments', name: 'market-instruments', component: () => import('./views/market/Instruments.vue') },
             { path: 'calendar', name: 'market-calendar', component: () => import('./views/market/Calendar.vue') },
@@ -38,7 +30,7 @@ export const router = createRouter({
           path: 'research', component: () => import('./views/research/ResearchLayout.vue'), children: researchRoutes,
         },
         {
-          path: 'signals', component: () => import('./views/signals/SignalsLayout.vue'), children: [
+          path: 'signals', component: tools, props: { section: 'signals' }, children: [
             { path: '', name: 'signals-runs', props: r => ({ evidenceRun: r.query.run }), component: () => import('./views/signals/Runs.vue') },
             { path: 'pool', name: 'signals-pool', component: () => import('./views/signals/EtfPool.vue') },
             { path: 'trends', name: 'signals-trends', component: () => import('./views/signals/Trends.vue') },
@@ -50,14 +42,14 @@ export const router = createRouter({
           ],
         },
         {
-          path: 'reports', component: () => import('./views/reports/ReportsLayout.vue'), children: [
+          path: 'reports', component: tools, props: { section: 'reports' }, children: [
             { path: '', name: 'reports-center', component: () => import('./views/reports/Center.vue') },
             { path: 'deliveries', name: 'reports-deliveries', component: () => import('./views/reports/Deliveries.vue') },
           ],
         },
         { path: 'settings', name: 'settings', component: () => import('./views/Settings.vue') },
         {
-          path: 'ops', component: () => import('./views/OpsLayout.vue'), children: [
+          path: 'ops', component: tools, props: { section: 'ops' }, children: [
             { path: '', name: 'ops', component: () => import('./views/Ops.vue') },
             { path: 'monitors', name: 'ops-monitors', component: () => import('./views/Monitors.vue') },
             { path: 'tasks', name: 'ops-tasks', component: () => import('./views/Tasks.vue') },
@@ -75,7 +67,11 @@ export const router = createRouter({
 })
 
 let authed: boolean | null = null
-export function setAuthed(v: boolean | null) { authed = v }
+export const sessionName = ref('')
+export function setAuthed(v: boolean | null, name = '') {
+  authed = v
+  sessionName.value = v ? name : ''
+}
 
 // Phone tab strips scroll horizontally (styles.css); keep the active tab in view
 // on every route change, including direct links into a later tab.
@@ -89,7 +85,7 @@ router.afterEach(() => {
 router.beforeEach(async (to) => {
   if (to.meta.public) return true
   if (authed === null) {
-    try { await auth.me(); authed = true } catch { authed = false }
+    try { setAuthed(true, (await auth.me()).name) } catch { setAuthed(false) }
   }
   return authed ? true : { name: 'login', query: { redirect: to.fullPath } }
 })

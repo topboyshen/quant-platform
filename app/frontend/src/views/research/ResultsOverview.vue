@@ -16,7 +16,7 @@ const cards = computed(() => props.data.stages.map((s, i) => ({
   <main class="qp-publication">
     <div class="pub-row">
       <h1>30 万元，值得这样投吗？</h1>
-      <router-link to="/research/next">查看下一交易日信号 →</router-link>
+      <router-link to="/research/decision">查看交易决策 →</router-link>
       <span class="pub-status">历史模拟 · 未接入实盘</span>
     </div>
     <section class="pub-banner">
@@ -47,7 +47,7 @@ const cards = computed(() => props.data.stages.map((s, i) => ({
         <h2>看信号与比较成本</h2>
         <p>新信号在收盘任务完成后显示。组合测算可比较扣除交易费、现金和时间成本后的盈亏，以及净值从高点回落了多少。</p>
         <div class="pub-links">
-          <router-link to="/research/ledger">看信号账本、持仓回撤和退出提醒 →</router-link>
+          <router-link to="/research/ledger">看模拟账户、持仓回撤和退出提醒 →</router-link>
           <router-link to="/research/next">看最新信号与单笔成本 →</router-link>
         </div>
       </section>

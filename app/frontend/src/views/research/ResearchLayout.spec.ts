@@ -4,16 +4,14 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import { router } from '../../router'
 import ResearchLayout from './ResearchLayout.vue'
 
-it('keeps five daily links visible and groups the remaining research routes', async () => {
+it('keeps historical results separate from daily navigation without losing grouped research routes', async () => {
   const navigation = createRouter({ history: createMemoryHistory(), routes: router.options.routes })
   await navigation.push('/research')
   const wrapper = mount(ResearchLayout, {
     global: { plugins: [navigation], stubs: { RouterView: true } },
   })
   try {
-    expect(wrapper.findAll('.n-tabs-tab').map(tab => tab.text())).toEqual([
-      '决策中心', '下一交易日', '信号账本', '成果总览', '30 万元组合',
-    ])
+    expect(wrapper.findAll('.research-heading a').map(tab => tab.text())).toEqual(['成果总览', '30 万元组合'])
     const menu = wrapper.get<HTMLSelectElement>('select[aria-label="更多研究"]')
     expect(menu.findAll('optgroup').map(el => el.attributes('label'))).toEqual(['账户与成本', '趋势研究', '研究工具'])
     expect(menu.findAll('optgroup option').map(el => el.text())).toEqual([
@@ -28,10 +26,12 @@ it('keeps five daily links visible and groups the remaining research routes', as
     await menu.setValue('competition')
     await changed
     expect(navigation.currentRoute.value.path).toBe('/research/competition')
-    await navigation.push('/research/ledger')
-    expect(menu.element.value).toBe('')
+    for (const page of ['decision', 'next', 'ledger']) {
+      await navigation.push('/research/' + page)
+      expect(wrapper.find('.research-heading').exists()).toBe(false)
+    }
     await navigation.push('/research/account')
-    expect(menu.element.value).toBe('account')
+    expect(wrapper.get<HTMLSelectElement>('select').element.value).toBe('account')
   } finally {
     wrapper.unmount()
   }

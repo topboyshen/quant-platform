@@ -44,7 +44,7 @@ async function verifyScopes(browser, urlFor, token) {
   await scoped.route(urlFor('/api/') + '**', route =>
     route.continue({ headers: { ...route.request().headers(), authorization: 'Bearer ' + token } }))
   try {
-    await scoped.goto(urlFor('/'))
+    await scoped.goto(urlFor('/overview'))
     await scoped.getByTestId('evidence-research').waitFor()
     assert.equal(await scoped.getByTestId('evidence-market').count(), 0)
     assert.doesNotMatch(await scoped.locator('body').innerText(), /market\.health|880500|880501|e2e_coverage/)
@@ -63,7 +63,7 @@ async function verifyScopes(browser, urlFor, token) {
 export async function verifyOverview(page, urlFor, token) {
   page.setDefaultTimeout(12000)
   for (const key of ['market', 'signals', 'research']) {
-    await page.goto(urlFor('/'))
+    await page.goto(urlFor('/overview'))
     if (key === 'market') {
       await page.getByText('market.health', { exact: true }).first().waitFor()
       const summary = await page.locator('body').innerText()
@@ -76,7 +76,7 @@ export async function verifyOverview(page, urlFor, token) {
       assert.equal(new URL(page.url()).searchParams.get('run'), '880002')
       await page.keyboard.press('Escape')
       await page.locator('[data-testid="run-drawer"]').waitFor({ state: 'hidden' })
-      await page.getByText('信号', { exact: true }).first().click()
+      await page.getByRole('link', { name: '信号分析', exact: true }).click()
       await page.getByText('共 2 次运行', { exact: true }).waitFor()
       await page.goBack()
       await page.locator('[data-testid="run-drawer"][data-run-id="880002"]').waitFor()
