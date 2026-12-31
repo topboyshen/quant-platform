@@ -1,8 +1,8 @@
 # 部署、运行与验收
 
-[应用开发与测试](../README.md) · [架构与每日任务](../../ARCHITECTURE.md) · [2026-12-25 测试发布 0.3.169](RELEASE-NOTES-2026-12-25-0.3.169-zh-CN.md)
+[应用开发与测试](../README.md) · [每日时间表](../../ARCHITECTURE.md#4-production-daily-timeline-scheduled-cst) · [历史记录](#历史记录)
 
-项目处于开发和测试观察阶段。发布说明记录切换当时的结果。核对正在运行的版本时，检查 `/opt/qp/current` 指向、发布清单和 `/api/health` 返回的版本及数据库状态。
+开发站的当前版本以 `/opt/qp/current` 指向、发布清单和 `/api/health` 返回的版本及数据库状态为准。当日质量与投递回执在系统总览 `/next/overview`，任务记录在 `/next/ops`。历史报告和投递档案保留原链接。
 
 ## 常用操作
 
@@ -13,6 +13,7 @@
 | 验证、切换或回退 | [清单核验](bin/qp-verify-release) · [切换手册](RELEASE-ACTIVATION.md) · [激活脚本](bin/qp-release-activate) | 切换前备份并核对迁移版本。自动回退覆盖代码和虚拟环境，数据库、系统脚本与单元另行处理。 |
 | 核验备份与恢复 | [恢复手册](BACKUP-RESTORE-RUNBOOK.md) · [恢复演练](bin/qp-restore-drill) | 分别核对 03:50 本机日备、04:15 本机导出及 Unraid 实收凭证。季度演练在独立集群恢复本机日备，分别看恢复点、业务验收及清理结果。 |
 | 排查任务或告警 | [同日上游检查](JOB-GATES.md) · [告警规则](ALERT-RULES.md) · [已知限制](KNOWN-LIMITATIONS.md) | 从 `ops.job_run` 找到任务及上游运行，再核对实际消费的文件和数据日期。 |
+| 排查 ETF 评分过期 | [生成与导入](#etf-评分更新) · [公司行动只读预演](ETF-CORPORATE-ACTION-REHEARSAL-2026-12-06.md) | 分别核对 20 日和 5 日评分的截止日、覆盖和内容。 |
 | 排查行情、信号或结算 | [Qlib 交接](QLIB-INCREMENTAL-VERIFICATION.md) · [记录链与影子结算](CHAIN-SHADOW-RUNBOOK.md) · [收益解释](OUTCOME-EXPLAINABILITY-2026-12-06.md) | 核对行情来源、交易日、决策归属及生效修订。 |
 | 核对报告与通知 | [投递状态](NOTIFY-DELIVERY-STATES-2026-12-06.md) · [真实通知开关](M4-LIVE-RUNBOOK.md) · [Telegram 出口](TELEGRAM-EGRESS-HA.md) | 区分任务完成、消息入队与送达。测试环境也可能启用真实投递。 |
 | 查看次日信号与研究报告 | [个人研究网页与会话核验](RESEARCH-LIBRARY.md) | 核对收盘记录、信号去重、模拟账与私有附件。 |
@@ -23,6 +24,15 @@
 - [环境变量示例](qp.env.example)、[Nginx 入口](nginx/qp-next-locations.conf)、[systemd 单元](systemd/)、[API 服务](systemd/qp-api.service)和[任务模板](systemd/qp-job@.service)用于对照主机实际配置。检查生效单元时一并查看覆盖配置。
 - [工具目录](bin/)包含发布、恢复、依赖审计和网络工具。[部署测试](tests/)覆盖出口与路由，[后端测试](../backend/tests/)包含单元文件和发布脚本检查。
 - 网络切换与诊断可查 [Mihomo 主备](MIHOMO-FAILOVER.md)、[SSH 配置](ssh/)、[独立出口示例](telegram-independent.yaml.example)和[周度探测查询](telegram-egress-week.sql)。
+
+## ETF 评分更新
+
+在 `/next/research/etf-score` 切换 20 日和 5 日，先看各自的「数据截止」和「可评分标的」。当天计划生成前，页面可能显示上一交易日。两个周期独立导入，单个周期成功不能证明另一个周期完整。
+
+1. **检查生成。** 按[时间表](../../ARCHITECTURE.md#4-production-daily-timeline-scheduled-cst)查看主机 `qp-etf-score-daily.service` 的两次计划及实际日志。先核实独立日历 `/opt/qp-score/trading-calendar.tsv` 覆盖目标日期，再查 `latest.json`（20 日）和 `latest-5d.json`（5 日）。文件位置见[导入任务](../backend/qp/jobs/research.py)及生效的 `QP_ETF_SCORE_INBOX`。
+2. **检查导入。** 对照[定时器](systemd/qp-research-etf-score.timer)和 `ops.job_run` 中 `research.etf_score_import` 的结果。`no_score_file` 表示两份都缺失。只缺一份时任务仍可能成功，须确认 `imports` 中同时有 `20d` 和 `5d`，且各自成功。`duplicate` 表示已有相同快照。核对 `research.etf_score_run` 的周期、截止日和批次，再对照明细覆盖与评分内容摘要。
+3. **遇到公司行动。** 保留原始失败和跳过记录，先核对公告、除权除息日、原始价格与因子，按[只读预演第 3 节](ETF-CORPORATE-ACTION-REHEARSAL-2026-12-06.md#3-重算口径)检查受影响日期。仅追加分红记录会遗漏因子变化。预演不改主库，排查期间不补跑或覆盖历史批次。
+4. **复核结果。** 以自然生成及导入的两份快照为准，另查研究报告、投递回执和独立数据质量检查。保留首次失败时间和恢复时间。
 
 ## 研究数据与即时核对
 
@@ -64,11 +74,11 @@
 
 ### 历次发布说明
 
-按 2026 年日期倒序，仅列本目录留存的版本说明。12 月 25 日的 0.3.169 测试发布见页首。
+按 2026 年日期倒序，仅列本目录留存的版本说明。另见[12 月 25 日至 31 日的主分支变更](../../docs/history/changes-2026-12-25-to-12-31.md)。
 
 | 日期 | 版本与主题 |
 |---|---|
-| 12 月 25 日 | [0.3.168 测试发布](RELEASE-NOTES-2026-12-25-0.3.168-zh-CN.md) |
+| 12 月 25 日 | [0.3.169 测试发布](RELEASE-NOTES-2026-12-25-0.3.169-zh-CN.md) · [0.3.168 测试发布](RELEASE-NOTES-2026-12-25-0.3.168-zh-CN.md) |
 | 12 月 17 日 | [0.3.157 研究与自然对账](RELEASE-NOTES-2026-12-17-0.3.157-zh-CN.md) |
 | 12 月 15 日 | [0.3.155 研究 R10](RELEASE-NOTES-2026-12-15-0.3.155-zh-CN.md) · [0.3.154 Qlib 修订](RELEASE-NOTES-2026-12-15-0.3.154-zh-CN.md) |
 | 12 月 14 日 | [0.3.153 影子价格](RELEASE-NOTES-2026-12-14-0.3.153-zh-CN.md) |

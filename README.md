@@ -2,7 +2,9 @@
 
 [中文项目指南](README.zh-CN.md) · [Architecture](ARCHITECTURE.md) · [Research](research/README.md) · [Deployment and releases](app/deploy/README.md)
 
-The nnG8 platform collects market data, evaluates signals, reconciles research results and delivers daily reports. Active development lives in [app/](app/README.md). The project is in development. Signal display and releases have no multi-day waiting period.
+Quant Platform brings daily signals, a simulated account and research reports together. Active development lives in [app/](app/README.md).
+
+After login, `/next/` opens daily decisions. Use the simulated ledger for holdings, costs and exits, Research for the thirteen studies and historical scenarios, and More for operations and archives. The [page directory](README.zh-CN.md#日常使用) lists direct paths.
 
 ## Start here
 
@@ -10,15 +12,13 @@ The nnG8 platform collects market data, evaluates signals, reconciles research r
 |---|---|
 | Change an API or page | [FastAPI](app/backend/qp/api/) · [Vue routes](app/frontend/src/router.ts) · [Tests](app/backend/tests/) |
 | Trace a scheduled job | [Timeline](ARCHITECTURE.md#4-production-daily-timeline-scheduled-cst) · [Job registry](app/backend/qp/jobs/registry.py) · [Upstream checks](app/deploy/JOB-GATES.md) |
-| Reproduce research | [Protocols, scripts and snapshots](research/README.md) · [On-demand reconciliation](app/deploy/CONTINUOUS-DUAL-ENGINE-RECONCILIATION-2026-12-16.md) |
-| Inspect simulated account statements | [Offline monthly statements, withdrawal scenarios and local reconciliation](research/PERSONAL-ACCOUNT.md) |
-| Verify return sources | [Matched risk, costs, drawdowns and forward evidence](research/RETURN-SOURCES-GUIDE.md) |
-| Review personal costs | [Cash replicas, low-turnover control, dated expenses and local reports](research/FULL-COST-GUIDE.md) |
-| Test trend timing | [Daily ETF breadth, exits, recovery and four-account comparison](research/TREND-GUIDE.md) |
+| Trace a signal or account entry | [Decision center](app/deploy/RESEARCH-LIBRARY.md#每日交易决策中心) · [Simulated ledger](app/deploy/RESEARCH-LIBRARY.md#信号账本) |
+| Reproduce research | [Account and costs](research/README.md#账户与成本) · [All thirteen studies](research/README.md#趋势研究) · [Offline replay](research/README.md#离线复算) |
+| Investigate a stale ETF score | [Generation and import checks](app/deploy/README.md#etf-评分更新) · [Read-only corporate action rehearsal](app/deploy/ETF-CORPORATE-ACTION-REHEARSAL-2026-12-06.md) |
 | Verify a test release | [Receipts and runbooks](app/deploy/README.md) · [Activation](app/deploy/RELEASE-ACTIVATION.md) · [Recovery](app/deploy/BACKUP-RESTORE-RUNBOOK.md) |
 | Investigate a limitation | [Known issues](app/deploy/KNOWN-LIMITATIONS.md) · [Legacy inventory](app/deploy/DECOMMISSION-ROADMAP.md) |
 
-## New kernel
+## Local development
 
 The Python 3.12 backend and Vue 3 frontend serve `/next/`. See the [application guide](app/README.md#tests-and-ci) for dependencies and the [CI workflow](.github/workflows/ci.yml) for release checks. From the repository root, `make help` lists local commands. After setup, `make docs` checks navigation and `make check` runs backend tests, repository asset checks and the frontend suite and build.
 

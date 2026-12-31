@@ -64,8 +64,8 @@ curl -fsS -o /dev/null -w '%{http_code}\n' https://<host>/next/api/health # 200
 | 13 | 信号 · 趋势 | `/next/signals/trends` | 日期查询 |
 | 14 | 信号 · 结果 | `/next/signals/outcomes` | 收益/超额 |
 | 15 | 信号 · 策略对比 | `/next/signals/strategy` | 20 日归因分组、样本门槛与基线筛选 |
-| 16 | 报告 · 中心 | `/next/reports` | 类型筛选 + 正文/来源 |
-| 17 | 报告 · 投递 | `/next/reports/deliveries` | 发送与回执分列 |
+| 16 | 历史档案 · 报告中心 | `/next/reports` | 筛选历史报告，查看正文和来源 |
+| 17 | 历史档案 · 投递与回执 | `/next/reports/deliveries` | 历史发送与回执分列，当日回执见 `/next/overview` |
 | 18 | 运维 | `/next/ops` 等 8 页 | 既有 M2 页面 |
 | 19 | 设置 | `/next/settings` | 账号/平台 |
 
