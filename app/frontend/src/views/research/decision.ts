@@ -1,4 +1,4 @@
-import { states, type Ledger } from './signalLedger'
+import { states, type Ledger, type LedgerRow } from './signalLedger'
 import type { Ready, Observation } from './nextSession'
 import type { Valuation } from './ledgerValuation'
 import { money } from './resultLibrary'
@@ -45,23 +45,64 @@ function findRow(d: Ready, s: Observation, ledger: Ledger) {
     && r.code === s.code && r.kind === s.kind && r.source === s.source)
 }
 
+// Show confirmed events even while an opening price is missing. A new
+// budget additionally requires a complete, reconciled cash record.
 export function pairedLedger(d: Ready, ledger?: Ledger) {
-  if (!ledger?.account.complete || ledger.coverage.last_day !== d.close_day
-    || ledger.as_of >= d.for_day + 'T15:00:00' || ledger.rows.some(r => r.state === 'unknown')
-    || !d.watch.every(s => !!findRow(d, s, ledger))) return
+  if (!ledger || ledger.coverage.last_day !== d.close_day || ledger.as_of >= d.for_day + 'T15:00:00'
+    || !d.watch.every(s => !!findRow(d, s, ledger))
+    || ledger.rows.some(r => r.trade_date === d.close_day && (r.run_id !== d.run_id
+      || (r.state === 'pending' && r.entry_date !== d.for_day)))) return
   return ledger
+}
+
+export function stockBatch(d: Ready, input?: Ledger) {
+  const ledger = pairedLedger(d, input)
+  const feed = ledger?.stock_feed
+  if (!ledger || !feed || feed.day !== d.close_day) return
+  const rows = ledger.rows.filter(r => r.trade_date === d.close_day && r.asset === 'stock')
+    .sort((a, b) => a.rank! - b.rank!)
+  if (rows.length && feed.state !== 'ready') return
+  return { ...feed, rows }
+}
+
+export function stockAction(row: LedgerRow, budgets: boolean) {
+  if (row.buy) return '实付 ' + money(row.buy.amount + row.buy.fee) + ' 元'
+  if (row.reserved) return row.reason + ' · 暂留 ' + money(row.reserved) + ' 元'
+  if (row.state === 'pending' && row.planned) return budgets ? '预分配 ' + money(row.planned) + ' 元' : '预算待核对'
+  return row.reason
+}
+
+export function showPlan(d: Daily, ledger?: Ledger) {
+  return !!ledger?.account.complete && !ledger.rows.some(r => r.state === 'unknown')
+    && d.quality !== 'warning' && !d.macro_incomplete && ['ok', 'growth_blocked'].includes(d.risk ?? '')
+    && ledger.as_of < d.for_day + 'T09:30:00' && d.as_of < d.for_day + 'T09:30:00'
 }
 
 // Match the exact closing attempt. Repeated reminders never consume new funds.
 export function allocation(d: Daily, input?: Ledger) {
   const fresh = d.watch.filter(s => s.first === d.close_day)
-  if (!fresh.length) return '无需为本批次追加模拟资金。'
+  const batch = stockBatch(d, input)
+  if (!fresh.length && !batch?.rows.length) {
+    if (batch?.state === 'ready') return '无需为本批次追加模拟资金。'
+    return 'ETF 无需为本批次追加模拟资金。'
+  }
   if (d.quality === 'warning' || d.macro_incomplete || !['ok', 'growth_blocked'].includes(d.risk ?? '')) {
     return '收盘数据或风控待核对，暂停展示新增预算。'
   }
-  const check = '账本或批次待核对，暂不分配新增资金。'
+  const check = '账本或批次待核对，暂不展示新增预算。'
   const ledger = pairedLedger(d, input)
-  if (!ledger) return check
+  if (!ledger?.account.complete || ledger.rows.some(r => r.state === 'unknown')) return check
+  if (ledger.rules.stock) {
+    const orders = ledger.rows.filter(r => r.trade_date === d.close_day && r.state === 'pending')
+    if (!orders.length) return '开盘结果以账本为准。已处理的信号不再分配资金。'
+    if (!showPlan(d, ledger)) return '已到开盘时间，等待模拟成交记录。'
+    const planned = (stock: boolean) => orders.reduce((sum, r) => sum + ((r.asset === 'stock') === stock ? r.planned! : 0), 0)
+    const etf = planned(false), stocks = planned(true)
+    if (stocks && !batch) return check
+    const preview = batch?.state === 'ready' ? '，个股 ' + money(stocks) + ' 元' : ''
+    return '预分配 · ETF ' + money(etf) + ' 元' + preview + '，预计剩余 ' + money(ledger.account.cash - etf - stocks)
+      + ' 元。尚未扣款，以开盘记录为准。'
+  }
   const pending = new Set<number>()
   for (const s of fresh) {
     const row = findRow(d, s, ledger)
@@ -76,18 +117,26 @@ export function allocation(d: Daily, input?: Ledger) {
     + ' 笔完整预算，共 ' + money(available * budget) + ' 元。整手数量与是否成交以开盘记录为准。'
 }
 
-export function decisionTitle(d: Ready, marks?: Valuation) {
+export function decisionTitle(d: Ready, marks?: Valuation, ledger?: Ledger) {
   const check = marks?.positions.filter(p => p.alert !== 'planned').length
   if (d.quality === 'warning') return '数据检查有异常，先核对本次收盘记录'
   if (check) return '先核对 ' + check + ' 笔持仓的退出提醒'
   const n = d.watch.filter(s => s.first === d.close_day).length
-  if (n) return '有 ' + n + ' 条新信号，先核对可用资金'
-  return d.watch.length ? '只有重复提醒，无新增模拟买入' : '没有新信号，无新增模拟买入'
+  const batch = stockBatch(d, ledger)
+  const etf = n ? 'ETF 新增 ' + n + ' 条' : d.watch.length ? 'ETF 只有重复提醒' : 'ETF 无新增'
+  if (batch?.state === 'blocked') return etf + '，个股暂停新增'
+  if (batch?.state !== 'ready') return etf + (batch?.state === 'waiting' ? '，等待个股资料' : '，个股待核对')
+  if (!batch.rows.length) return etf + '，个股无新增候选'
+  return etf + '，个股候选 ' + batch.rows.length + ' 只'
 }
 
-export function eventState(d: Ready, s: Observation, ledger?: Ledger) {
+export function eventState(d: Daily, s: Observation, ledger?: Ledger) {
   const row = ledger && findRow(d, s, ledger)
   if (!row) return '账本待核对'
+  if (row.state === 'pending' && row.planned !== undefined && showPlan(d, ledger)) {
+    return row.planned ? '预分配 ' + money(row.planned) + ' 元' : row.reason
+  }
+  if (row.state === 'unfilled' || row.state === 'unknown') return states[row.state] + ' · ' + row.reason
   if (row.state !== 'repeat') return states[row.state]
   const first = ledger?.rows.find(r => r.state !== 'repeat' && r.event_id === row.event_id)
   return first ? '首次记录 · ' + states[first.state] : '首次记录待核对'

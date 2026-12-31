@@ -2,8 +2,9 @@
 import { computed, ref } from 'vue'
 import { marketContext, type Daily } from './decision'
 import { pct } from './resultLibrary'
+import type { LedgerRow } from './signalLedger'
 
-const props = defineProps<{ brief: Daily; held?: string[] }>()
+const props = defineProps<{ brief: Daily; held?: string[]; candidates?: LedgerRow[] }>()
 const market = computed(() => marketContext(props.brief))
 const prices = computed(() => market.value?.prices)
 const breadth = computed(() => market.value?.breadth)
@@ -53,9 +54,12 @@ const change = (v: number) => (v > 0 ? '+' : '') + pct(v)
         <template v-if="group && group.breadth != null">
           <p>站上 60 日均线 {{ group.above }} / {{ group.n }} 家 · {{ group.eligible }} 家符合个股比较条件</p>
           <table v-if="group.picks.length">
-            <thead><tr><th>研究样本</th><th>前 15 日</th><th>近 5 日</th></tr></thead>
+            <thead><tr><th>行业前三</th><th>前 15 日</th><th>近 5 日</th></tr></thead>
             <tbody><tr v-for="pick in group.picks" :key="pick.code">
-              <th scope="row">{{ pick.name }}<small>{{ pick.code }}</small></th>
+              <th scope="row">{{ pick.name }}<small>{{ pick.code }}</small>
+                <small v-if="held?.includes(pick.code)" class="pub-profit">模拟持仓</small>
+                <small v-else-if="candidates?.some(r => r.sector === sector.code && r.code === pick.code)">本批候选</small>
+              </th>
               <td>{{ change(pick.early) }}</td><td>{{ change(pick.late) }}</td>
             </tr></tbody>
           </table>
@@ -65,11 +69,11 @@ const change = (v: number) => (v > 0 ? '+' : '') + pct(v)
         <small v-if="stocks && group?.picks.length">表内为个股涨跌幅。简称取自 {{ stocks.published }} 的分类资料，当日风险警示需另行核实。</small>
       </div>
     </div>
-    <p v-if="prices">在左侧或上方选择行业。按此前 15 个交易日的涨幅选出行业内前三名，再看近 5 日有无延续。排名仅供研究，不生成交易信号，不占模拟资金。</p>
+    <p v-if="prices">按此前 15 个交易日的涨幅选出行业内前三名，再看近 5 日有无延续。只有强势行业的首名可进入模拟候选。实际分配和成交以账本为准。</p>
     <details>
       <summary>排名依据和资料日期</summary>
       <p>行业按 ETF 近 60 个交易日涨幅排序，负收益也可能排在前三。收盘价在 60 日均线上且跑赢同期 510300 算领先一天。当天领先且最近 5 天至少领先 3 天，标记价格强势。使用未复权收盘价，只比较价格，不复刻整套历史入场规则。</p>
-      <p v-if="stocks">行业分类 {{ stocks.published }} · 指数权重 {{ stocks.snapshot }} · 个股行情 {{ brief.close_day }}。按第 3 阶段样本规则筛选，仅供比较。</p>
+      <p v-if="stocks">行业分类 {{ stocks.published }} · 指数权重 {{ stocks.snapshot }} · 个股行情 {{ brief.close_day }}。按第 3 阶段样本规则筛选。</p>
       <p>原始日线、成分有效期或个股覆盖不满足要求时，对应结果留空。个股行情通常晚于收盘信号更新。</p>
     </details>
   </section>

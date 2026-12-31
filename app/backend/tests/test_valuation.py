@@ -229,6 +229,7 @@ def test_no_calendar_cannot_time_an_exit_or_schedule_a_live_quote():
 
 
 def test_refuse_mixed_cutoffs_and_keep_ledger_on_source_outage(monkeypatch):
+    monkeypatch.setattr("qp.signals.stock_source.read_journal", lambda now: [])
     now = _at(TUE)
     ledger = book(reminder(), now=now)
     for other in (now + ONE, now.replace(tzinfo=None)):

@@ -1,4 +1,4 @@
-import { day, type Ledger, type LedgerRow } from './signalLedger'
+import { day, stockLeg, type Ledger, type LedgerRow } from './signalLedger'
 
 export const alerts = {
   planned: '未到期', next_session: '下个交易日到期', today: '今日到期',
@@ -127,17 +127,21 @@ export function readValuation(ledger: Ledger): Valuation {
     }
     const market = row.buy.shares * p.price
     const cost = row.buy.amount + row.buy.fee
+    const stock = row.asset === 'stock'
+    const trade = stock ? stockLeg(p.price, row.buy.shares, true) : null
     const sell = market * (1 - rules.slippage_rate)
-    const after = sell - Math.max(rules.min_commission, sell * rules.commission_rate) - sell * rules.stamp_duty_rate - cost
+    const after = trade ? trade.amount - trade.fee - cost
+      : sell - Math.max(rules.min_commission, sell * rules.commission_rate) - sell * rules.stamp_duty_rate - cost
     check(Number.isFinite(p.price) && p.price > 0 && timestamp(p.at) && p.at! <= v.as_of
       && p.at!.slice(0, 10) >= row.entry_date! && p.at!.slice(0, 10) === v.basis_day
       && close(p.value, market) && close(p.floating, market - cost) && close(p.liquidation_pnl, after))
     if (v.expires_at) {
-      check(p.source === 'tencent' && p.run_id === null && p.outcome_uid === null
+      check(!stock && p.source === 'tencent' && p.run_id === null && p.outcome_uid === null
         && sessionEnd(p.at!) === sessionEnd(v.as_of) && Date.parse(v.expires_at) <= Date.parse(p.at!) + 120_000)
     } else {
-      check(p.source === 'eod' && p.at!.endsWith('T15:00:00+08:00') && Number.isSafeInteger(p.run_id) && p.run_id! > 0
-        && (p.outcome_uid === null || typeof p.outcome_uid === 'string'))
+      check(p.source === 'eod' && p.at!.endsWith('T15:00:00+08:00')
+        && ((stock && p.run_id === null) || (Number.isSafeInteger(p.run_id) && p.run_id! > 0))
+        && (p.outcome_uid === null || (!stock && typeof p.outcome_uid === 'string')))
     }
     value += market
     sale += after

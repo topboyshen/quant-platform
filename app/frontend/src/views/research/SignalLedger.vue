@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import LedgerAssets from './LedgerAssets.vue'
 import LedgerLine from './LedgerLine.vue'
 import LedgerReceipts from './LedgerReceipts.vue'
 import LedgerValuation from './LedgerValuation.vue'
@@ -14,6 +15,7 @@ const rules = computed(() => result.value?.rules)
 const openCosts = computed(() => {
   const held = result.value?.rows.filter(r => r.state === 'holding') ?? []
   return {
+    stocks: held.filter(r => r.asset === 'stock').length,
     nextExit: held.filter(r => r.source_reason === 'awaiting_exit' && r.expected_exit)
       .map(r => r.expected_exit!).sort()[0],
     fees: held.reduce((sum, r) => sum + r.buy!.fee, 0),
@@ -21,12 +23,14 @@ const openCosts = computed(() => {
   }
 })
 const filter = ref<'all' | keyof typeof states>('all')
+const asset = ref<'all' | 'stock' | 'etf'>('all')
 const search = ref(''), limit = ref(20)
-watch([search, filter], () => { limit.value = 20 })
+watch([search, filter, asset], () => { limit.value = 20 })
 const first = computed(() => new Map(result.value?.rows.filter(r => r.state !== 'repeat').map(r => [r.event_id, r])))
 const entries = computed(() => {
   const term = search.value.trim().toLowerCase()
   return result.value?.rows.filter(r =>
+    (asset.value === 'all' || (r.asset ?? 'etf') === asset.value) &&
     (filter.value === 'all' || (filter.value === 'new' ? r.state !== 'repeat' : r.state === filter.value)) &&
     (!term || r.name.toLowerCase().includes(term) || r.event_id.toLowerCase().includes(term))
   ) ?? []
@@ -37,6 +41,7 @@ const extra = computed(() => [cash.value, time.value].every(s => /^\d{1,8}(\.\d{
 const records = ref<HTMLElement>()
 async function trace(event: string) {
   search.value = event
+  asset.value = 'all'
   filter.value = 'holding'
   await nextTick()
   const entry = records.value?.querySelector<HTMLDetailsElement>('details.entry')
@@ -55,7 +60,7 @@ onMounted(() => {
     <div class="pub-row">
       <h1>信号账本</h1>
       <div v-if="!offline" class="pub-links">
-        <router-link to="/research/next">查看最新信号 →</router-link>
+        <router-link to="/research/decision">查看每日决策 →</router-link>
         <button type="button" :disabled="busy" @click="load">刷新账本</button>
       </div>
     </div>
@@ -65,7 +70,7 @@ onMounted(() => {
       <LedgerValuation :ledger="result" :marks="valuation" :warning="warning" :busy="busy" :offline="offline" @trace="trace" />
       <section class="pub-panel settlement" data-testid="simulation">
         <div class="pub-row">
-          <h2>ETF 模拟账户 · 本金 {{ money(rules.capital) }} 元</h2>
+          <h2>{{ rules.stock ? 'ETF 和个股' : 'ETF' }}模拟账户 · 本金 {{ money(rules.capital) }} 元</h2>
           <span>{{ result.coverage.first_day || '暂无记录' }} {{ result.coverage.last_day ? '至 ' + result.coverage.last_day : '' }}</span>
         </div>
         <p v-if="result.rows.some(r => r.reference_basis === 'qfq')" class="pub-status">信号含前复权参考价，模拟结果不能当作真实成交。</p>
@@ -80,14 +85,15 @@ onMounted(() => {
           <div>持仓含费成本（元）<strong>{{ money(account.open_cost) }}</strong></div>
           <div>暂留资金（元）<strong>{{ money(account.reserved) }}</strong></div>
         </div>
+        <LedgerAssets :ledger="result" :marks="valuation" />
         <div>
           <p v-if="result.counts.settled">已结算 {{ result.counts.settled }} 笔 · 毛盈亏 {{ gain(account.gross) }} 元，扣费用 {{ money(account.fees) }} 元、滑点 {{ money(account.slippage) }} 元。</p>
           <p v-else>尚无完整买卖可核算盈亏。<span v-if="openCosts.nextExit">最早计划于 {{ openCosts.nextExit }} 收盘退出，实际结算以成交记录为准。</span></p>
-          <p v-if="result.counts.holding">持有 {{ result.counts.holding }} 笔，买入已付佣金 {{ money(openCosts.fees) }} 元，滑点 {{ money(openCosts.slippage) }} 元。两项都已计入持仓成本。</p>
+          <p v-if="result.counts.holding">持有 {{ result.counts.holding }} 笔，买入已付{{ openCosts.stocks ? '佣金和过户费合计' : '佣金' }} {{ money(openCosts.fees) }} 元，滑点 {{ money(openCosts.slippage) }} 元。两项都已计入持仓成本。</p>
           <p v-if="account.excess !== null && account.benchmark_net !== null">
             同期买入 {{ rules.benchmark_code }} 净盈亏 {{ gain(account.benchmark_net) }} 元，模拟信号相差 {{ gain(account.excess) }} 元。
           </p>
-          <p v-else-if="result.counts.settled">仅 {{ account.matched }} / {{ result.counts.settled }} 笔有同期对照，暂不合计差额。</p>
+          <p v-else-if="result.counts.settled">仅 {{ account.matched }} / {{ result.counts.settled }} 笔有同期对照，暂不合计差额。<span v-if="rules.stock">仅 ETF 做逐笔对照。</span></p>
           <p>可用现金 ＋ 持仓成本 ＋ 暂留资金 ＝ 本金 ＋ 已结算净盈亏。此处按持仓成本记账，不含浮动盈亏和个人开支。</p>
         </div>
       </section>
@@ -95,13 +101,14 @@ onMounted(() => {
       <div class="pub-split">
         <section class="pub-panel">
           <h2>这笔账怎么算？</h2>
-          <p>每单预算 {{ money(rules.notional) }} 元。相同代码、触发类型和数据日只记一次。买入后占用现金，收盘卖出款不能用于当天开盘。</p>
+          <p>ETF 每单预算 {{ money(rules.notional) }} 元。<span v-if="rules.stock">ETF 优先使用现金，再按行业强度给个股分配。个股单笔上限 {{ money(rules.stock.notional) }} 元，持仓成本与暂留合计最多 {{ money(rules.stock.limit) }} 元，同股不加仓。</span>收盘卖出款不能用于当天开盘。</p>
+          <p v-if="result.stock_feed">个股资料 · {{ result.stock_feed.day }} {{ result.stock_feed.message }}</p>
           <details>
             <summary>交易规则和数据覆盖</summary>
-            <p>同次决策的多个触发只尝试一笔买入。按信号日期、代码、类型和数据日依次使用现金，不足时不缩单、不借款。</p>
-            <p>按下一交易日开盘、T+{{ rules.horizon }} 收盘模拟，一手 {{ rules.lot_size }} 份。买卖各收佣金 {{ rules.commission_rate * 100 }}%，最低 {{ rules.min_commission }} 元。卖出印花税 {{ rules.stamp_duty_rate * 100 }}%。</p>
-            <p>每边 {{ rules.slippage_rate * 100 }}% 的滑点已计入成交价。实收减实付得到净盈亏，不再扣滑点。按原值计算后显示到分，分项可能有尾差。</p>
-            <p>对照 {{ rules.benchmark_code }} 使用相同预算、买卖日期和费用，波动风险可能不同。暂留资金用于成交情况尚待核对的记录。</p>
+            <p>同次决策只尝试一笔买入。按下一交易日开盘、持有第 {{ rules.horizon }} 个交易日收盘模拟。一手 {{ rules.lot_size }} 份或股。买卖各收佣金 {{ rules.commission_rate * 100 }}%，最低 {{ rules.min_commission }} 元。</p>
+            <p>ETF 按代码、类型和数据日排队，现金不足时不缩单、不借款。卖出印花税 {{ rules.stamp_duty_rate * 100 }}%，每边滑点 {{ rules.slippage_rate * 100 }}%。按原值计算后显示到分。</p>
+            <p v-if="rules.stock">个股取各强势行业首名。可用现金与个股剩余额度均须覆盖整笔预算。按原价金额计算，每边过户费 {{ rules.stock.transfer_rate * 100 }}%、滑点 {{ rules.stock.slippage_rate * 100 }}%，卖出收印花税 {{ rules.stock.stamp_duty_rate * 100 }}%。各项分别四舍五入到分。</p>
+            <p>成交额已计入滑点，实收减实付得到净盈亏。ETF 对照 {{ rules.benchmark_code }} 使用相同预算、买卖日期和费用，波动风险可能不同。暂留资金用于成交情况尚待核对的记录。</p>
             <p>读取 {{ result.coverage.runs }} 次定时运行，{{ result.coverage.incomplete_runs }} 次不完整，{{ result.coverage.invalid_sources }} 条来源异常。查询时间 {{ result.as_of.slice(0, 19).replace('T',' ') }}（上海时间）。</p>
           </details>
           <details>
@@ -122,6 +129,11 @@ onMounted(() => {
       <section ref="records" class="pub-panel records">
         <div class="pub-row">
           <h2>逐笔明细</h2>
+          <select v-if="rules.stock" v-model="asset" aria-label="按资产类别筛选">
+            <option value="all">全部资产</option>
+            <option value="etf">仅 ETF</option>
+            <option value="stock">仅个股</option>
+          </select>
           <input v-model="search" type="search" aria-label="筛选明细" placeholder="代码、名称或事件编号">
         </div>
         <div class="pub-options" role="group" aria-label="按信号或成交状态筛选">
@@ -132,7 +144,8 @@ onMounted(() => {
         <p>每条信号首次出现时算新增，之后按成交状态分类。点开一笔查看信号来源、现金和费用。</p>
         <p v-if="!entries.length" role="status">{{ result.rows.length ? '没有符合筛选条件的记录。' : '暂无可列出的信号。' }}</p>
         <div v-else>
-          <LedgerLine v-for="r in entries.slice(0, limit)" :key="r.run_id + ':' + r.event_id" :row="r" :origin="first.get(r.event_id)!" />
+          <LedgerLine v-for="r in entries.slice(0, limit)" :key="r.run_id + ':' + r.event_id"
+            :row="r" :origin="first.get(r.event_id)!" :show-plan="account.complete && !warning" />
         </div>
         <button v-if="entries.length > limit" @click="limit += 20">继续查看（还剩 {{ entries.length - limit }} 条）</button>
       </section>

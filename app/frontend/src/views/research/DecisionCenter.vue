@@ -6,9 +6,10 @@ import { setAuthed } from '../../router'
 import DecisionAccount from './DecisionAccount.vue'
 import DecisionMarket from './DecisionMarket.vue'
 import DecisionNotes from './DecisionNotes.vue'
-import { allocation, decisionTitle, eventState, marketContext, pairedLedger, riskLabel } from './decision'
+import { allocation, decisionTitle, eventState, marketContext, pairedLedger, riskLabel, showPlan, stockAction, stockBatch } from './decision'
 import { kinds } from './nextSession'
 import { catalog, gain, money, pct, periods, type Catalog } from './resultLibrary'
+import { states } from './signalLedger'
 import { qualityLabels, useBrief } from './useBrief'
 import { useLedgerFeed } from './useLedgerFeed'
 import './publication.css'
@@ -23,7 +24,8 @@ const matched = computed(() => ready.value && !warning.value ? pairedLedger(read
 const context = computed(() => ready.value && marketContext(ready.value))
 const leaders = computed(() => context.value?.prices?.sectors.filter(s => s.strong).map(s => s.name))
 const budget = computed(() => ready.value && allocation(ready.value, matched.value))
-const headline = computed(() => ready.value && decisionTitle(ready.value, valuation.value))
+const stocks = computed(() => ready.value && stockBatch(ready.value, matched.value))
+const headline = computed(() => ready.value && decisionTitle(ready.value, valuation.value, matched.value))
 let request: AbortController | undefined
 
 async function history() {
@@ -54,7 +56,7 @@ onBeforeUnmount(() => request?.abort())
 <template>
   <main class="qp-publication center">
     <header class="pub-row">
-      <div><h1>每日交易决策中心</h1><small>30 万元模拟账户 · 只读，不连接券商</small></div>
+      <div><h1>每日交易决策中心</h1><small>ETF 和个股共用 30 万元模拟账户 · 只读，不连接券商</small></div>
       <button type="button" :disabled="busy || reading" @click="refresh">刷新数据</button>
     </header>
     <section v-if="ready && counts" class="pub-banner today" aria-label="今日安排">
@@ -62,13 +64,13 @@ onBeforeUnmount(() => request?.abort())
       <h2>{{ headline }}</h2>
       <div class="pub-summary">
         <div>扫描 ETF<strong>{{ ready.scanned }} 只</strong></div>
-        <div>新增信号<strong>{{ counts.fresh }} 条</strong></div>
-        <div>重复提醒<strong>{{ counts.repeats }} 条</strong></div>
-        <div>风控拦截<strong>{{ ready.blocked_count }} 只</strong></div>
+        <div>ETF 新增<strong>{{ counts.fresh }} 条</strong></div>
+        <div>ETF 重复<strong>{{ counts.repeats }} 条</strong></div>
+        <div>个股候选<strong>{{ stocks?.state === 'ready' ? stocks.rows.length + ' 只' : stocks?.state === 'blocked' ? '已拦截' : '待核对' }}</strong></div>
       </div>
       <div class="digest">
         <span v-if="leaders">价格强势行业 · {{ leaders.join('、') || '暂无' }}</span>
-        <span v-if="matched">持仓 {{ matched.counts.holding }} 笔 · 可用 {{ money(matched.account.cash) }} 元</span>
+        <span v-if="matched?.account.complete">持仓 {{ matched.counts.holding }} 笔 · 可用 {{ money(matched.account.cash) }} 元</span>
         <span v-else>当批账户待核对</span>
       </div>
       <p>{{ budget }}</p>
@@ -86,7 +88,7 @@ onBeforeUnmount(() => request?.abort())
       <router-link to="/signals">查看运行记录 →</router-link>
     </section>
     <section v-if="ready" class="pub-panel">
-      <div class="pub-row"><h2>ETF 信号与资金安排</h2><router-link to="/research/next">试算单笔费用和保本涨幅 →</router-link></div>
+      <div class="pub-row"><h2>ETF 优先 · 每笔上限 10 万元</h2><router-link to="/research/next">试算 ETF 费用和保本涨幅 →</router-link></div>
       <p v-if="!signals.length">本批次没有放行的 ETF 信号。</p>
       <div v-for="s in signals" :key="[s.code, s.kind, s.source].join('/')" class="signal">
         <span><b>{{ s.name }}</b> {{ s.code }}</span>
@@ -94,7 +96,25 @@ onBeforeUnmount(() => request?.abort())
         <b class="first">{{ s.first === ready.close_day ? '新增' : '重复 · ' + s.first }}</b>
         <span>{{ eventState(ready, s, matched) }}</span>
       </div>
-      <p>同一决策的多个触发合为一笔。重复提醒不再买入，收盘卖出款不能用于当天开盘。信号查询于 {{ ready.as_of.slice(0,19).replace('T',' ') }}，名单在 {{ ready.for_day }} 15:00 失效。</p>
+      <p>拦截 {{ ready.blocked_count }} 只 ETF。重复提醒不加仓。</p>
+      <div class="pub-row">
+        <h2>个股候选 · 每笔上限 3 万元</h2>
+        <span v-if="matched?.account.stock_used != null">个股占用 {{ money(matched.account.stock_used) }} / 90,000 元</span>
+      </div>
+      <p v-if="stocks?.state !== 'ready'" class="pub-status" role="status">{{ stocks?.message || '当日个股账本待核对，暂不展示个股分配。' }}</p>
+      <p v-else>{{ stocks.message }}</p>
+      <div v-for="row in stocks?.rows" :key="row.event_id" class="signal" data-testid="stock-candidate">
+        <span><b>{{ row.name }}</b> {{ row.code }}</span>
+        <span>{{ context?.prices?.sectors.find(s => s.code === row.sector)?.name || row.sector }} · 行业首名</span>
+        <b class="first">{{ row.planned === 0 ? '未分预算' : states[row.state] }}</b>
+        <span>{{ stockAction(row, showPlan(ready, matched)) }}</span>
+      </div>
+      <p>按行业近 60 日涨幅分配，同股不加仓。个股需等日线确认成交。</p>
+      <details>
+        <summary>如何分配资金？</summary>
+        <p>强势行业各取第 1 名。现金和剩余额度都要够 3 万元，额度按持仓成本和暂留资金计算。每个决策只尝试一次，收盘卖出款不能用于当天开盘。</p>
+        <p>计划 {{ ready.for_day }} 开盘买入，第 20 个交易日收盘退出。信号查询于 {{ ready.as_of.slice(0,19).replace('T',' ') }}，名单在 {{ ready.for_day }} 15:00 失效。</p>
+      </details>
     </section>
     <DecisionNotes v-if="research" :data="research" :ids="[1, 6, 7]" question="要不要择时、等待反弹或提前入场？" />
 
@@ -102,7 +122,7 @@ onBeforeUnmount(() => request?.abort())
     <p v-else class="pub-state" role="status">{{ accountError || '正在核对模拟账户与持仓…' }}</p>
     <DecisionNotes v-if="research" :data="research" :ids="[4, 5, 9, 10, 11, 12]" question="持有、回调与退出，历史上哪些做法有效？" />
 
-    <DecisionMarket v-if="ready" :brief="ready" :held="matched ? held : undefined" />
+    <DecisionMarket v-if="ready" :brief="ready" :held="matched?.account.complete ? held : undefined" :candidates="stocks?.rows" />
     <DecisionNotes v-if="research" :data="research" :ids="[2, 3, 8, 13]" question="怎么选行业和强股，要不要追新龙头？" />
 
     <section class="pub-panel">
@@ -115,7 +135,7 @@ onBeforeUnmount(() => request?.abort())
             <b>净盈亏 {{ gain(period.net) }} 元 · 最大回撤 {{ pct(period.dd) }}</b>
           </div>
         </div>
-        <p>两段各以 30 万元起算，按历史组合扣除模拟交易费用、现金开支和时间折价。上方展开的研究结论用于对照。历史盈亏不计入当前 ETF 账本，各阶段差额不能相加。</p>
+        <p>两段各以 30 万元起算，按历史组合扣除模拟交易费用、现金开支和时间折价。历史盈亏不计入当前模拟账户，各阶段差额不能相加。</p>
         <router-link to="/research/combined">比较成本情景和每月提取 3 万元的缺口 →</router-link>
       </template>
       <p v-else-if="failed" role="alert">历史研究未能核对，当前信号和账本仍可单独查看。<button type="button" @click="history">重新读取</button></p>

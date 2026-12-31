@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { byteLimit, fields, receipts } from './ledgerReceipts'
 import { gain, money } from './resultLibrary'
-import type { Ledger } from './signalLedger'
+import { unit, type Ledger } from './signalLedger'
 
 const props = defineProps<{ ledger: Ledger }>()
 const real = shallowRef<ReturnType<typeof receipts>>()
@@ -61,10 +61,10 @@ async function open(event: Event) {
       <p>按每个事件卖出实收减买入实付，已含交割费用。持仓和未到账事件单列。卖出当日即到账的记录待核对，暂不计入。未计分红和个人开支。</p>
       <details v-for="p in real.positions" :key="p.signal.event_id">
         <summary>{{ p.signal.name }} {{ p.signal.code }} · 首次 {{ p.signal.first }} ·
-          {{ p.net !== null ? gain(p.net) + ' 元' : p.pending ? '结算待核实' : '持有 ' + p.balance + ' 份' }}</summary>
+          {{ p.net !== null ? gain(p.net) + ' 元' : p.pending ? '结算待核实' : '持有 ' + p.balance + ' ' + unit(p.signal) }}</summary>
         <p>事件编号 {{ p.signal.event_id }}</p>
         <p v-for="(f, i) in p.fills" :key="i">{{ f.date }} {{ f.side === 'buy' ? '买入' : '卖出' }}
-          {{ f.quantity }} 份 × {{ f.price }} 元 · 费用 {{ f.fee }} 元 · 含费金额 {{ money(f.amount) }} 元 · 结算日 {{ f.settled || '待定' }}</p>
+          {{ f.quantity }} {{ unit(p.signal) }} × {{ f.price }} 元 · 费用 {{ f.fee }} 元 · 含费金额 {{ money(f.amount) }} 元 · 结算日 {{ f.settled || '待定' }}</p>
       </details>
       <button type="button" @click="clearReceipts">清除交割记录</button>
     </template>

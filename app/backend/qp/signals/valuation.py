@@ -11,9 +11,11 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from qp.signals import stock_fees
 from qp.signals.account_ledger import _leg, build_ledger
 from qp.signals.chain_base import CST
 from qp.signals.ledger_source import read_ledger_source
+from qp.signals.stock_source import stock_inputs, stock_marks
 from qp.signals.valuation_source import read_valuation_source
 
 Row = dict[str, Any]
@@ -25,13 +27,17 @@ def account_inputs(db: Session, now: dt.datetime) -> tuple[Row, Row | None]:
     """Use the same repeatable-read snapshot for orders, marks and calendar."""
     valid: set[int] = set()
     source = read_ledger_source(db, now=now, valid_run_ids=valid)
+    feed, pages, runs = stock_inputs(db, now, valid, source)
     ledger = build_ledger(source, now=now)
+    ledger["stock_feed"] = feed
     try:
         window = read_valuation_source(db, ledger, now=now, valid_run_ids=valid)
+        window["stock_waiting"] = feed["state"] == "waiting"
+        window["closes"].update(stock_marks(ledger, window["sessions"], pages, runs))
     except SQLAlchemyError:
         # All ledger fields are detached scalars. A price source failure must
         # not prevent inspecting existing payments or the independent brief.
-        log.warning("ETF valuation source unavailable")
+        log.warning("Account valuation source unavailable")
         return ledger, None
     return ledger, window
 
@@ -71,6 +77,11 @@ def _refresh(window: Row, now: dt.datetime, *, first: bool, missing: bool) -> dt
     # Only refresh this view. This never triggers data collection.
     if window["today_state"] == "open" and now.time() < dt.time(17, 55):
         return now + dt.timedelta(minutes=1 if missing else 5)
+    # The evening stock archive can arrive after the ETF closing jobs.
+    if window.get("stock_waiting") and window["today_state"] == "open" and now.time() < dt.time(23, 40):
+        if now.time() < dt.time(23, 25):
+            return _at(day, 23, 26)
+        return min(now + dt.timedelta(minutes=2), _at(day, 23, 40))
     # Advance dated reminders at midnight, including across weekends.
     return _at(day + dt.timedelta(days=1), 0)
 
@@ -115,6 +126,8 @@ def _mark(row: Row, window: Row, day: dt.date | None) -> Row | None:
         return None
     item = window["closes"].get((day, row["code"]))
     if not item or item["basis"] != row["reference_basis"]:
+        return None
+    if row.get("asset") == "stock" and not stock_fees.valid_price(item["price"]):
         return None
     return item
 
@@ -177,7 +190,10 @@ def _position(row: Row, window: Row, now: dt.datetime, quote: Row | None, horizo
         out.update(source="eod", at=_stamp(_at(day, 15)), run_id=mark["run_id"], outcome_uid=mark["outcome_uid"])
     shares = row["buy"]["shares"]
     floating = _unrealized(row, price)
-    hypothetical = _leg(price, shares, sale=True)
+    if row.get("asset") == "stock":
+        hypothetical = stock_fees.leg(window["latest_close"], price, shares, sale=True)
+    else:
+        hypothetical = _leg(price, shares, sale=True)
     out.update(
         price=price,
         value=shares * price,
@@ -261,8 +277,11 @@ def value_account(ledger: Row, window: Row, *, now: dt.datetime, quotes: Row | N
     state = phase(window, now)
     held = [r for r in ledger["rows"] if r["state"] == "holding"]
     issues = []
-    expiry = _quotes(held, window, now, quotes) if state == "trading" and quotes else None
-    if state == "trading" and not expiry and held:
+    has_stocks = any(r.get("asset") == "stock" for r in held)
+    expiry = _quotes(held, window, now, quotes) if state == "trading" and quotes and not has_stocks else None
+    if has_stocks and state == "trading":
+        issues.append("持有个股时，全账户统一按同一交易日的收盘价估值，盘中不混用 ETF 实时报价。")
+    elif state == "trading" and not expiry and held:
         issues.append("盘中报价未就绪、已失效或昨收不匹配，暂按上个交易日收盘参考。")
     elif state == "lunch" and held:
         issues.append("午间休市，暂按上个交易日收盘参考，下午开盘后刷新。")
@@ -293,7 +312,7 @@ def value_account(ledger: Row, window: Row, *, now: dt.datetime, quotes: Row | N
         phase=state,
         as_of=ledger["as_of"],
         basis_day=day,
-        refresh_at=_stamp(_refresh(window, now, first=quotes is None, missing=not valid)),
+        refresh_at=_stamp(_refresh(window, now, first=quotes is None and not has_stocks, missing=not valid)),
         expires_at=_stamp(expiry),
         positions=positions,
         series=points,

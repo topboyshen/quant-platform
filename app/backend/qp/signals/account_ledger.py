@@ -1,8 +1,8 @@
-"""Cash-constrained projection of scheduled ETF alerts. No writes or trading.
+"""Cash-constrained projection of scheduled ETF and stock alerts. No writes or trading.
 
 A source event owns exactly its first allowed attempt, even if it didn't fill.
-Compute purchases independently in decimal without synthesizing a sale. Check
-each settlement against both the production convention and the recorded return.
+ETF settlements reconcile to recorded returns. Stock fills use dated raw
+prices and the leaders study's integer-fen expenses. Both share one cash queue.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Any
 from urllib.parse import quote
 
+from qp.signals import stock_fees
 from qp.signals.chain_base import CST
 from qp.signals.data_quality import HORIZON
 from qp.signals.outcome_core import OutcomeSettings
@@ -45,6 +46,9 @@ _REASONS = {
     "awaiting_exit": "已模拟买入，等待持有期结束",
     "exit_missing": "已买入，缺少到期卖出记录",
     "limit_down_no_executable_liquidity": "已买入，跌停无法卖出",
+    "stock_duplicate": "同一只股票已有持仓或待核实买入，不重复加仓",
+    "stock_limit": "个股 9 万元总额度不足一笔完整预算",
+    "stock_cash": "ETF 优先分配后，可用现金不足个股单笔 3 万元预算",
 }
 
 
@@ -71,6 +75,13 @@ def _purchase(price: Decimal) -> Row | None:
     return _leg(price, int(lots) * SETTINGS.lot_size) if lots >= 1 else None
 
 
+def _settlement(buy: Row, sell: Row) -> Row:
+    gross = (sell["price"] - buy["price"]) * buy["shares"]
+    fees = buy["fee"] + sell["fee"]
+    slippage = buy["slippage"] + sell["slippage"]
+    return dict(sell=sell, gross=gross, fees=fees, slippage=slippage, net=gross - fees - slippage)
+
+
 def _round_trip(buy: Row, close: Any, recorded: Any) -> Row | None:
     if not _price(close) or recorded is None or not math.isfinite(recorded):
         return None
@@ -87,17 +98,15 @@ def _round_trip(buy: Row, close: Any, recorded: Any) -> Row | None:
     if canonical is None or canonical.shares != buy["shares"]:
         return None
     sell = _leg(Decimal(str(close)), canonical.shares, sale=True)
-    gross = (sell["price"] - buy["price"]) * canonical.shares
-    fees = buy["fee"] + sell["fee"]
-    slippage = buy["slippage"] + sell["slippage"]
-    net = gross - fees - slippage
+    result = _settlement(buy, sell)
+    net = result["net"]
     # Persisted chain rates have eight fractional digits. No cent rounding
     # between legs, no second deduction of the slippage embedded in fills.
     if not math.isclose(canonical.net_return, float(net / BUDGET), abs_tol=1e-12, rel_tol=0):
         return None
     if not math.isclose(float(recorded), float(net / BUDGET), abs_tol=5.001e-9, rel_tol=0):
         return None
-    return dict(sell=sell, gross=gross, fees=fees, slippage=slippage, net=net)
+    return result
 
 
 def _benchmark(raw: Row) -> Row | None:
@@ -152,15 +161,56 @@ def _event(raw: Row, first: dt.date) -> Row:
         benchmark=None,
         excess=None,
     )
+    if raw.get("asset") == "stock":
+        row.update(asset="stock", sector=raw["sector"], rank=raw["rank"], budget=stock_fees.NOTIONAL)
+        if raw.get("reason_text"):
+            row["reason"] = raw["reason_text"]
     return row
 
 
-def _book_open(row: Row, raw: Row, cash: Decimal) -> Decimal:
+def _stock_block(code: str, cash: Decimal, occupied: dict[str, Decimal]) -> str | None:
+    if code in occupied:
+        return "stock_duplicate"
+    if sum(occupied.values()) + stock_fees.NOTIONAL > stock_fees.LIMIT:
+        return "stock_limit"
+    if cash < stock_fees.NOTIONAL:
+        return "stock_cash"
+    return None
+
+
+def _plan(rows: list[Row], cash: Decimal, occupied: dict[str, Decimal]) -> None:
+    """Indicative full budgets for upcoming orders. Never post them as fills."""
+    provisioned = occupied.copy()
+    for row in rows:
+        if row["state"] != "pending":
+            continue
+        stock = row.get("asset") == "stock"
+        budget = stock_fees.NOTIONAL if stock else BUDGET
+        row["planned"] = 0
+        if stock:
+            if block := _stock_block(row["code"], cash, provisioned):
+                row.update(reason=_REASONS[block], source_reason=block)
+                continue
+            provisioned[row["code"]] = budget
+        elif cash < budget:
+            row["reason"] = "可用现金不足完整预算，等待开盘核对实际整手成本"
+            continue
+        row["planned"] = budget
+        cash -= budget
+
+
+def _book_open(row: Row, raw: Row, cash: Decimal, occupied: dict[str, Decimal]) -> Decimal:
     row["cash_before"] = cash
+    stock = row.get("asset") == "stock"
+    if stock and (block := _stock_block(row["code"], cash, occupied)):
+        row.update(state="unfilled", reason=_REASONS[block], source_reason=block)
+        return cash
     if row["state"] == "unfilled":
         return cash
-    if row["state"] in ("holding", "settled") and _price(raw["entry_open"]) and row["entry_date"]:
-        buy = _purchase(Decimal(str(raw["entry_open"])))
+    opening = raw["entry_open"]
+    valid = stock_fees.valid_price(opening) if stock else _price(opening)
+    if row["state"] in ("holding", "settled") and valid and row["entry_date"]:
+        buy = stock_fees.purchase(row["entry_date"], opening) if stock else _purchase(Decimal(str(opening)))
         if buy is None:
             row.update(state="unfilled", reason=_REASONS["notional_below_one_board_lot"])
             return cash
@@ -174,7 +224,7 @@ def _book_open(row: Row, raw: Row, cash: Decimal) -> Decimal:
     # instead of silently spending the same cash again. This isn't a fill.
     if row["state"] != "unknown":
         row.update(state="unknown", reason=_REASONS["entry_missing"])
-    row["reserved"] = min(cash, BUDGET)
+    row["reserved"] = stock_fees.NOTIONAL if stock else min(cash, BUDGET)
     return cash - row["reserved"]
 
 
@@ -191,18 +241,27 @@ def _book_close(row: Row, raw: Row, cash: Decimal, now: dt.datetime) -> Decimal:
     ):
         row.update(state="holding", reason=_REASONS["exit_missing"])
         return cash
-    result = _round_trip(row["buy"], raw["exit_close"], raw["net_return"])
+    stock = row.get("asset") == "stock"
+    result: Row | None
+    if stock:
+        if not stock_fees.valid_price(raw.get("exit_close")):
+            row.update(state="holding", reason=_REASONS["exit_missing"], source_reason="exit_missing")
+            return cash
+        sale = stock_fees.leg(day, raw["exit_close"], row["buy"]["shares"], sale=True)
+        result = _settlement(row["buy"], sale)
+    else:
+        result = _round_trip(row["buy"], raw["exit_close"], raw["net_return"])
     if result is None:
         row.update(state="holding", reason="成交价格与记录净收益未核平，暂不结算")
         return cash
     cash += result["sell"]["amount"] - result["sell"]["fee"]
-    benchmark = _benchmark(raw)
+    benchmark = None if stock else _benchmark(raw)
     row.update(
         result,
         exit_date=day,
         cash_after_exit=cash,
         benchmark=benchmark,
-        reason="已按到期收盘价模拟卖出" if benchmark else "已结算，同期对照缺失或未核平",
+        reason="已按到期收盘价模拟卖出" if benchmark or stock else "已结算，同期对照缺失或未核平",
     )
     if benchmark:
         row["excess"] = result["net"] - benchmark["net"]
@@ -226,7 +285,7 @@ def _summary(rows: list[Row], cash: Decimal, coverage: Row) -> tuple[Row, Row]:
         coverage["incomplete_runs"]
         or coverage["invalid_sources"]
         or counts["unknown"]
-        or len(matched) != len(settled)
+        or len(matched) != sum(r.get("asset") != "stock" for r in settled)
         or any(r["source_reason"] != "awaiting_exit" for r in opened)
         or any(
             r["state"] == "unfilled"
@@ -257,7 +316,8 @@ def build_ledger(source: Row, *, now: dt.datetime) -> Row:
     orders: set[int] = set()
     schedule: list[tuple[dt.date, bool, int, Row]] = []
     for raw in sorted(
-        source["rows"], key=lambda r: (r["trade_date"], r["code"], r["kind"], r["source"], r["decision_id"])
+        source["rows"],
+        key=lambda r: (r["trade_date"], r.get("rank", 0), r["code"], r["kind"], r["source"], r["decision_id"]),
     ):
         day = raw["trade_date"]
         key = raw["code"], raw["kind"], raw["source"]
@@ -285,12 +345,30 @@ def build_ledger(source: Row, *, now: dt.datetime) -> Row:
         if raw["state"] == "settled":
             schedule.append((max(entry, raw["exit_date"] or entry), True, index, raw))
     cash = CAPITAL
+    occupied: dict[str, Decimal] = {}
     # Open orders precede ALL sales at the same day's close. Ties are resolved
     # by the stable source order above, never by future performance.
     for _, sale, index, raw in sorted(schedule):
         row = rows[index]
-        cash = _book_close(row, raw, cash, now) if sale else _book_open(row, raw, cash)
+        if sale:
+            cash = _book_close(row, raw, cash, now)
+            if row.get("asset") == "stock" and row["sell"]:
+                del occupied[row["code"]]
+        else:
+            before = cash
+            cash = _book_open(row, raw, cash, occupied)
+            if row.get("asset") == "stock" and cash != before:
+                occupied[row["code"]] = before - cash
+    _plan(rows, cash, occupied)
     counts, account = _summary(rows, cash, source["coverage"])
+    stock_used = sum(
+        r["reserved"] + (r["buy"]["amount"] + r["buy"]["fee"] if r["state"] == "holding" else 0)
+        for r in rows
+        if r.get("asset") == "stock"
+    )
+    if stock_used != sum(occupied.values()) or stock_used > stock_fees.LIMIT:
+        raise ValueError("stock exposure does not reconcile")
+    account["stock_used"] = stock_used
     rules = {
         name: getattr(SETTINGS, name)
         for name in (
@@ -307,7 +385,7 @@ def build_ledger(source: Row, *, now: dt.datetime) -> Row:
     return dict(
         as_of=now.isoformat(timespec="seconds"),
         coverage=source["coverage"],
-        rules=dict(rules, capital=CAPITAL, horizon=HORIZON),
+        rules=dict(rules, capital=CAPITAL, horizon=HORIZON, stock=stock_fees.rules()),
         counts=counts,
         account=account,
         rows=rows,

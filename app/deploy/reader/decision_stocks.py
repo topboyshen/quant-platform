@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+import datetime as dt
 import json
 import math
 import os
@@ -19,6 +21,7 @@ from qp.research.industry.prepare import series, sha
 from qp.research.leaders.prepare import FEATURES
 from qp.research.leaders.signals import eligibility, rank
 from qp.research.leaders.tape import Prices, company_names
+from qp.signals import stock_journal as tape
 
 FILES = ("classifications.csv", "weights.csv", "names.csv")
 WINDOW = 80
@@ -81,8 +84,7 @@ def strength(root, count, etf, names, published, valid):
     ]
 
 
-def build(qlib: Path, inputs: Path) -> dict:
-    before = generation(qlib)
+def verified(before):
     raw, tag, calendar = before
     doc = qlib_incremental.parse_manifest(raw)
     dates = [dated(day) for day in calendar]
@@ -94,6 +96,12 @@ def build(qlib: Path, inputs: Path) -> dict:
         )
     ):
         raise ValueError("Qlib generation or target date not verified")
+    return doc, dates
+
+
+def build(qlib: Path, inputs: Path) -> dict:
+    before = generation(qlib)
+    doc, dates = verified(before)
     pins = fingerprints(inputs)
     stocks = Stocks(
         dates[-WINDOW:],
@@ -152,27 +160,142 @@ def build(qlib: Path, inputs: Path) -> dict:
     }
 
 
-def publish(qlib: Path, inputs: Path, out: Path) -> None:
-    if out.resolve().is_relative_to(qlib.resolve()) or out.resolve() in {
-        (inputs / f).resolve() for f in (*FILES, "SHA256SUMS")
-    }:
-        raise ValueError("refusing to overwrite inputs")
-    body = json.dumps(
-        build(qlib, inputs), ensure_ascii=False, allow_nan=False, separators=(",", ":")
-    )
+def stock_bar(qlib: Path, code: str, count: int, prior: dict | None = None) -> dict:
+    """Keep the original raw ticks in mills, never substitute an adjusted quote."""
+    empty = {
+        "open": None,
+        "close": None,
+        "previous": None,
+        "factor": None,
+        "previous_factor": None,
+        "adjusted": None,
+        "previous_adjusted": None,
+    }
+    try:
+        raw = Prices(*(values(qlib, code, field, count, 2) for field in FEATURES))
+        adjusted = values(qlib, code, "adjclose", count, 2)
+        amount = values(qlib, code, "amount", count, 2)
+        previous, current = (raw.quote(i, adjusted[i]) for i in (0, 1))
+        if (
+            not previous
+            or not current
+            or not all(math.isfinite(v) and v > 0 for v in amount)
+        ):
+            return dict(empty, status="missing")
+        bar = {
+            "open": current.opening,
+            "close": current.close,
+            "previous": previous.close,
+            "factor": raw.factor[1],
+            "previous_factor": raw.factor[0],
+            "adjusted": adjusted[1],
+            "previous_adjusted": adjusted[0],
+        }
+        bar["status"] = "action" if tape.action(bar) else "ok"
+        return bar if tape.valid_bar(bar, prior) else dict(empty, status="invalid")
+    except (ValueError, OSError, OverflowError):
+        return dict(empty, status="invalid")
+
+
+def store(out: Path, body: str, *, append: bool = False) -> None:
     with tempfile.NamedTemporaryFile(
         dir=out.parent, mode="w", encoding="utf-8", delete_on_close=False
     ) as tmp:
-        tmp.write(body + "\n")
+        tmp.write(body)
         tmp.flush()
         os.fchmod(tmp.fileno(), 0o640)
         os.fsync(tmp.fileno())
         tmp.close()
-        os.replace(tmp.name, out)
+        if append:
+            os.link(tmp.name, out)
+        else:
+            os.replace(tmp.name, out)
+
+
+def encoded(value: dict) -> str:
+    return (
+        json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        + "\n"
+    )
+
+
+def clock() -> dt.datetime:
+    return dt.datetime.now(tape.CST)
+
+
+def freeze(qlib: Path, inputs: Path, root: Path) -> dict | None:
+    """Record today's first available post-close generation, or reuse the frozen ranks."""
+    before = generation(qlib)
+    doc, dates = verified(before)
+    with tape.journal_lock(root) as fd:
+        now = clock()
+        history = tape.read_locked(fd, now)
+        last = history[-1] if history else None
+        del history
+    day = dates[-1]
+    if last and last["day"] == str(day):
+        return last["panel"]
+    if last and last["day"] > str(day):
+        raise ValueError("Qlib calendar moved backwards")
+    if day != now.date() or now.time() < dt.time(15):
+        return None
+    try:
+        panel = build(qlib, inputs)
+        tape.checked_panel(panel, day, dates[-6])
+    except (OSError, ValueError, KeyError, csv.Error) as exc:
+        # Expired membership or a failed rank check must not stop marking prior holdings.
+        print("Stock rankings unavailable:", type(exc).__name__, file=sys.stderr)
+        panel = None
+    codes = tape.leaders(panel).union(last["bars"] if last else ())
+    prior = last["bars"] if last and last["day"] == str(dates[-2]) else {}
+    bars = {
+        code: stock_bar(qlib, code, len(dates), prior.get(code))
+        for code in sorted(codes)
+    }
+    with tape.journal_lock(root, exclusive=True) as fd:
+        at = clock()
+        latest = tape.read_locked(fd, at)
+        if latest and latest[-1]["day"] == str(day):
+            return latest[-1]["panel"]
+        if (latest[-1] if latest else None) != last or generation(qlib) != before:
+            raise ValueError("stock inputs changed while reading")
+        record = {
+            "version": 1,
+            "day": str(day),
+            "at": at.isoformat(),
+            "previous_day": str(dates[-2]),
+            "weight_ceiling": str(dates[-6]),
+            "revision": doc["sourceCommit"],
+            "panel": panel,
+            "bars": bars,
+            "prior": qlib_incremental.checksum(last) if last else None,
+        }
+        tape.check_record(record, at, last)
+        store(root / f"stock-{day}.json", encoded(record), append=True)
+        os.fsync(fd)
+        store(root / tape.HEAD, qlib_incremental.checksum(record))
+        os.fsync(fd)
+        return panel
+
+
+def publish(qlib: Path, inputs: Path, out: Path, *, journal: bool = False) -> None:
+    if (
+        out.resolve().is_relative_to(qlib.resolve())
+        or out.resolve() in {(inputs / f).resolve() for f in (*FILES, "SHA256SUMS")}
+        or out.name == tape.HEAD
+        or out.name.startswith("stock-")
+    ):
+        raise ValueError("refusing to overwrite inputs")
+    panel = freeze(qlib, inputs, out.parent) if journal else build(qlib, inputs)
+    if panel is not None:
+        store(out, encoded(panel))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("qlib", "inputs", "out"):
         parser.add_argument("--" + flag, type=Path, required=True)
+    parser.add_argument(
+        "--journal", action="store_true", help="Freeze same-day private account inputs"
+    )
     publish(**vars(parser.parse_args()))
