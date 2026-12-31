@@ -40,6 +40,7 @@ def check(policy, python=None, npm=None):
     def simulate(command, cwd=None):
         if command[0] == "npm":
             assert "--include=dev" in command and "--omit=dev" not in command
+            assert "--audit-level=low" in command
             code, data = npm or (0, npm_report())
             return code, "npm notice\n" + json.dumps(data)
         assert "--strict" in command
@@ -52,9 +53,21 @@ def check(policy, python=None, npm=None):
 
 def test_complete_reports_obey_severity_policy(policy):
     assert check(policy) == 0
-    assert check(policy, npm=(1, npm_report("moderate"))) == 0
-    assert check(policy, npm=(1, npm_report("high"))) == 1
+    assert check(policy, npm=(0, npm_report("info"))) == 0
     assert check(policy, python=(1, python_report(vulns=[{"id": "example-advisory"}]))) == 1
+
+
+@pytest.mark.parametrize("severity", ["low", "moderate", "high", "critical"])
+def test_npm_findings_block_even_when_cli_returns_zero(policy, severity):
+    for code in (0, 1):
+        assert check(policy, npm=(code, npm_report(severity))) == 1
+
+
+@pytest.mark.parametrize("count", [None, 0, True, 3])
+def test_frontend_audit_requires_development_coverage(policy, count):
+    report = npm_report()
+    report["metadata"]["dependencies"]["dev"] = count
+    assert check(policy, npm=(0, report)) == 1
 
 
 @pytest.mark.parametrize("source", ["python", "npm"])

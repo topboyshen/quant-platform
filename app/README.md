@@ -54,7 +54,7 @@ SameSite=Lax, Path=/next/.
 
 ## Tests and CI
 
-Use Linux, Python 3.12 and Node.js 22. Install dependencies from the repository root.
+Use Linux, Python 3.12 and Node.js 22.22.2 or later in the 22.x line. Install dependencies from the repository root.
 The restore asset tests also use `rsync` and PostgreSQL utilities. Use the [CI workflow](../.github/workflows/ci.yml) for the full set of checks.
 
 ```bash
