@@ -6,6 +6,8 @@ data unchanged. Back up the DB and run `qp db upgrade` before switching.
 
 ## Preconditions
 
+For scoped upgrades follow the [source and installed file comparison](RELEASE-SCOPE.md) before switching. Run `app/deploy/bin/qp-verify-release "$CANDIDATE" --candidate` on the sealed package. Leave historical releases untouched.
+
 - New release has `backend/` and a working `venv/bin/qp`.
 - Previous release is the current `/opt/qp/current` target.
 - DB is already at the target migration and backed up.

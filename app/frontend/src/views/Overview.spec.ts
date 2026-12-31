@@ -8,6 +8,31 @@ const push = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
 vi.mock('../api/client', () => ({ api: vi.fn() }))
 
+it('shows combined delivery and batch evidence even without historical report receipts', async () => {
+  const evidence = { source: 'notify.outbox', business_date: '2026-12-31', daily_outbox_id: 91, etf_outbox_id: 91 }
+  vi.mocked(api).mockResolvedValueOnce({
+    business_date: evidence.business_date, generated_at: new Date().toISOString(),
+    modules: { reports: {
+      available: true, status: 'warning', deadline: '17:40', evidence,
+      metrics: { combined: true, daily: { id: 91, mode: 'live', status: 'pending' }, etf: null, latest_archive_date: null },
+    } },
+    pending: [{ id: 'notice', scope: 'reports', evidence, summary: '日报尚未完成' }],
+    same_day_failures: [], recent_quality: [],
+  })
+  const wrapper = mount(Overview)
+  try {
+    await flushPromises()
+    expect(wrapper.text()).toContain('2026-12-31 发件箱 · #91')
+    expect(wrapper.text()).toContain('#91 · 等待发送')
+    expect(wrapper.text()).toContain('与日报合并投递 · 同一条记录 #91')
+    expect(wrapper.text()).toContain('暂无历史报告归档')
+    expect(wrapper.text()).not.toContain('无当日记录')
+    expect(wrapper.text()).not.toContain('/api/reports/deliveries')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
 it('groups repeated failures by job and recovery run and keeps all run details available', async () => {
   const latest = Date.parse('2026-12-28T08:35:00+08:00')
   const repeated = Array.from({ length: 104 }, (_, index) => ({

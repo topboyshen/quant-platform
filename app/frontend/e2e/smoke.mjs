@@ -77,6 +77,11 @@ try {
   await page.getByRole('link', { name: '更多', exact: true }).click()
   const directory = page.locator('.directory')
   await directory.waitFor({ state: 'visible' })
+  const categories = directory.locator('details > summary')
+  const visibleLinks = directory.locator('a:visible')
+  check(await categories.count() === 6 && await visibleLinks.count() === 0, 'directory not collapsed at first load')
+  const dest = await directory.locator('a').evaluateAll(nodes => nodes.map(a => a.pathname))
+  check(dest.length === 35 && new Set(dest).size === 35, 'directory tools missing or repeated')
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 780 })
     const links = page.locator('.nav a')
@@ -85,6 +90,14 @@ try {
       r.width > 0 && r.height > 0 && r.left >= 0 && r.right <= width && r.top >= 0 && r.bottom <= 780 &&
       (!i || r.left >= rects[i - 1].right)), `navigation clipped or overlapping at ${width}px`)
     for (const link of await links.all()) await link.click({ trial: true })
+    for (const [index, count] of [7, 6, 8, 5, 7, 2].entries()) {
+      const summary = categories.nth(index)
+      await summary.click()
+      check(await visibleLinks.count() === count, `category ${index} incomplete at ${width}px`)
+      check(await directory.evaluate(el => el.scrollWidth <= el.clientWidth), `directory overflow at ${width}px`)
+      await summary.press('Space')
+      check(await visibleLinks.count() === 0, `keyboard collapse failed for category ${index}`)
+    }
   }
   await page.setViewportSize({ width: 1280, height: 800 })
   for (const [path] of ROUTES) {
@@ -94,6 +107,14 @@ try {
     }
   }
   const search = directory.getByRole('searchbox')
+  await search.focus()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Enter')
+  check(await visibleLinks.count() === 7, 'keyboard could not open first category')
+  await search.fill('无匹配功能示例')
+  await directory.getByRole('button', { name: '清除搜索' }).click()
+  check(await search.evaluate(el => el === document.activeElement), 'reset did not restore search focus')
+  check(await categories.count() === 6 && await visibleLinks.count() === 0, 'reset did not collapse categories')
   await search.fill('交易日历')
   await directory.getByRole('link', { name: '交易日历' }).click()
   await page.waitForURL(urlFor('/market/calendar'))

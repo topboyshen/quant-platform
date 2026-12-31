@@ -32,7 +32,7 @@ def seed(engine) -> None:
         )
         digest = Report(
             kind="research_digest",
-            business_date=DAY,
+            business_date=DAY - dt.timedelta(days=2),
             version=1,
             status="frozen",
             content_sha256="b" * 64,
@@ -74,15 +74,22 @@ def _token(engine) -> str:
 def test_report_endpoints(engine, client):
     cleanup(engine)
     try:
-        seed(engine)
         h = {"authorization": f"Bearer {_token(engine)}"}
 
-        listing = client.get("/api/reports", headers=h).json()
+        for path in ("/api/reports", "/api/reports/deliveries"):
+            empty = client.get(path, headers=h).json()
+            assert empty["total"] == 0 and empty["first_day"] is empty["last_day"] is None
+
+        seed(engine)
+        listing = client.get("/api/reports?limit=1", headers=h).json()
+        assert len(listing["rows"]) == 1
+        assert (listing["first_day"], listing["last_day"]) == ("2026-11-10", "2026-11-12")
         assert listing["total"] == 2
         assert listing["counts"]["daily_research_summary"] == 1
         assert listing["rows"][0]["kind"] in ("daily_research_summary", "research_digest")
 
         filtered = client.get("/api/reports?kind=research_digest", headers=h).json()
+        assert filtered["first_day"] == filtered["last_day"] == "2026-11-10"
         assert filtered["total"] == 1 and filtered["rows"][0]["kind"] == "research_digest"
 
         daily_id = next(r["id"] for r in listing["rows"] if r["kind"] == "daily_research_summary")
@@ -94,6 +101,7 @@ def test_report_endpoints(engine, client):
         assert client.get("/api/reports/999", headers=h).status_code == 404
 
         deliveries = client.get("/api/reports/deliveries", headers=h).json()
+        assert deliveries["first_day"] == deliveries["last_day"] == DAY.isoformat()
         assert deliveries["total"] == 1
         row = deliveries["rows"][0]
         assert row["status"] == "shadowed" and row["receipt_status"] == "received"

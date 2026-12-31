@@ -83,6 +83,15 @@ it('links the repeat back to the original account entry and exposes each cash le
   expect(view.findAll('.entry')).toHaveLength(0)
 })
 
+it('opens the expense calculator after asynchronous ledger loading only for its deep link', async () => {
+  vi.mocked(useRoute).mockReturnValueOnce({ hash: '#expenses' } as ReturnType<typeof useRoute>)
+  const view = await page()
+  expect(view.get<HTMLDetailsElement>('details#expenses').element.open).toBe(true)
+  expect(view.findAll('.costs input')).toHaveLength(2)
+  const normal = await page()
+  expect(normal.get<HTMLDetailsElement>('details#expenses').element.open).toBe(false)
+})
+
 it('requires both expense assumptions, keeps account cash independent and clears stale data on refresh', async () => {
   const view = await page()
   const before = view.get('[data-testid=simulation]').text()

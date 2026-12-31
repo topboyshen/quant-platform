@@ -9,7 +9,7 @@
 | 要做的事 | 从这里开始 | 核对内容 |
 |---|---|---|
 | 复验开发候选版 | [验收指南](DEVELOPMENT-REVIEW-2026-12-25.md) · [隔离复验脚本](bin/qp-verify-development) · [端到端验收](E2E-ACCEPTANCE-2026-12-16.md) | 使用隔离测试库，分别核对数据库、API 和浏览器结果。 |
-| 构建发布包 | [依赖锁](DEPLOY-LOCK.md) · [依赖审计规则](DEPENDENCY-POLICY.md) · [构建虚拟环境](bin/qp-release-venv) | 核对候选提交、运行依赖及前端构建产物。 |
+| 构建发布包 | [发布文件对照](RELEASE-SCOPE.md) · [依赖锁](DEPLOY-LOCK.md) · [依赖审计规则](DEPENDENCY-POLICY.md) · [构建虚拟环境](bin/qp-release-venv) | 核对候选提交、运行依赖及前端构建产物。 |
 | 验证、切换或回退 | [清单核验](bin/qp-verify-release) · [切换手册](RELEASE-ACTIVATION.md) · [激活脚本](bin/qp-release-activate) | 切换前备份并核对迁移版本。自动回退覆盖代码和虚拟环境，数据库、系统脚本与单元另行处理。 |
 | 核验备份与恢复 | [恢复手册](BACKUP-RESTORE-RUNBOOK.md) · [恢复演练](bin/qp-restore-drill) | 分别核对 03:50 本机日备、04:15 本机导出及 Unraid 实收凭证。季度演练在独立集群恢复本机日备，分别看恢复点、业务验收及清理结果。 |
 | 排查任务或告警 | [同日上游检查](JOB-GATES.md) · [告警规则](ALERT-RULES.md) · [已知限制](KNOWN-LIMITATIONS.md) | 从 `ops.job_run` 找到任务及上游运行，再核对实际消费的文件和数据日期。 |

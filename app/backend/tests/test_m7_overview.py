@@ -220,8 +220,73 @@ def test_overview_returns_business_modules(engine, client, monkeypatch):
         assert data["modules"]["reports"]["status"] == "ok"
         assert data["modules"]["reports"]["metrics"]["daily"]["message_id"] == 5001
         assert data["modules"]["reports"]["metrics"]["daily"]["receipt_status"] == "unknown"
+        assert (
+            data["modules"]["reports"]["evidence"]["daily_outbox_id"]
+            == data["modules"]["reports"]["metrics"]["daily"]["id"]
+        )
+        assert data["modules"]["reports"]["metrics"]["latest_archive_date"] == DAY.isoformat()
         assert data["pending"] == []
         assert data["recent_quality"][-1]["run_quality"] == "natural"
+    finally:
+        cleanup(engine)
+
+
+@pytest.mark.parametrize(
+    ("state", "expected", "gaps"),
+    [
+        ("sent", "ok", []),
+        ("pending", "warning", ["daily_notification_pending"]),
+        ("failed", "failed", ["daily_notification_failed"]),
+        (None, "warning", ["daily_notification_missing"]),
+    ],
+)
+def test_daily_evidence_is_scoped_to_current_outbox_without_archive(engine, client, monkeypatch, state, expected, gaps):
+    monkeypatch.setattr("qp.api.overview._now", lambda: NOW)
+    cleanup(engine)
+    try:
+        with Session(engine) as db:
+            db.add(TradingDay(origin="qp", date=DAY, is_open=True, source="test"))
+            current_id = None
+            for date, status in [(DAY, state), (DAY - dt.timedelta(days=1), "sent")]:
+                if not status:
+                    continue
+                row = Outbox(
+                    channel="telegram",
+                    recipient="signals",
+                    dedup_key=f"daily-combined:{date}",
+                    subject="private subject",
+                    body="private content",
+                    mode="live",
+                    status=status,
+                    created_at=NOW,
+                )
+                db.add(row)
+                db.flush()
+                if date == DAY:
+                    current_id = row.id
+            db.commit()
+        data = _get(client, engine, ["reports:read"])
+        reports = data["modules"]["reports"]
+        assert "private" not in str(data)
+        assert not data["modules"]["ops"]["available"]
+        assert reports["status"] == expected and reports["gaps"] == gaps
+        assert reports["metrics"]["archive_reports"] == 0
+        assert reports["metrics"]["latest_archive_date"] is None
+        assert reports["metrics"]["combined"] == bool(state)
+        assert reports["evidence"] == {
+            "api": "/api/overview",
+            "source": "notify.outbox",
+            "business_date": DAY.isoformat(),
+            "daily_outbox_id": current_id,
+            "etf_outbox_id": current_id,
+        }
+        denied = _get(client, engine, ["market:read"])
+        assert denied["modules"]["reports"] == {"available": False, "required_scope": "reports:read"}
+        assert "outbox_id" not in str(denied)
+        if not state:
+            monkeypatch.setattr("qp.api.overview._now", lambda: NOW.replace(hour=17, minute=39))
+            before = _get(client, engine, ["reports:read"])["modules"]["reports"]
+            assert before["status"] == "pending" and not before["gaps"]
     finally:
         cleanup(engine)
 

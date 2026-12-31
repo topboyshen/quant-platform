@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { briefSummary, kinds } from './nextSession'
+import EtfSignals from './EtfSignals.vue'
+import { briefSummary } from './nextSession'
 import { qualityLabels, useBrief } from './useBrief'
 import TradeCosts from './TradeCosts.vue'
 
@@ -34,17 +35,12 @@ const { result, ready, counts, signals, busy, error, load } = useBrief()
         </section>
         <section v-if="signals.length" class="pub-panel watch-list">
           <h2>本次信号</h2>
-          <div v-for="s in signals" :key="JSON.stringify([s.code, s.kind, s.source])" class="watch-row">
-            <div><b>{{ s.name }}</b> <span>{{ s.code }}</span></div>
-            <span>{{ kinds[s.kind] || s.kind }}</span>
-            <span>信号数据日 {{ s.source }}</span>
-            <span :class="{ fresh: s.first === ready.close_day }">{{ s.first === ready.close_day ? '本次新增' : '重复 · 首次 ' + s.first }}</span>
-          </div>
+          <EtfSignals :ready="ready" :signals="signals" />
           <p>相同代码、信号类型和数据日再次出现时，标为重复。一次提醒不代表实际成交。</p>
         </section>
         <section class="pub-panel action-list">
           <h2>接下来怎么看</h2>
-          <p v-if="counts.fresh">新增信号排在前面。可在下方填写假设价格和个人开支，看看涨跌和费用对盈亏的影响。</p>
+          <p v-if="counts.fresh">新增信号排在前面。可在下方填写假设价格和单笔假设开支，看看涨跌和费用对盈亏的影响。</p>
           <p v-else-if="counts.repeats">本次只有重复提醒。看首次出现的日期，就能分清这条信号从哪天开始。</p>
           <p v-else>本次没有新增或重复信号。风控拦截的标的可在本次运行中查看。</p>
           <p>这份名单在 {{ ready.for_day }} 15:00 收盘时失效。收盘任务通常在 15:30 开始，生成新信号后即可查看。</p>
@@ -71,7 +67,7 @@ const { result, ready, counts, signals, busy, error, load } = useBrief()
       </section>
       <p class="pub-caption">查询时间 {{ result.as_of.slice(0, 19).replace('T',' ') }}（上海时间） · 未接入券商持仓和可用余额。</p>
     </template>
-    <TradeCosts v-show="ready" />
+    <TradeCosts v-show="ready" :day="ready?.close_day" />
     <div class="pub-links">
       <router-link to="/research/results">十三阶段简明结论 →</router-link>
       <router-link to="/research/combined">30 万元组合测算 →</router-link>
@@ -83,11 +79,6 @@ const { result, ready, counts, signals, busy, error, load } = useBrief()
 .pub-banner p { font-size:15px; color:white }
 .pub-banner .warning { color:#ffd396 }
 .check-tag { color:#b8f0de }
-.watch-row { display:grid; align-items:center; grid-template-columns:1.1fr 1fr 1.25fr 1.4fr; gap:8px; padding:12px 0; border-block-start:1px solid var(--line); overflow-wrap:anywhere }
-.watch-row b { font-size:17px }
-.watch-row span { font-size:14px; color:var(--muted) }
-.watch-row .fresh { font-weight:600; color:var(--accent) }
 .action-list p { font-size:15px }
-@media(max-width:880px) { .watch-row { grid-template-columns:1fr 1fr } }
-@media(max-width:590px) { .watch-row { grid-template-columns:1fr; gap:3px } .pub-banner p { font-size:14px } }
+@media(max-width:590px) { .pub-banner p { font-size:14px } }
 </style>

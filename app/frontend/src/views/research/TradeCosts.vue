@@ -1,13 +1,21 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { roundTrip } from './tradeCosts'
+import { etfFees, wan } from './ledgerRules'
+import { etfBudget, currentEtfBudget, type Ledger } from './signalLedger'
+import { roundTrip, trialFees } from './tradeCosts'
 import { money } from './resultLibrary'
 
-const defaultBudget = '70000'
-const budget = ref(defaultBudget), price = ref('1.000'), extra = ref('0')
+const props = defineProps<{ rules?: Ledger['rules']; day?: string }>()
+const example = computed(() => props.day ? etfBudget(props.rules ?? currentEtfBudget, props.day) : currentEtfBudget.notional)
+const custom = ref<string>()
+const budget = computed({
+  get: () => custom.value ?? String(example.value),
+  set: (value: string) => { custom.value = value },
+})
+const price = ref('1.000'), extra = ref('0')
 const estimate = computed(() => roundTrip(budget.value, price.value, extra.value))
 function reset() {
-  budget.value = defaultBudget
+  custom.value = undefined
   price.value = '1.000'
   extra.value = '0'
 }
@@ -37,13 +45,13 @@ function reset() {
     <div class="inputs">
       <label>模拟资金（元）<input v-model="budget" inputmode="decimal" autocomplete="off"></label>
       <label>假设开盘价（元）<input v-model="price" inputmode="decimal" autocomplete="off"></label>
-      <label>本次个人开支（元）<input v-model="extra" inputmode="decimal" autocomplete="off"></label>
+      <label>单笔假设开支（元）<input v-model="extra" inputmode="decimal" autocomplete="off"></label>
       <button type="button" @click="reset">恢复示例</button>
     </div>
-    <p class="pub-caption">按 ETF 新单预算 7 万元和 1 元假设价演示。核对旧单时可改为 10 万元。个人开支填分摊到这一笔的现金和时间成本。试算只在本页进行，不改账户额度和持仓。</p>
+    <p class="pub-caption">示例用 {{ wan(example) }} 和 1 元假设价。<template v-if="rules && day">预算按 {{ day }} 新增信号计算。</template>核对旧单时可改填首次信号预算。单笔假设开支只填分摊到本笔的现金和时间成本，与模拟账户的期内开支分开试算。</p>
     <details>
       <summary>费用怎么算？</summary>
-      <p>按系统 ETF 模拟口径，买卖各计万分之三佣金，单边最低 5 元，各计万分之五滑点，模拟印花税为零。按 100 份一手计入买入费用后取可买整手，剩余现金不计息。个人开支另扣一次。</p>
+      <p>{{ etfFees(rules ?? trialFees) }}计入买入费用后取可买整手，剩余现金不计息。个人开支另扣一次。</p>
       <p>涨跌从假设开盘价算起，保本涨幅向上取到小数点后四位。未模拟停牌、涨跌停、价格档位和实际成交。试算只说明在这些条件下要赚回多少成本，不能预测涨跌或决定仓位。</p>
     </details>
   </section>

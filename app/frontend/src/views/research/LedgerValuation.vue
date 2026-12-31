@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { alerts, type Valuation } from './ledgerValuation'
-import { unit, type Ledger } from './signalLedger'
+import { alerts } from './ledgerValuation'
+import type { AccountSummary } from './accountSummary'
+import { unit } from './signalLedger'
 import { gain, money, pct } from './resultLibrary'
 import LedgerCurve from './LedgerCurve.vue'
 
 const props = defineProps<{
-  ledger: Ledger; marks?: Valuation; warning: string; offline: boolean; busy: boolean
+  summary: AccountSummary; warning: string; offline: boolean; busy: boolean
 }>()
 const emit = defineEmits<{ trace: [event: string] }>()
 const labels = { preopen: '盘前', trading: '交易时段', lunch: '午间休市', closed: '已休市', calendar_unknown: '日历待核对' }
@@ -14,26 +15,15 @@ const dateTime = (s: string) => s.slice(0, 19).replace('T', ' ')
 const yuan = (n: number | null) => n === null ? '待核对' : money(n) + ' 元'
 const pnl = (n: number | null) => n === null ? '待核对' : gain(n) + ' 元'
 const tone = (n: number | null) => n ? n > 0 ? 'pub-plus' : 'pub-minus' : ''
-const holdings = computed(() => {
-  const prices = new Map(props.marks?.positions.map(p => [p.event_id, p]))
-  return props.ledger.rows.filter(r => r.state === 'holding')
-    .map(r => ({ r, p: prices.get(r.event_id), cost: r.buy!.amount + r.buy!.fee }))
-    .sort((a, b) => (a.r.expected_exit ?? '').localeCompare(b.r.expected_exit ?? ''))
-})
-const attention = computed(() => holdings.value.filter(({ p }) => p && p.alert !== 'planned'))
-const quoteType = computed(() => {
-  const v = props.marks
-  if (!v || v.mode === 'unavailable') return '估值不完整'
-  if (v.mode === 'live') return props.offline ? '盘中快照' : '盘中估值'
-  if (v.phase === 'trading' || v.phase === 'lunch') return '前收盘参考，非盘中价'
-  return '收盘参考'
-})
+const ledger = computed(() => props.summary.ledger)
+const marks = computed(() => props.summary.marks)
+const holdings = computed(() => props.summary.holdings)
 </script>
 
 <template>
   <section v-if="marks" class="pub-banner valuation" data-testid="valuation">
     <div class="pub-row">
-      <h2>模拟账户 · {{ quoteType }}</h2>
+      <h2>模拟账户 · {{ summary.quoteType }}</h2>
       <span>本金 {{ yuan(ledger.rules.capital) }}</span>
     </div>
     <div class="pub-summary">
@@ -87,8 +77,8 @@ const quoteType = computed(() => {
       <small>按到期日排列 · 仅页面提醒，不下单</small>
     </div>
     <small v-if="!marks">计划以 {{ dateTime(ledger.as_of) }}（上海时间）账本为准。</small>
-    <div v-if="attention.length" role="status" class="pub-status">
-      <div v-for="{ r, p } in attention" :key="r.event_id">{{ r.name }}（{{ r.code }}）· {{ p!.message }}</div>
+    <div v-if="summary.attention.length" role="status" class="pub-status">
+      <div v-for="{ r, p } in summary.attention" :key="r.event_id">{{ r.name }}（{{ r.code }}）· {{ p?.message || r.reason }}<template v-if="p && p.price === null"> · 缺报价</template></div>
     </div>
     <details v-for="{ r, p, cost } in holdings" :key="r.event_id" data-testid="position" :data-alert="p?.alert">
       <summary>

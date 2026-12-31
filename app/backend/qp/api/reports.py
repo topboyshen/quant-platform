@@ -38,12 +38,19 @@ def reports(
     stmt = select(Report)
     if kind:
         stmt = stmt.where(Report.kind == kind)
-    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    counts = dict(db.execute(select(Report.kind, func.count()).group_by(Report.kind)).all())
+    stats = stmt.with_only_columns(func.count(), func.min(Report.business_date), func.max(Report.business_date))
+    total, first, last = db.execute(stats).one()
+    counts = dict(db.execute(select(Report.kind, func.count()).group_by(Report.kind)).tuples().all())
     rows = db.execute(
         stmt.order_by(Report.business_date.desc(), Report.kind, Report.version.desc()).limit(limit).offset(offset)
     ).scalars()
-    return {"total": total, "counts": counts, "rows": [_report(r) for r in rows]}
+    return {
+        "total": total,
+        "first_day": first,
+        "last_day": last,
+        "counts": counts,
+        "rows": [_report(r) for r in rows],
+    }
 
 
 @router.get("/deliveries")
@@ -53,7 +60,11 @@ def deliveries(
     p: Principal = Depends(require_auth),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    total = db.scalar(select(func.count()).select_from(ReportDelivery)) or 0
+    total, first, last = db.execute(
+        select(func.count(), func.min(Report.business_date), func.max(Report.business_date))
+        .select_from(ReportDelivery)
+        .join(Report, ReportDelivery.report_id == Report.id)
+    ).one()
     rows = db.execute(
         select(ReportDelivery, Report)
         .join(Report, ReportDelivery.report_id == Report.id)
@@ -85,7 +96,7 @@ def deliveries(
                 "received_at": receipt.received_at if receipt else None,
             }
         )
-    return {"total": total, "rows": out}
+    return {"total": total, "first_day": first, "last_day": last, "rows": out}
 
 
 @router.get("/{report_id}")

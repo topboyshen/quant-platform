@@ -1,24 +1,22 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { Valuation } from './ledgerValuation'
+import type { AccountSummary } from './accountSummary'
 import { gain, money } from './resultLibrary'
-import type { Ledger } from './signalLedger'
 
-const props = defineProps<{ ledger: Ledger; marks?: Valuation }>()
+const props = defineProps<{ summary: AccountSummary }>()
 const split = computed(() => {
-  const marks = props.marks?.as_of === props.ledger.as_of ? props.marks : undefined
-  const positions = new Map(marks?.positions.map(p => [p.event_id, p.floating]))
+  const { ledger, holdings } = props.summary
   return [false, true].map(stock => {
-    const rows = props.ledger.rows.filter(r => (r.asset === 'stock') === stock)
-    const held = rows.filter(r => r.state === 'holding')
+    const rows = ledger.rows.filter(r => (r.asset === 'stock') === stock)
+    const held = holdings.filter(({ r }) => (r.asset === 'stock') === stock)
     const settled = rows.filter(r => r.state === 'settled')
     const costs = rows.reduce((total, r) => total + (r.buy?.fee ?? 0) + (r.buy?.slippage ?? 0)
       + (r.sell?.fee ?? 0) + (r.sell?.slippage ?? 0), 0)
-    const floating = held.every(r => positions.get(r.event_id) != null)
-      ? gain(held.reduce((sum, r) => sum + positions.get(r.event_id)!, 0)) : '待核对'
+    const floating = held.every(({ p }) => p?.floating != null)
+      ? gain(held.reduce((sum, { p }) => sum + p!.floating!, 0)) : '待核对'
     return {
       label: stock ? '个股' : 'ETF', count: held.length, costs,
-      cost: held.reduce((total, r) => total + r.buy!.amount + r.buy!.fee, 0),
+      cost: held.reduce((total, { cost }) => total + cost, 0),
       settled: settled.length ? gain(settled.reduce((sum, r) => sum + r.net!, 0)) : '暂无',
       floating: held.length ? floating : '—',
     }
@@ -27,7 +25,7 @@ const split = computed(() => {
 </script>
 
 <template>
-  <div v-if="ledger.rules.stock" class="assets">
+  <div v-if="summary.ledger.rules.stock" class="assets">
     <table aria-label="ETF 和个股持仓成本及盈亏（元）">
       <thead><tr><th>类别</th><th>持仓成本</th><th>税费与滑点</th><th>浮盈亏</th><th>已结算盈亏</th></tr></thead>
       <tbody>

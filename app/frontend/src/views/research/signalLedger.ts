@@ -42,10 +42,13 @@ export const states = {
 
 export const unit = (row: LedgerRow) => row.asset === 'stock' ? '股' : '份'
 
+export const legacyEtfBudget = 100000
+export const currentEtfBudget = { reserve_from: '2026-12-31', notional: 70000 } as const
+
 // A repeated alert, its realized trade and its benchmark all belong to
 // the first closing decision. A later fill or settlement never resizes it.
-export const etfBudget = (rules: Ledger['rules'], first: string) =>
-  rules.reserve_from && first < rules.reserve_from ? 100000 : rules.notional
+export const etfBudget = (rules: Pick<Ledger['rules'], 'reserve_from' | 'notional'>, first: string) =>
+  rules.reserve_from && first < rules.reserve_from ? legacyEtfBudget : rules.notional
 
 export const day = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s))
   && new Date(s).toISOString().slice(0, 10) === s
@@ -230,9 +233,9 @@ function checkCash({ rows, as_of, rules, account }: Ledger) {
 export function readLedger(data: Ledger) {
   const { rows, account: a, counts, rules, coverage: c, as_of } = data
   if (rules.etf_max_positions !== undefined || a.etf_slots_used !== undefined) {
-    check(rules.etf_max_positions === 3 && rules.notional === 70000 && rules.etf_limit === 210000
+    check(rules.etf_max_positions === 3 && rules.notional === currentEtfBudget.notional && rules.etf_limit === 210000
       && Number.isSafeInteger(a.etf_slots_used) && a.etf_slots_used! >= 0)
-  } else check(rules.notional === 100000)
+  } else check(rules.notional === legacyEtfBudget)
   check(rules.capital === 300000 && rules.lot_size === 100 && rules.horizon === 20
     && rules.benchmark_code === '510300' && rules.slippage_rate === .0005 && rules.commission_rate === .0003
     && rules.min_commission === 5 && rules.stamp_duty_rate === 0)
@@ -240,7 +243,7 @@ export function readLedger(data: Ledger) {
   // Older exported snapshots have none of these fields. A partial response
   // must not masquerade as a historical, unrestricted account.
   if ([rules.etf_limit, rules.reserve_from, a.etf_used, a.etf_available, a.stock_available].some(x => x !== undefined)) {
-    check(!!s && rules.etf_limit === 210000 && rules.reserve_from === '2026-12-31'
+    check(!!s && rules.etf_limit === 210000 && rules.reserve_from === currentEtfBudget.reserve_from
       && [a.etf_used, a.etf_available, a.stock_available].every(x => x != null && Number.isFinite(x) && x >= 0))
   }
   if (s) check(s.limit === 90000 && s.notional === 30000 && s.slippage_rate === .001

@@ -30,13 +30,13 @@ export function useBrief(center = false) {
   }
   function schedule(value: Brief, elapsed: number) {
     const wait = value.state === 'waiting' || value.state === 'unverified'
-    const untilClose = value.for_day ? Date.parse(value.for_day + 'T15:00:00+08:00') - Date.parse(value.as_of) - elapsed : Infinity
+    const untilClose = value.state !== 'calendar' && value.for_day ? Date.parse(value.for_day + 'T15:00:00+08:00') - Date.parse(value.as_of) - elapsed : Infinity
+    if (untilClose <= 0) throw new Error('收盘信号已过期')
     const lifetime = wait ? 60_000 : 300_000
     timeout = setTimeout(() => {
       result.value = undefined
       if (document.hidden) return
-      if (center || wait || untilClose <= lifetime) void load()
-      else error.value = '这次查询已过期。请刷新信号，查看最新记录。'
+      void load()
     }, Math.max(0, Math.min(lifetime, untilClose)))
   }
   async function load() {
@@ -51,14 +51,17 @@ export function useBrief(center = false) {
         cache: 'no-store', redirect: 'error', signal: request.signal,
       }))
       if (request.signal.aborted) return
-      result.value = value
       schedule(value, performance.now() - started)
+      result.value = value
     } catch (e) {
       if (request.signal.aborted) return
       if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
         setAuthed(false)
         await router.replace({ name: 'login', query: { redirect: route.fullPath } })
-      } else error.value = '暂时无法读取最新收盘记录，请稍后刷新。'
+      } else {
+        error.value = '暂时无法读取最新收盘记录，请稍后刷新。'
+        timeout = setTimeout(visible, 60_000)
+      }
     } finally {
       if (!request.signal.aborted) busy.value = false
     }
