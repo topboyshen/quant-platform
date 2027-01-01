@@ -619,6 +619,110 @@ def copy_docs(folder, slug, dest):
         (dest / f"{slug}.{suffix}").write_bytes(data)
 
 
+def allocation_case(row, days):
+    """Check a shared-cash scenario from its after-cost daily equity."""
+    amounts = {
+        "gross",
+        "frictions",
+        "overhead",
+        "time_cost",
+        "etf_gain",
+        "stock_gain",
+        "net",
+        "drop",
+        "dd",
+    }
+    counts = {"trades_etf", "trades_stock"}
+    require(set(row) == amounts | counts | {"label", "curve"}, "allocation fields")
+    name = row["label"]
+    curve = row["curve"]
+    require(isinstance(curve, list) and len(curve) == len(days), "allocation coverage")
+    require(
+        all(type(row[k]) is int and row[k] >= 0 for k in counts), "allocation fills"
+    )
+    require(
+        all(
+            type(x) in (int, float) and math.isfinite(x)
+            for x in curve + [row[k] for k in amounts]
+        ),
+        "allocation numbers",
+    )
+    require(
+        min(curve) > 0
+        and min(row[k] for k in ("overhead", "time_cost", "frictions", "dd", "drop"))
+        >= 0,
+        "allocation costs",
+    )
+    earned = row["gross"] - row["frictions"]
+    match(earned, row["etf_gain"] + row["stock_gain"], "trade gain", name)
+    match(
+        row["net"], earned - row["time_cost"] - row["overhead"], "economic gain", name
+    )
+    match(curve[-1], CAPITAL + row["net"], "final equity", name)
+    peak = CAPITAL
+    dd = drop = 0
+    for value in curve:
+        peak = max(peak, value)
+        if 1 - value / peak > dd:
+            dd, drop = 1 - value / peak, peak - value
+    match(row["dd"], dd, "drawdown", name, 1e-7)
+    match(row["drop"], drop, "drawdown amount", name)
+
+
+def allocation(config, dest):
+    """Only the reviewed aggregate curves may leave the private replay directory."""
+    path = Path(config["allocation"])
+    require(path.is_absolute() and not path.is_symlink(), "allocation path")
+    raw = path.read_bytes()
+    require(digest(raw) == config["allocationSha256"], "allocation checksum")
+    doc = json.loads(raw)
+    limits = {
+        "version": 1,
+        "capital": CAPITAL,
+        "etf_limit": 210000,
+        "stock_limit": 90000,
+    }
+    notes = {"source", "assumptions", "limitations"}
+    require(set(doc) == set(limits) | notes | {"periods"}, "allocation report fields")
+    require(
+        all(type(doc[k]) is int and doc[k] == v for k, v in limits.items()),
+        "allocation limits",
+    )
+    periods = doc["periods"]
+    require(isinstance(periods, list) and len(periods) == 2, "allocation periods")
+    scenario_labels = None
+    for period in periods:
+        require(
+            set(period) == {"label", "dates", "scenarios"}, "allocation period fields"
+        )
+        days = period["dates"]
+        require(
+            isinstance(days, list)
+            and 0 < len(days) < 10000
+            and sorted(set(days)) == days
+            and all(date.fromisoformat(d).isoformat() == d for d in days),
+            "allocation dates",
+        )
+        labels = [row["label"] for row in period["scenarios"]]
+        require(
+            labels
+            and len(labels) == len(set(labels))
+            and (scenario_labels is None or labels == scenario_labels),
+            "allocation scenarios",
+        )
+        scenario_labels = labels
+        text = [doc[k] for k in notes] + [period["label"]] + labels
+        require(all(isinstance(x, str) and x.strip() for x in text), "allocation notes")
+        for row in period["scenarios"]:
+            allocation_case(row, days)
+    recent, early = periods
+    require(
+        early["dates"][-1] < recent["dates"][0] and early["label"] != recent["label"],
+        "allocation order",
+    )
+    return save(dest, "allocation.json", doc)
+
+
 def build(config, dest):
     stages = []
     for slug, item in zip(STAGES, config["stages"], strict=True):
@@ -678,11 +782,15 @@ def build(config, dest):
                 "covered": period["covered"],
             }
         )
+    extra = {}
+    if "allocation" in config or "allocationSha256" in config:
+        extra["allocation"] = allocation(config, dest)
     save(
         dest,
         "catalog.json",
         {
             "version": 1,
+            **extra,
             "stages": stages,
             "combined": sha,
             "highlights": highlights,

@@ -1,4 +1,15 @@
-# 限定范围发布的文件对照
+# 主分支与运行包核对
+
+完整发布从同一 Git 提交提取后端、部署目录和四个随包研究目录，并按该提交锁文件构建前端和安装 Python 包。核对合并提交的代码树与受测提交相同。运行以下命令，保留候选与切换后两份私有回执。
+
+```bash
+python3 tools/release_scope.py "$CANDIDATE" --exact --revision "$MERGED" --dist "$DIST" --units /etc/systemd/system
+python3 tools/release_scope.py /opt/qp/current --exact --revision "$MERGED" --dist "$DIST" --units /etc/systemd/system
+```
+
+`--exact` 要求源码与包双向差异为空、安装模块内容一致、运行锁与随包研究目录齐全。另对照切换前后的主机单元摘要、健康版本、研究读取服务和已认证的网页路径。模板和主机覆盖配置分开记录。私有报告只在受保护目录发布。服务切换和回退都应重启 `qp-research-read.service`，让它加载同一版本的读取器。
+
+## 历史限定范围发布
 
 2026-12-31 的精简工作以 Git 主分支 `1ee48cce` 和运行包 `0.3.180-dev-nav-59f8c77c6ed8` 为起点。下表记录这一次的差异和处置。后续发布需要重新核对基线，不能只凭文件名沿用例外。
 

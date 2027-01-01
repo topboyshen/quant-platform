@@ -13,7 +13,7 @@ Environment=QP_DATABASE_URL=postgresql+psycopg:///qp
 RuntimeDirectory=qp-research-read
 RuntimeDirectoryMode=0750
 UMask=0007
-ExecStart=/opt/qp/current/venv/bin/python -B -m uvicorn qp_research_read:app --app-dir /opt/qp-research-web/published/reader --uds /run/qp-research-read/session.sock --workers 1 --no-proxy-headers --no-access-log --no-server-header
+ExecStart=/opt/qp/current/venv/bin/python -B -m uvicorn qp_research_read:app --app-dir /opt/qp/current/deploy/reader --uds /run/qp-research-read/session.sock --workers 1 --no-proxy-headers --no-access-log --no-server-header
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

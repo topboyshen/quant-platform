@@ -21,7 +21,8 @@
 |---|---|
 | 下一交易日的 ETF 新信号、重复提醒和单笔费用 | `/next/research/next` |
 | 模拟账户个人开支、已结算和假设清仓两种净盈亏 | `/next/research/ledger#expenses` |
-| 30 万元历史组合的费用、提款、收益和回撤情景 | `/next/research/combined` |
+| ETF 上限 21 万、个股预留 9 万的历史测算，含成本、收益、回撤和逐日净值 | `/next/research/combined` |
+| 旧版 30 万元组合的费用和提款情景 | `/next/research/combined?plan=legacy` |
 | ETF 研究评分的截止日和可评分数量。评分仅用于研究 | `/next/research/etf-score?horizon=20` · `/next/research/etf-score?horizon=5` |
 | 当天数据质量与投递回执、各任务运行记录 | 系统总览 `/next/overview` · 健康与任务运行 `/next/ops` |
 

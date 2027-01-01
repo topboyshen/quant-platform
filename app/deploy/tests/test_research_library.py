@@ -15,6 +15,99 @@ library = runpy.run_path(
 )
 
 
+class AllocationTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.path = self.folder / "replay.json"
+        self.case = {
+            "label": "costs",
+            "gross": 120,
+            "frictions": 20,
+            "overhead": 40,
+            "time_cost": 10,
+            "stock_gain": -100,
+            "etf_gain": 200,
+            "trades_stock": 1,
+            "trades_etf": 2,
+            "net": 50,
+            "curve": [270000, 305000, 300050],
+            "dd": 0.1,
+            "drop": 30000,
+        }
+        self.doc = {
+            "version": 1,
+            "capital": 300000,
+            "etf_limit": 210000,
+            "stock_limit": 90000,
+            "limitations": "synthetic",
+            "source": "fixture",
+            "assumptions": "fees",
+            "periods": [
+                {
+                    "label": str(year),
+                    "dates": [f"{year}-01-0{i}" for i in (6, 7, 8)],
+                    "scenarios": [self.case],
+                }
+                for year in (2026, 2025)
+            ],
+        }
+
+    def publish(self, pin=None):
+        raw = json.dumps(self.doc).encode()
+        self.path.write_bytes(raw)
+        return library["allocation"](
+            {
+                "allocation": str(self.path),
+                "allocationSha256": pin or hashlib.sha256(raw).hexdigest(),
+            },
+            self.folder,
+        )
+
+    def test_initial_peak_and_largest_percentage_loss(self):
+        pin = self.publish()
+        self.assertEqual(
+            pin,
+            hashlib.sha256((self.folder / "allocation.json").read_bytes()).hexdigest(),
+        )
+        self.case.update(curve=[320000, 280000, 300050], dd=0.125, drop=40000)
+        self.assertNotEqual(pin, self.publish())
+
+    def test_rejects_corruption_and_unreviewed_fields(self):
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.publish("0" * 64)
+        for change in (
+            {"drop": 1},
+            {"dd": -0.1},
+            {"net": 60},
+            {"trades_stock": -1},
+            {"time_cost": 0},
+            {"gross": 121},
+            {"curve": [300050]},
+            {"curve": [float("nan"), 270000, 300050]},
+            {"curve": [270000, 305000, 300060]},
+            {"private_inputs": ["hidden"]},
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(self.case, change),
+                self.assertRaises(ValueError),
+            ):
+                self.publish()
+        with (
+            patch.dict(self.doc, {"etf_limit": 300000}),
+            self.assertRaisesRegex(ValueError, "limits"),
+        ):
+            self.publish()
+        with (
+            patch.dict(self.doc["periods"][0], {"dates": ["2026-01-06"] * 3}),
+            self.assertRaisesRegex(ValueError, "dates"),
+        ):
+            self.publish()
+        self.assertFalse((self.folder / "allocation.json").exists())
+
+
 class LibraryTest(unittest.TestCase):
     def test_web_and_local_reports_match_the_published_stages(self):
         frontend = Path(__file__).resolve().parents[2] / "frontend"
