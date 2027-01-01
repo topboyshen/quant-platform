@@ -166,6 +166,10 @@ it('refuses absent, unsigned, unauthenticated and unreconciled 21/9 histories', 
 
 it('compares net results in the authenticated report and keeps older scenarios on a separate link', async () => {
   const current = allocation()
+  // Switching to a longer history must update the native range maximum before its value.
+  const earlier = current.periods[1]
+  earlier.dates.unshift('2019-01-04')
+  for (const scenario of earlier.scenarios) scenario.curve.unshift(300000)
   const files: Record<string, unknown> = {
     [base + 'catalog.json']: { ...index(), allocation: digest },
     [base + 'allocation.json']: current, [base + 'combined.json']: mockPlan(),
@@ -191,6 +195,8 @@ it('compares net results in the authenticated report and keeps older scenarios o
   await w.get('input[type=range]').setValue(1)
   expect(w.get('.legend').text()).toContain('3.23%')
   await w.get('.intervals button:last-child').trigger('click')
+  expect(w.get<HTMLInputElement>('input[type=range]').element.value).toBe('3')
+  expect(w.get('.legend').text()).toContain('2019-01-09')
   expect(w.text()).toContain('期初 到 2019-01-08')
   expect(w.get('.legend').text()).toContain('296,000.00')
   await w.get('.pub-options button:last-child').trigger('click')
