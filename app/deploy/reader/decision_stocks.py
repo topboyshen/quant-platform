@@ -37,9 +37,10 @@ def fingerprints(root: Path) -> tuple[str, ...]:
     return expected
 
 
-def generation(root: Path) -> tuple[bytes, str, list[str]]:
+def generation(root: Path) -> tuple[bytes | None, str, list[str]]:
+    manifest = root / ".qlib-dolt-incremental.json"
     return (
-        (root / ".qlib-dolt-incremental.json").read_bytes(),
+        manifest.read_bytes() if manifest.exists() or manifest.is_symlink() else None,
         (root / ".qlib-release").read_text("ascii").strip(),
         (root / "calendars/day.txt").read_text("ascii").splitlines(),
     )
@@ -84,24 +85,33 @@ def strength(root, count, etf, names, published, valid):
     ]
 
 
-def verified(before):
+def verified(before, root: Path) -> tuple[str, list[dt.date]]:
     raw, tag, calendar = before
-    doc = qlib_incremental.parse_manifest(raw)
     dates = [dated(day) for day in calendar]
     if (
         len(dates) < WINDOW
         or dates != sorted(set(dates))
-        or not qlib_incremental.valid_generation(
-            doc, tag, calendar, qlib_incremental.checksum(doc)
-        )
+        or (root.parent / ".tag").read_text("ascii").strip() != tag
     ):
         raise ValueError("Qlib generation or target date not verified")
-    return doc, dates
+    if raw is not None:
+        doc = qlib_incremental.parse_manifest(raw)
+        if not qlib_incremental.valid_generation(
+            doc, tag, calendar, qlib_incremental.checksum(doc)
+        ):
+            raise ValueError("Qlib generation or target date not verified")
+        return doc["sourceCommit"], dates
+    # A complete release tree has no incremental manifest. Its real release
+    # tag is the generation identity and is published on or after the data
+    # day, including weekend or holiday releases for the prior trade date.
+    if dates[-1] > dated(tag):
+        raise ValueError("Qlib generation or target date not verified")
+    return tag, dates
 
 
 def build(qlib: Path, inputs: Path) -> dict:
     before = generation(qlib)
-    doc, dates = verified(before)
+    revision, dates = verified(before, qlib)
     pins = fingerprints(inputs)
     stocks = Stocks(
         dates[-WINDOW:],
@@ -155,7 +165,7 @@ def build(qlib: Path, inputs: Path) -> dict:
         "day": cov["day"],
         "published": cov["published"],
         "snapshot": cov["snapshot"],
-        "revision": doc["sourceCommit"],
+        "revision": revision,
         "groups": result,
     }
 
@@ -223,10 +233,25 @@ def clock() -> dt.datetime:
     return dt.datetime.now(tape.CST)
 
 
+def delayed_display(
+    qlib: Path, inputs: Path, day: dt.date, revision: str, dates: list[dt.date]
+) -> dict | None:
+    """Refresh the visible ranking from a late generation without journal evidence."""
+    try:
+        panel = build(qlib, inputs)
+        tape.checked_panel(panel, day, dates[-6])
+    except (OSError, ValueError, KeyError, csv.Error) as exc:
+        print("Stock rankings unavailable:", type(exc).__name__, file=sys.stderr)
+        return None
+    if panel["day"] != str(day) or panel["revision"] != revision:
+        raise ValueError("stock inputs changed while reading")
+    return panel
+
+
 def freeze(qlib: Path, inputs: Path, root: Path) -> dict | None:
     """Record today's first available post-close generation, or reuse the frozen ranks."""
     before = generation(qlib)
-    doc, dates = verified(before)
+    revision, dates = verified(before, qlib)
     with tape.journal_lock(root) as fd:
         now = clock()
         history = tape.read_locked(fd, now)
@@ -237,7 +262,13 @@ def freeze(qlib: Path, inputs: Path, root: Path) -> dict | None:
         return last["panel"]
     if last and last["day"] > str(day):
         raise ValueError("Qlib calendar moved backwards")
-    if day != now.date() or now.time() < dt.time(15):
+    if day > now.date():
+        return None
+    if day < now.date():
+        # A later natural read may refresh the visible ranking, but only the
+        # first same-day post-close generation can become journal evidence.
+        return delayed_display(qlib, inputs, day, revision, dates)
+    if now.time() < dt.time(15):
         return None
     try:
         panel = build(qlib, inputs)
@@ -265,7 +296,7 @@ def freeze(qlib: Path, inputs: Path, root: Path) -> dict | None:
             "at": at.isoformat(),
             "previous_day": str(dates[-2]),
             "weight_ceiling": str(dates[-6]),
-            "revision": doc["sourceCommit"],
+            "revision": revision,
             "panel": panel,
             "bars": bars,
             "prior": qlib_incremental.checksum(last) if last else None,
