@@ -102,6 +102,7 @@ def test_chain_jobs_handle_disabled_blocked_no_batch_and_success(monkeypatch, ct
     assert signals.chain_import_history_job(ctx)["skipped"] == "record_chain_disabled"
 
     monkeypatch.setattr(chain, "enabled", lambda: True)
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (True, "qp_calendar"))
     monkeypatch.setattr(signals, "_gate", lambda *_a, **_k: {"ok": False, "reason": "upstream_missing"})
     assert signals.chain_snapshot_job(ctx)["blocked"] == "upstream_gate"
 
@@ -167,6 +168,7 @@ def test_shadow_rule_and_rotation_jobs(monkeypatch, ctx):
 def test_acceptance_job_gate_and_day_paths(monkeypatch, ctx):
     from qp.signals import acceptance
 
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: (True, "qp_calendar"))
     monkeypatch.setattr(signals, "_gate", lambda *_a, **_k: {"ok": False})
     assert signals.acceptance_job(ctx)["blocked"] == "upstream_gate"
 
@@ -178,6 +180,41 @@ def test_acceptance_job_gate_and_day_paths(monkeypatch, ctx):
     monkeypatch.setattr(acceptance, "evaluate", lambda *_a, **_k: {"verdict": "WARN"})
     out = signals.acceptance_job(ctx)
     assert out["ok"] is True and out["upstream_gate"]["ok"] is True
+
+
+@pytest.mark.parametrize(
+    ("job", "date_field"),
+    [
+        (signals.chain_snapshot_job, "business_date"),
+        (signals.acceptance_job, "date"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("calendar", "expected"),
+    [
+        ((False, "qp_calendar"), {"ok": True, "skipped": "non_trading_day"}),
+        ((None, "calendar_unknown"), {"ok": False, "reason": "calendar_unknown"}),
+    ],
+)
+def test_session_jobs_check_calendar_before_gates_and_business_work(
+    monkeypatch, ctx, job, date_field, calendar, expected
+):
+    from qp.signals import acceptance, chain, chain_compare
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("closed or unknown calendar cannot reach a business-day gate or check")
+
+    ctx.trigger = "timer"
+    monkeypatch.setattr(signals, "now_cst", lambda: dt.datetime(2027, 1, 1, 17, 50, tzinfo=dt.UTC))
+    monkeypatch.setattr(signals, "trading_day_status", lambda _s, _d: calendar)
+    monkeypatch.setattr(signals, "_gate", unexpected)
+    monkeypatch.setattr(chain, "enabled", lambda: True)
+    monkeypatch.setattr(chain, "build_snapshot", unexpected)
+    monkeypatch.setattr(chain_compare, "compare", unexpected)
+    monkeypatch.setattr(acceptance, "latest_decision_date", unexpected)
+    monkeypatch.setattr(acceptance, "evaluate", unexpected)
+
+    assert job(ctx) == {**expected, date_field: "2027-01-01", "calendar_source": calendar[1]}
 
 
 def test_shadow_outcomes_keeps_eastmoney_failure_as_warning(monkeypatch, ctx):

@@ -9,7 +9,7 @@ const dailyPages = [
 ]
 export const shortcuts = [
   { key: 'results', label: '成果总览', component: () => import('./ResultsOverview.vue') },
-  { key: 'combined', label: '30 万元组合', component: () => import('./CombinedPlan.vue') },
+  { key: 'combined', label: '30 万元组合', component: () => import('./PortfolioReport.vue') },
 ]
 
 const viewers = import.meta.glob<Component>(

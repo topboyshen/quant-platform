@@ -89,6 +89,7 @@ onBeforeUnmount(() => request?.abort())
     <DecisionAccount v-if="summary" :summary="summary" :warning="warning"
       :show-cash="!!warning || (!!ready && !matched)" />
     <p v-else class="pub-state" role="status">{{ accountError || '正在核对模拟账户与持仓…' }}</p>
+    <router-link to="/research/combined">ETF 21 万与个股 9 万 · 查看历史净盈亏与最大回撤 →</router-link>
 
     <section v-if="ready && counts" class="pub-panel">
       <div class="pub-row">
@@ -127,17 +128,17 @@ onBeforeUnmount(() => request?.abort())
       <section class="pub-panel">
         <div class="pub-links">
           <router-link to="/research/results">查看全部 13 个阶段 →</router-link>
-          <router-link to="/research/combined">比较成本情景和每月提取 3 万元的缺口 →</router-link>
+          <router-link to="/research/combined?plan=legacy">旧版等额组合与每月提款缺口 →</router-link>
         </div>
         <template v-if="research">
-          <p>{{ research.conclusion }}</p>
+          <p><b>旧版等额组合</b> · {{ research.conclusion }}</p>
           <div class="periods">
             <div v-for="period in research.highlights" :key="period.band">
               <small>{{ periods[period.band] }} · {{ period.start }} 至 {{ period.end }}</small>
               <b>净盈亏 {{ gain(period.net) }} 元 · 最大回撤 {{ pct(period.dd) }}</b>
             </div>
           </div>
-          <p>两段各以 30 万元起算，按历史组合扣除模拟交易费用、现金开支和时间折价。历史盈亏不计入当前模拟账户，各阶段差额不能相加。</p>
+          <p>以上旧版结果各以 30 万元起算，已扣模拟交易费用、现金开支和时间折价。历史盈亏不计入当前模拟账户，各阶段差额不能相加。</p>
           <DecisionNotes :data="research" :ids="[1, 6, 7]" question="要不要择时、等待反弹或提前入场？" />
           <DecisionNotes :data="research" :ids="[4, 5, 9, 10, 11, 12]" question="持有、回调与退出，历史上哪些做法有效？" />
           <DecisionNotes :data="research" :ids="[2, 3, 8, 13]" question="怎么选行业和强股，要不要追新龙头？" />

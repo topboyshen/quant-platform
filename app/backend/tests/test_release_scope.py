@@ -95,10 +95,28 @@ def test_compare_includes_installed_code_and_real_unit_files(tmp_path, monkeypat
         units=units,
         dist=release / "frontend",
         baseline=None,
+        exact=False,
     )
     result = compare(args)
     assert result["source_to_release"] == {}
     assert set(result["host_units"]["release_to_host"]) == {"qp-extra.timer"}
+    args.exact = True
+    with pytest.raises(ValueError, match="research scope"):
+        compare(args)
+    monkeypatch.setitem(compare.__globals__, "RESEARCH_ROOTS", {"archive"})
+    _release(release, {"deploy/systemd/qp-test.timer": "same", "backend/requirements-runtime.lock": "pinned"})
+    (release / "requirements.lock").write_text("different")
+    with pytest.raises(ValueError, match="installed lock"):
+        compare(args)
+    (release / "requirements.lock").write_text("pinned")
+    assert compare(args)["source_to_release"] == {}
+    args.dist = tmp_path / "rebuilt"
+    args.dist.mkdir()
+    (args.dist / "index.html").write_text("unexpected")
+    with pytest.raises(ValueError, match="frontend/index.html"):
+        compare(args)
+    args.dist = release / "frontend"
+    args.exact = False
     args.baseline = tmp_path / "before.json"
     args.baseline.write_text(json.dumps(result))
     assert compare(args)["installed_python_count"] == 1

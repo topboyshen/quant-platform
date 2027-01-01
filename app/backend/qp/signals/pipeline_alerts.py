@@ -10,9 +10,10 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import dataclass
 
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.orm import Session
 
+from qp.models.market import TradingDay
 from qp.models.ops import JobRun
 from qp.models.signals import DecisionOutcome, EodRun, RiskSnapshot, TargetDecision
 
@@ -60,9 +61,29 @@ def evaluate(session: Session, *, now: dt.datetime) -> list[PipelineAlert]:
             )
         )
 
-    acceptance = session.scalars(
-        select(JobRun).where(JobRun.job_name == "signals.acceptance").order_by(JobRun.id.desc()).limit(1)
-    ).first()
+    # Holiday skips and legacy formal evaluations of confirmed closed sessions
+    # provide no acceptance evidence. Keep older real failures visible through a holiday.
+    closed_day_evaluation = (
+        select(TradingDay.date)
+        .where(
+            TradingDay.origin == "qp",
+            TradingDay.is_open.is_(False),
+            cast(TradingDay.date, String) == JobRun.result["date"].astext,
+            JobRun.result.contains({"formal_evaluation": True}),
+        )
+        .correlate(JobRun)
+        .exists()
+    )
+    acceptance = session.scalar(
+        select(JobRun)
+        .where(
+            JobRun.job_name == "signals.acceptance",
+            JobRun.result["skipped"].astext.is_distinct_from("non_trading_day"),
+            ~closed_day_evaluation,
+        )
+        .order_by(JobRun.id.desc())
+        .limit(1)
+    )
     if acceptance is not None and acceptance.status == "failed":
         result = acceptance.result if isinstance(acceptance.result, dict) else {}
         failed = [c for c in result.get("checks") or [] if isinstance(c, dict) and c.get("status") != "PASS"]

@@ -2,7 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { money, pct, type Scenario } from './resultLibrary'
 
-const props = defineProps<{ dates: string[]; account: Scenario }>()
+type Curve = Pick<Scenario, 'start' | 'end' | 'curve' | 'peak' | 'trough' | 'recovery' | 'drop'>
+const props = defineProps<{ dates: string[]; account: Curve }>()
 const last = computed(() => props.dates.length - 1)
 const index = ref(last.value)
 watch(() => props.account, () => { index.value = last.value })
@@ -48,9 +49,10 @@ function inspect(e: PointerEvent) {
       </svg>
       <div class="scale"><span>{{ (points.hi / 10000).toFixed(1) }} 万</span><span>{{ (points.lo / 10000).toFixed(1) }} 万</span></div>
     </div>
-    <input v-model.number="index" aria-label="逐日核对净值" type="range" min="0" :max="last" :aria-valuetext="dates[index] + ' ' + money(account.curve[index]) + ' 元'">
+    <input :key="last" v-model.number="index" aria-label="逐日核对净值" type="range" min="0" :max="last" :aria-valuetext="dates[index] + ' ' + money(account.curve[index]) + ' 元'">
     <div class="pub-row pub-caption"><span>{{ account.start }}</span><span>虚线为初始 30 万元</span><span>{{ account.end }}</span></div>
-    <p>最大回撤从 {{ account.peak }} 到 {{ account.trough }}，峰谷减少 <b>{{ money(account.drop) }} 元</b>。{{ account.recovery ? account.recovery + ' 回到前高。' : '期末尚未回到前高。' }}</p>
+    <p v-if="account.drop > 0">最大回撤从 {{ account.peak }} 到 {{ account.trough }}，峰谷减少 <b>{{ money(account.drop) }} 元</b>。{{ account.recovery ? account.recovery + ' 回到前高。' : '期末尚未回到前高。' }}</p>
+    <p v-else>此段历史的每日净值均未低于前高。</p>
   </section>
 </template>
 <style scoped>

@@ -34,8 +34,26 @@ def test_architecture_and_roadmap_are_linked():
 
 def test_architecture_keeps_the_daily_chain():
     architecture = (root() / "ARCHITECTURE.md").read_text(encoding="utf-8")
-    for marker in ("15:30", "15:55", "16:45", "16:55", "17:40"):
-        assert marker in architecture, marker
+    documented: dict[str, list[str]] = {}
+    for line in architecture.splitlines():
+        if line.startswith("|") and (match := re.search(r"`(qp-[\w-]+\.timer)`", line)):
+            times = line.split("|")[1].strip().split(" / ")
+            documented.setdefault(match[1], []).extend(times)
+
+    # Protect the key handoffs even if a row or an entire timer disappears.
+    assert documented["qp-signals-eod.timer"] == ["15:30"]
+    assert documented["qp-signals-chain-snapshot.timer"] == ["15:55"]
+    assert documented["qp-etf-score-daily.timer"] == ["16:45", "17:15"]
+    assert documented["qp-research-etf-score.timer"] == ["16:55", "17:25"]
+    assert documented["qp-research-etf-shadow.timer"] == ["17:40"]
+    assert documented["qp-signals-acceptance.timer"] == ["17:50"]
+
+    for timer, times in documented.items():
+        if timer in {"qp-unraid-publish.timer", "qp-etf-score-daily.timer"}:
+            continue  # Host-managed, outside the application release.
+        definition = (root() / "app/deploy/systemd" / timer).read_text(encoding="utf-8")
+        slots = re.findall(r"^OnCalendar=.*? (\d\d:\d\d):00 Asia/Shanghai$", definition, re.M)
+        assert sorted(times) == sorted(slots), timer
 
 
 def test_roadmap_keeps_the_four_phases():
@@ -69,6 +87,10 @@ GUIDES = (
     "ARCHITECTURE.md",
     "app/README.md",
     "app/deploy/README.md",
+    "app/deploy/RELEASE-SCOPE.md",
+    "app/deploy/M7-FRONTEND-RUNBOOK.md",
+    "app/deploy/ETF-510050-RECOVERY-2026-12-03.md",
+    "app/deploy/ETF-CORPORATE-ACTION-REHEARSAL-2026-12-06.md",
     "research/README.md",
     "research/PERSONAL-ACCOUNT.md",
     "research/RETURN-SOURCES.md",
@@ -103,6 +125,7 @@ GUIDES = (
     "research/COMPETITION-GUIDE.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
+    "docs/history/changes-2026-12-25-to-12-31.md",
 )
 
 

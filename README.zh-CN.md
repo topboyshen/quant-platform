@@ -12,12 +12,19 @@
 |---|---|---|
 | 当日信号、强势行业首名和 30 万元账户可用资金（ETF 每笔 7 万元、最多 3 笔，个股预留 9 万元） | 交易决策 | `/next/research/decision` |
 | 持仓、市值、浮动盈亏、回撤、退出提醒和逐笔账单 | 模拟账户 | `/next/research/ledger` |
-| 一次填写个人开支，并排查看已结算和假设清仓两种净盈亏 | 模拟账户 → 个人开支试算 | `/next/research/ledger#expenses` |
 | 十三个阶段的结论和原始报告 | 研究 | `/next/research/results` |
-| 费用、提款、收益和回撤的不同情景 | 研究 → 30 万元组合 | `/next/research/combined` |
 | 展开分类查找工具，或直接搜索功能和研究阶段 | 更多 | `/next/more` |
-| 原首页的数据状态和任务运行情况 | 更多 → 运行与通知 → 系统总览 | `/next/overview` |
-| 当日新信号、重复提醒和单笔费用 | 交易决策 → 轻量查看 ETF，或在「更多」搜「下一交易日」 | `/next/research/next` |
+
+### 常用直达路径
+
+| 要核对的内容 | 路径 |
+|---|---|
+| 下一交易日的 ETF 新信号、重复提醒和单笔费用 | `/next/research/next` |
+| 模拟账户个人开支、已结算和假设清仓两种净盈亏 | `/next/research/ledger#expenses` |
+| ETF 上限 21 万、个股预留 9 万的历史测算，含成本、收益、回撤和逐日净值 | `/next/research/combined` |
+| 旧版 30 万元组合的费用和提款情景 | `/next/research/combined?plan=legacy` |
+| ETF 研究评分的截止日和可评分数量。评分仅用于研究 | `/next/research/etf-score?horizon=20` · `/next/research/etf-score?horizon=5` |
+| 当天数据质量与投递回执、各任务运行记录 | 系统总览 `/next/overview` · 健康与任务运行 `/next/ops` |
 
 「更多」默认收起行情与数据、信号与归因、研究与实验、历史档案、运行与通知、设置与权限六个分类。可以直接搜旧称「信号账本」或「下一交易日」，也可以用空格组合关键词，如「趋势 择时」。
 
@@ -56,10 +63,10 @@
 
 - 北京时间 15:30 计算收盘信号，15:55 生成快照，17:50 独立检查数据质量和投递，18:10 比对研究结果，18:15 冻结输入。[完整时间表](ARCHITECTURE.md#4-production-daily-timeline-scheduled-cst)列出报告、评分和重试时段。
 - 归因按 1、3、5、10、20 个交易日计算，使用最新修订。未到期、未成交或缺净收益的记录不计入成熟样本。样本少于 30 只提示统计局限。原始信号缺失时标为未知。
-- 检查故障时查看 `ops.job_run` 和实际使用的产物日期。缺少期望摘要的文件不能证明来源。查看[已知限制](app/deploy/KNOWN-LIMITATIONS.md)、[数据验收](app/deploy/M4-LIVE-RUNBOOK.md)和[备份恢复](app/deploy/BACKUP-RESTORE-RUNBOOK.md)。
+- 检查故障时查看 `ops.job_run` 和实际使用的产物日期。遇到 [ETF 评分未更新](app/deploy/README.md#etf-评分更新)，先核对独立评分器，再查两个周期的导入结果。另见[已知限制](app/deploy/KNOWN-LIMITATIONS.md)、[数据验收](app/deploy/M4-LIVE-RUNBOOK.md)和[备份恢复](app/deploy/BACKUP-RESTORE-RUNBOOK.md)。
 
 ## 版本与依据
 
 工作区、GitHub 主分支和运行版本分别核对。运行版本以安装清单和健康接口为准，数据库迁移用 `qp db check` 核对。发布时查[版本锁定](app/deploy/DEPLOY-LOCK.md)和[激活手册](app/deploy/RELEASE-ACTIVATION.md)。代码回退不会恢复数据库、系统单元或冻结包。
 
-[历史版本、PR 和原始依据](docs/history/releases-2026-11-24-to-12-25.md) · [发布记录](app/deploy/README.md)
+[12 月 25 日至 31 日主分支变更](docs/history/changes-2026-12-25-to-12-31.md) · [此前版本与原始依据](docs/history/releases-2026-11-24-to-12-25.md) · [发布记录](app/deploy/README.md#历次发布说明)

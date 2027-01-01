@@ -11,6 +11,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VERIFIER = ROOT / "app/deploy/bin/qp-verify-release"
+RESEARCH_ROOTS = {
+    "phase2-longhistory-20261209",
+    "phase3-quality-20261210",
+    "phase4-profit-candidates-20261210",
+    "phase5-rotation-20261210",
+}
 
 
 def digest(data: bytes) -> str:
@@ -97,7 +103,7 @@ def check_changes(current: dict, baseline: dict) -> None:
 def compare(args) -> dict:
     release = args.release.resolve(strict=True)
     command = [sys.executable, "-IB", str(VERIFIER), str(release)]
-    if args.baseline:
+    if args.baseline or args.exact:
         command.append("--candidate")
     subprocess.run(command, check=True, stdout=sys.stderr)
     manifest = json.loads((release / "CONTENT.sha256.json").read_bytes())
@@ -111,6 +117,16 @@ def compare(args) -> dict:
     source.update({"frontend/" + k: v for k, v in files(args.dist, "**/*").items()})
     diff = differences(source, manifest)
     units = host_units(args.units, manifest) if args.units else None
+    if args.exact:
+        if diff:
+            raise ValueError(f"source/release differences: {list(diff)[:8]}")
+        folders = {p.split("/")[1] for p in manifest if p.startswith("research/")}
+        if folders != RESEARCH_ROOTS:
+            raise ValueError(f"unexpected research scope: {sorted(folders)}")
+        if (release / "requirements.lock").read_bytes() != (
+            release / "backend/requirements-runtime.lock"
+        ).read_bytes():
+            raise ValueError("installed lock differs from release")
     if args.baseline:
         prior = json.loads(args.baseline.read_bytes())
         check_changes(diff, prior["source_to_release"])
@@ -147,6 +163,11 @@ if __name__ == "__main__":
         "release", type=Path, help="installed release or staging directory"
     )
     parser.add_argument("--revision", default="HEAD", help="Git revision to compare")
+    parser.add_argument(
+        "--exact",
+        action="store_true",
+        help="Require all Git sources, rebuilt frontend, research directories and runtime lock to match",
+    )
     parser.add_argument("--dist", type=Path, default=ROOT / "app/frontend/dist")
     parser.add_argument(
         "--site-packages", type=Path, help="Python installation to check"

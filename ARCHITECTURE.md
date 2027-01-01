@@ -2,7 +2,7 @@
 
 [中文指南](README.zh-CN.md) · [Application](app/README.md) · [Research](research/README.md) · [Runbooks and release records](app/deploy/README.md)
 
-The repository combines the active application with imported systems and research snapshots. A checkout is separate from the installed release. Identify a running service by its release directory, content manifest and health response. The [2026-12-25 afternoon test receipt](app/deploy/RELEASE-NOTES-2026-12-25-0.3.169-zh-CN.md) records one point in time.
+The repository combines the active application with imported systems and research snapshots. A checkout is separate from the installed release. Identify a running service by its release directory, content manifest and health response. See the [release scope guide](app/deploy/RELEASE-SCOPE.md) for comparing deployed files with a Git revision.
 
 The [legacy freeze](app/deploy/FREEZE-BASELINE-2026-11-24.md) began on 2026-11-25 at 11:03 CST. Trading execution remains outside the application.
 
@@ -30,7 +30,7 @@ FastAPI application with a single PostgreSQL 16 database, split by schema:
 | `market` | instruments, calendar, index close, source health |
 | `signals` | EOD runs, target decisions, record chain, shadows |
 | `research` | imported research, C13/ETF score shadows |
-| `reports` | report snapshots |
+| `reports` | archived report snapshots and historical deliveries |
 | `notify` | outbox and delivery state |
 | `ops` | job definitions/runs, backups, health, alerts, inventory |
 | `execution` | reserved execution mirror |
@@ -130,12 +130,16 @@ market data (legacy source)
 ### 3.2 ETF research score
 
 ```
-offline scorer (16:45, separate venv; frozen joblib + trading calendar)
+qp-etf-score-daily.service (host-managed scorer with its own model and calendar)
   → /var/lib/qp/etf-score/latest.json (+ latest-5d.json)
-  → research.etf_score_import (16:55)
+  → research.etf_score_import
   → research.etf_score_run / etf_score
   → /api/research/etf-score + /next/research/etf-score
 ```
+
+See the [daily timeline](#4-production-daily-timeline-scheduled-cst) for both scheduled passes.
+Check the [cutoff and coverage for each horizon](app/deploy/README.md#etf-评分更新).
+An import can succeed with a duplicate snapshot or skip a missing file.
 
 ### 3.3 Daily reports
 
@@ -172,16 +176,16 @@ The [freeze job](app/backend/qp/research/natural/) records scheduled inputs and 
 | 16:17 | `qp-signals-rule-shadow-outcomes.timer` | rule shadow maturity |
 | 16:30 / 16:40 | `qp-market-index_close.timer` | index close mirror |
 | 16:45 | `qp-research-phase2.timer` | phase 2 import |
-| 16:45 | `qp-etf-score-daily.timer` | [External 20d/5d score producer](app/deploy/ETF-510050-RECOVERY-2026-12-03.md) under `/opt/qp-score/` |
+| 16:45 / 17:15 | `qp-etf-score-daily.timer` | [Host-managed 20d/5d score producer](app/deploy/README.md#etf-评分更新) under `/opt/qp-score/` |
 | 16:55 / 17:25 | [`qp-research-etf-score.timer`](app/deploy/systemd/qp-research-etf-score.timer) | score import |
 | 17:30–17:50 | research backtests/AI/projects | read-only imports |
-| 17:40 | `qp-research-etf-shadow.timer` | ETF research observation |
-| 17:50 | `qp-signals-acceptance.timer` | signal chain acceptance |
+| 17:40 | `qp-research-etf-shadow.timer` | ETF research report |
+| 17:50 | `qp-signals-acceptance.timer` | independent data quality and delivery checks |
 | 18:10 | `qp-research-compare.timer` | business and R10 notification checks, daily |
 | 18:15 | `qp-research-freeze-daily.timer` | freeze inputs with scheduler evidence on open weekdays |
 
-Retries use the slots configured for each timer. Failures remain in
-`ops.job_run` for diagnostics.
+Retries use the slots configured for each timer. Check `ops.job_run` for
+application jobs and the systemd journal for the external scorer.
 
 ## 5. Failure semantics
 
@@ -191,8 +195,9 @@ Retries use the slots configured for each timer. Failures remain in
   adds an attempt/revision, not a rewrite.
 - **Evidence honesty**: a file that exists but has no expected hash is
   `unknown`, not verified; failed and skipped runs keep their recorded status.
-- **Shadow-first**: new strategies run read-only with explicit metrics; no
-  promotion without a pre-registered evaluation.
+- **Signal visibility** depends on a complete scheduled run and usable inputs.
+  Historical profitability and observation counts do not gate display.
+  The simulated ledger never places live orders.
 - **Secrets**: tokens/DSNs live in root:qp 0640 files, never in the repo.
 
 ## 6. Testing and CI

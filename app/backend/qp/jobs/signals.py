@@ -62,6 +62,15 @@ def _gate_failure(gate: dict) -> dict:
     return {"ok": False, "blocked": "upstream_gate", "gate": gate}
 
 
+def _daily_calendar_result(session: Session, day: dt.date) -> dict | None:
+    is_open, source = trading_day_status(session, day)
+    if is_open is None:
+        return {"ok": False, "reason": "calendar_unknown", "calendar_source": source}
+    if not is_open:
+        return {"ok": True, "skipped": "non_trading_day", "calendar_source": source}
+    return None
+
+
 def _publication_isolation_failure(session: Session, gate: dict) -> dict | None:
     # READ COMMITTED gives the final gate a fresh view after any lock wait.
     # A fixed transaction snapshot could still see a superseded success.
@@ -210,11 +219,14 @@ def chain_snapshot_job(ctx: JobContext) -> dict:
     if not chain.enabled():
         return {"ok": True, "skipped": "record_chain_disabled"}
     today = now_cst().date()
-    gate = _gate(ctx, "signals.eod", expected_date=today, require_chain=True)
-    blocked = _blocked(gate)
-    if blocked:
-        return blocked
     with Session(ctx.engine) as session:
+        calendar = _daily_calendar_result(session, today)
+        if calendar is not None:
+            return {**calendar, "business_date": today.isoformat()}
+        gate = _gate(ctx, "signals.eod", expected_date=today, require_chain=True)
+        blocked = _blocked(gate)
+        if blocked:
+            return blocked
         blocked = _publication_isolation_failure(session, gate)
         if blocked:
             return blocked
@@ -465,6 +477,9 @@ def acceptance_job(ctx: JobContext) -> dict:
 
     today = now_cst().date()
     with Session(ctx.engine) as session:
+        calendar = _daily_calendar_result(session, today)
+        if calendar is not None:
+            return {**calendar, "date": today.isoformat()}
         gate = _gate(ctx, "signals.outcomes", expected_date=today)
         blocked = _blocked(gate)
         if blocked:

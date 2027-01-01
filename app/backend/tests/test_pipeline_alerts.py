@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import datetime as dt
 
+import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from qp.jobs.alert_rules import evaluate_alerts
+from qp.models.market import TradingDay
 from qp.models.notify import Outbox
 from qp.models.ops import JobRun
 from qp.models.signals import DecisionOutcome, EodRun, RiskSnapshot, TargetDecision
@@ -17,6 +19,9 @@ NOW = dt.datetime(2026, 12, 6, 9, 0, tzinfo=dt.UTC)
 CST = dt.timezone(dt.timedelta(hours=8))
 TODAY = NOW.astimezone(CST).date()
 MACRO_MISSING = ["vix", "us_10y", "crude_oil"]
+HOLIDAY = dt.date(2027, 1, 1)
+LAST_OPEN = HOLIDAY - dt.timedelta(days=1)
+UNCONFIRMED = HOLIDAY + dt.timedelta(days=3)
 
 
 def _clean(engine) -> None:
@@ -203,6 +208,61 @@ def test_fresh_pipeline_emits_only_first_allowed_alert(engine):
         assert {alert.key for alert in alerts} == {"signal_first_allowed"}
     finally:
         _clean(engine)
+
+
+def _acceptance_attempt(session, status, result):
+    run = JobRun(
+        job_name="signals.acceptance",
+        status=status,
+        trigger="timer",
+        started_at=NOW,
+        finished_at=NOW,
+        result=result,
+    )
+    session.add(run)
+    session.flush()
+    return run.id
+
+
+def _acceptance_alerts(session):
+    return [
+        alert.body for alert in pipeline_alerts.evaluate(session, now=NOW) if alert.key == "signal_acceptance_failed"
+    ]
+
+
+@pytest.mark.parametrize("open_status", ["succeeded", "failed"])
+def test_holiday_receipts_neither_raise_false_alerts_nor_hide_trading_day_failures(engine, open_status):
+    with Session(engine) as session:
+        session.merge(TradingDay(origin="qp", date=LAST_OPEN, is_open=True, source="test"))
+        session.merge(TradingDay(origin="qp", date=HOLIDAY, is_open=False, source="test"))
+        prior = _acceptance_attempt(session, open_status, {"date": LAST_OPEN.isoformat(), "formal_evaluation": True})
+        _acceptance_attempt(session, "failed", {"date": HOLIDAY.isoformat(), "formal_evaluation": True})
+        assert _acceptance_alerts(session) == (
+            [f"signals.acceptance run {prior} failed: "] if open_status == "failed" else []
+        )
+        _acceptance_attempt(session, "succeeded", {"date": HOLIDAY.isoformat(), "skipped": "non_trading_day"})
+        assert _acceptance_alerts(session) == (
+            [f"signals.acceptance run {prior} failed: "] if open_status == "failed" else []
+        )
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"date": UNCONFIRMED.isoformat(), "formal_evaluation": True},
+        {"date": "invalid date", "formal_evaluation": True},
+        {"formal_evaluation": True},
+        {"date": HOLIDAY.isoformat(), "formal_evaluation": False},
+        {"date": HOLIDAY.isoformat(), "formal_evaluation": "true"},
+    ],
+)
+def test_missing_or_nonformal_calendar_evidence_keeps_acceptance_failure_visible(engine, result):
+    with Session(engine) as session:
+        session.execute(delete(TradingDay).where(TradingDay.origin == "qp", TradingDay.date == UNCONFIRMED))
+        session.merge(TradingDay(origin="external", date=UNCONFIRMED, is_open=False, source="test"))
+        session.merge(TradingDay(origin="qp", date=HOLIDAY, is_open=False, source="test"))
+        failed = _acceptance_attempt(session, "failed", result)
+        assert _acceptance_alerts(session) == [f"signals.acceptance run {failed} failed: "]
 
 
 def test_alert_rules_enqueue_pipeline_alerts_with_bucket_dedup(engine):
