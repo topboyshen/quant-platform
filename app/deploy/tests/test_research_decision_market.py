@@ -327,12 +327,19 @@ class MarketTest(unittest.TestCase):
             {"snapshot": str(DAY - dt.timedelta(days=76))},
             {"published": str(DAY - dt.timedelta(days=367))},
             {"revision": "invalid"},
+            {"revision": str(DAY - dt.timedelta(days=1))},
             {"version": True},
             {"snapshot": DAYS[-6].strftime("%Y%m%d")},
         ):
             with self.subTest(override=override):
                 self.path.write_text(json.dumps(stock_file() | override))
                 self.assertIsNone(context.stock_panel(self.path, DAYS))
+        accepted = stock_file()
+        accepted["revision"] = str(DAY)
+        self.path.write_text(json.dumps(accepted))
+        self.assertEqual(
+            set(context.stock_panel(self.path, DAYS)["groups"]), set(SECTORS)
+        )
 
     def test_bad_files_do_not_remove_valid_market_evidence(self):
         self.fixture()

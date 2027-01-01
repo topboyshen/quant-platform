@@ -269,3 +269,28 @@ def test_short_calendar_keeps_funded_position_without_claiming_due_date(db, seri
     (row,) = ledger["rows"]
     assert row["state"] == "holding" and row["expected_exit"] is None
     assert not ledger["account"]["complete"]
+
+
+def test_release_tag_revision_is_valid_only_for_its_own_day(db, series, tmp_path):
+    def release_revision(day, page):
+        if day == DAY:
+            page["revision"] = str(day)
+            page["panel"]["revision"] = str(day)
+
+    _tape(tmp_path, DAY, release_revision)
+    plan = account_inputs(db, _at(ENTRY, 9))[0]
+    assert plan["stock_feed"]["state"] == "ready"
+    (row,) = plan["rows"]
+    assert (row["code"], row["attempt_id"]) == (CODE, f"stock:{DAY}:{CODE}")
+
+
+def test_release_tag_revision_cannot_describe_another_day(db, series, tmp_path):
+    def wrong_day(day, page):
+        if day == DAY:
+            revision = str(day - ONE)
+            page["revision"] = revision
+            page["panel"]["revision"] = revision
+
+    _tape(tmp_path, DAY, wrong_day)
+    with pytest.raises(ValueError):
+        account_inputs(db, _at(ENTRY, 9))

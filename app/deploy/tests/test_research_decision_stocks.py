@@ -37,6 +37,7 @@ class StockEvidenceTest(unittest.TestCase):
         self.days = [str(dt.date(2026, 1, 1) + dt.timedelta(days=i)) for i in range(80)]
         (self.qlib / "calendars/day.txt").write_text("\n".join(self.days))
         (self.qlib / ".qlib-release").write_text(self.days[0])
+        (self.qlib.parent / ".tag").write_text(self.days[0])
         self.receipt = self.qlib / ".qlib-dolt-incremental.json"
         self.receipt.write_text(
             json.dumps({"sourceCommit": "a" * 32, "targetDate": self.days[-1]})
@@ -193,6 +194,62 @@ class StockEvidenceTest(unittest.TestCase):
         self.receipt.write_text(
             json.dumps({"sourceCommit": "b" * 32, "targetDate": self.days[-1]})
         )
+
+    def test_release_generation_publishes_ranking_with_release_revision(self):
+        self.receipt.unlink()
+        release = self.days[-1]
+        (self.qlib / ".qlib-release").write_text(release)
+        (self.qlib.parent / ".tag").write_text(release)
+        with patch.dict(publish.__globals__, {"values": self.values}):
+            publish(self.qlib, self.inputs, self.out)
+        payload = json.loads(self.out.read_bytes())
+        self.assertEqual(payload["day"], release)
+        self.assertEqual(payload["revision"], release)
+        tape.checked_panel(
+            payload,
+            dt.date.fromisoformat(release),
+            dt.date.fromisoformat(self.days[-6]),
+        )
+
+    def test_release_generation_tag_or_date_mismatch_is_rejected(self):
+        self.receipt.unlink()
+        release = self.days[-1]
+        (self.qlib / ".qlib-release").write_text(release)
+        (self.qlib.parent / ".tag").write_text(self.days[0])
+        with (
+            patch.dict(publish.__globals__, {"values": self.values}),
+            self.assertRaisesRegex(ValueError, "not verified"),
+        ):
+            publish(self.qlib, self.inputs, self.out)
+        (self.qlib.parent / ".tag").write_text(release)
+        (self.qlib / ".qlib-release").write_text(self.days[-2])
+        (self.qlib.parent / ".tag").write_text(self.days[-2])
+        with (
+            patch.dict(publish.__globals__, {"values": self.values}),
+            self.assertRaisesRegex(ValueError, "not verified"),
+        ):
+            publish(self.qlib, self.inputs, self.out)
+
+    def test_release_generation_journal_uses_release_revision(self):
+        self.journal()
+        self.receipt.unlink()
+        release = self.days[-1]
+        (self.qlib / ".qlib-release").write_text(release)
+        (self.qlib.parent / ".tag").write_text(release)
+        (first,) = self.freeze()
+        self.assertEqual(first["revision"], release)
+        self.assertEqual(first["panel"]["revision"], release)
+
+    def test_delayed_generation_refreshes_display_without_journal(self):
+        self.journal()
+        self.now = self.now + dt.timedelta(days=1, hours=-7)
+        publish(self.qlib, self.inputs, self.out, journal=True)
+        self.assertEqual(tape.read_journal(self.now, self.root), [])
+        self.assertEqual(self.head.read_bytes(), tape.GENESIS)
+        self.assertEqual(list(self.root.glob("stock-*.json")), [])
+        payload = json.loads(self.out.read_bytes())
+        self.assertEqual(payload["day"], self.days[-1])
+        self.assertEqual(payload["revision"], "a" * 32)
 
     def test_journal_never_backfills_or_replaces_first_evidence(self):
         self.journal()
