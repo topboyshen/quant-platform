@@ -187,7 +187,7 @@ def test_noop_retry_preserves_genuine_first_run_success(ctx, monkeypatch):
 
 @pytest.mark.parametrize(
     "invalid",
-    ["no_chain", "wrong_batch", "aged", "tomorrow", "closed", "failed_count", "other_date", "incomplete", "stale_run"],
+    ["no_chain", "wrong_batch", "aged", "tomorrow", "failed_count", "other_date", "incomplete", "stale_run"],
 )
 def test_snapshot_checks_actual_timer_batch_and_execution_time(ctx, monkeypatch, invalid):
     with monkeypatch.context() as patch:
@@ -213,11 +213,24 @@ def test_snapshot_checks_actual_timer_batch_and_execution_time(ctx, monkeypatch,
         if invalid == "stale_run":
             run.started_at -= dt.timedelta(days=1)
             run.finished_at -= dt.timedelta(days=1)
-        if invalid == "closed":
-            session.merge(TradingDay(origin="qp", date=DAY, is_open=False, source="test"))
         session.commit()
     snapshot = signals.chain_snapshot_job(ctx)
     assert not snapshot["ok"] and snapshot["blocked"] == "upstream_gate"
+
+
+def test_closed_session_skips_snapshot_and_still_rejects_eod_as_gate_evidence(ctx, monkeypatch):
+    retry = _recovery(ctx, monkeypatch)
+    _job(ctx, "signals.eod_retry", retry, 48)
+    with Session(ctx.engine) as session:
+        session.merge(TradingDay(origin="qp", date=DAY, is_open=False, source="test"))
+        session.commit()
+    assert not signals._gate(ctx, "signals.eod", expected_date=DAY, require_chain=True)["ok"]
+    assert signals.chain_snapshot_job(ctx) == {
+        "ok": True,
+        "skipped": "non_trading_day",
+        "business_date": DAY.isoformat(),
+        "calendar_source": "qp_calendar",
+    }
 
 
 def test_recovery_compares_snapshot_to_successful_attempt_only(ctx, monkeypatch):
