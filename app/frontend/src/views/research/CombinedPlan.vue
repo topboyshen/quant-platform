@@ -39,15 +39,16 @@ const covered = computed(() => bands.reduce((sum, b) => sum + props.plan[b].cove
       <router-link to="/research/decision">← 交易决策</router-link>
       <router-link to="/research/results">十三项研究简明版</router-link>
       <div class="pub-links">
-        <a :href="base + 'combined.pdf'" target="_blank" rel="noopener">方案 PDF</a>
-        <a :href="base + 'combined.xlsx'" download>下载可调成本核算表</a>
+        <a :href="base + 'combined.pdf'" target="_blank" rel="noopener">旧版方案 PDF</a>
+        <a :href="base + 'combined.xlsx'" download>下载旧版成本核算表</a>
       </div>
     </div>
     <div class="pub-row">
-      <h1>30 万元组合</h1>
-      <span class="pub-status">历史模拟 · 未接入实盘</span>
+      <h1>30 万元组合 · 旧版情景</h1>
+      <router-link to="/research/combined">查看 ETF 21 万与个股 9 万测算 →</router-link>
     </div>
-    <p>{{ data.conclusion }} 要换成你的成本，下载核算表，只改「费用试算」里的 B4 到 B7。</p>
+    <p class="pub-status">旧版按两份独立资金测算。即使选择 ETF 占 70% 的情景，预算、信号和退出规则也与当前模拟账户不同。</p>
+    <p>{{ data.conclusion }} 要换成你的成本，下载旧版核算表，只改「费用试算」里的 B4 到 B7。</p>
     <div ref="controls" class="pub-row">
       <div class="pub-options" aria-label="选择独立历史时段">
         <button v-for="b in bands" :key="b" :aria-pressed="band === b" @click="band = b">{{ periods[b] }}</button>

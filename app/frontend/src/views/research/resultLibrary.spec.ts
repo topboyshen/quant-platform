@@ -1,4 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { allocatedPortfolio, curveCsv, type AllocationReport } from './allocatedPortfolio'
+import { researchRoutes } from './pages'
+import ResearchLayout from './ResearchLayout.vue'
 import { bands, base, catalog, models, portfolio, stages, study, type Catalog } from './resultLibrary'
 
 const digest = '00'.repeat(32)
@@ -28,6 +33,7 @@ function mockPlan() {
   vi.stubGlobal('crypto', { subtle: { digest: async () => new Uint8Array(32).buffer } })
   return { recent: period(), early: period() }
 }
+enableAutoUnmount(afterEach)
 afterEach(() => vi.unstubAllGlobals())
 
 it('requests only the selected study as a same-origin, noncached archive with its original digest', async () => {
@@ -94,4 +100,124 @@ it('identifies changed balances, fees, dates, drawdowns and impossible withdrawa
   data.early.dates[0] = data.early.dates[1]
   mockBody(data)
   await expect(portfolio(index(), signal)).rejects.toThrow('交易日期')
+})
+
+function allocation(): AllocationReport {
+  const recent = {
+    label: '全成本', curve: [310000, 300000, 314000], gross: 15100, frictions: 100, net: 14000,
+    overhead: 600, time_cost: 400, dd: .03225806, drop: 10000,
+    etf_gain: 10000, stock_gain: 5000, trades_etf: 3, trades_stock: 1,
+  }
+  const early = {
+    ...recent, curve: [299000, 294000, 296000], gross: -2900, net: -4000, dd: .02, drop: 6000,
+    etf_gain: 2000, stock_gain: -5000,
+  }
+  const withoutExpenses = { label: '仅交易费用', overhead: 0, time_cost: 0 }
+  return {
+    version: 1, capital: 300000, etf_limit: 210000, stock_limit: 90000,
+    source: '合成样本', assumptions: '假设开支', limitations: '仅用于测试',
+    periods: [
+      { label: '近期', dates: ['2025-01-06', '2025-01-07', '2025-01-08'], scenarios: [
+        recent, { ...recent, ...withoutExpenses, curve: [310000, 310000, 315000], net: 15000, dd: 0, drop: 0 },
+      ] },
+      { label: '早期', dates: ['2019-01-07', '2019-01-08', '2019-01-09'], scenarios: [
+        early, { ...withoutExpenses, curve: [300000, 300000, 300000], net: 0, dd: 0, drop: 0,
+          gross: 0, frictions: 0, etf_gain: 0, stock_gain: 0, trades_etf: 0, trades_stock: 0 },
+      ] },
+    ],
+  }
+}
+
+it('refuses absent, unsigned, unauthenticated and unreconciled 21/9 histories', async () => {
+  const fetch = mockBody(allocation())
+  const read = (allocation = digest) => allocatedPortfolio({ ...index(), allocation }, signal)
+  await expect(allocatedPortfolio(index(), signal)).rejects.toThrow('尚未发布')
+  await expect(read('../other')).rejects.toThrow('组合摘要')
+  expect(fetch).not.toHaveBeenCalled()
+  vi.stubGlobal('crypto', { subtle: { digest: async () => new Uint8Array(32).buffer } })
+  await expect(read('ff'.repeat(32))).rejects.toThrow()
+  mockBody({}, 403)
+  await expect(read()).rejects.toMatchObject({ status: 403 })
+  for (const [patch, field] of [
+    [{ trades_etf: -1 }, '交易笔数'],
+    [{ stock_gain: 5000.01 }, '组合盈亏拆解'],
+    [{ time_cost: 0 }, '组合盈亏拆解'],
+    [{ frictions: -1 }, '盈亏和费用'],
+    [{ curve: [310000, 314000] }, '逐日净值'],
+    [{ curve: [310000, 300000, 314000.01] }, '逐日净值'],
+    [{ dd: .03 }, '最大回撤'],
+    [{ drop: 9999.99 }, '最大回撤'],
+    [{ label: '仅交易费用' }, '测算情景'],
+  ] as const) {
+    const data = allocation()
+    Object.assign(data.periods[0].scenarios[0], patch)
+    mockBody(data)
+    await expect(read()).rejects.toThrow(field)
+  }
+  const data = allocation()
+  mockBody({ ...data, etf_limit: 300000 })
+  await expect(read()).rejects.toThrow('资金上限')
+  mockBody({ ...data, periods: [...data.periods].reverse() })
+  await expect(read()).rejects.toThrow('历史区间顺序')
+  data.periods[1].dates[0] = data.periods[1].dates[1]
+  mockBody(data)
+  await expect(read()).rejects.toThrow('交易日期')
+})
+
+it('compares net results in the authenticated report and keeps older scenarios on a separate link', async () => {
+  const current = allocation()
+  const files: Record<string, unknown> = {
+    [base + 'catalog.json']: { ...index(), allocation: digest },
+    [base + 'allocation.json']: current, [base + 'combined.json']: mockPlan(),
+  }
+  const fetch = vi.fn(async (url: string) => new Response(JSON.stringify(files[url])))
+  vi.stubGlobal('fetch', fetch)
+  const navigation = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/research', component: ResearchLayout, children: researchRoutes },
+  ] })
+  await navigation.push('/research/combined')
+  const w = mount(RouterView, { global: { plugins: [navigation] } })
+  await flushPromises()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(fetch).toHaveBeenLastCalledWith(base + 'allocation.json', {
+    signal: expect.any(AbortSignal), cache: 'no-store', credentials: 'same-origin', redirect: 'error',
+  })
+  expect(w.text()).toContain('仅用于测试')
+  expect(w.get('.intervals').text()).toContain('+14,000.00')
+  expect(w.get('.intervals').text()).toContain('−4,000.00')
+  expect(w.text()).toContain('2025-01-06 到 2025-01-07')
+  expect(w.text()).toContain('2025-01-08 回到前高')
+  expect(w.find('a[download]').exists()).toBe(false)
+  await w.get('input[type=range]').setValue(1)
+  expect(w.get('.legend').text()).toContain('3.23%')
+  await w.get('.intervals button:last-child').trigger('click')
+  expect(w.text()).toContain('期初 到 2019-01-08')
+  expect(w.get('.legend').text()).toContain('296,000.00')
+  await w.get('.pub-options button:last-child').trigger('click')
+  expect(w.get('dl dd').text()).toBe('0.00')
+  expect(w.get('.intervals button:last-child').text()).toContain('没有成交，仅计成本，无法评价策略表现')
+  await w.get('.intervals button:first-child').trigger('click')
+  expect(w.text()).toContain('均未低于前高')
+  expect(fetch).toHaveBeenCalledTimes(2)
+  const legacy = '/research/combined?plan=legacy'
+  expect(w.get('a[href$="?plan=legacy"]').attributes('href')).toBe(legacy)
+  await navigation.push(legacy)
+  await flushPromises()
+  expect(fetch.mock.calls[3][0]).toBe(base + 'combined.json')
+  expect(w.get('h1').text()).toContain('旧版')
+  expect(w.get('a[download]').text()).toContain('旧版')
+  files[base + 'catalog.json'] = index()
+  await navigation.push('/research/combined')
+  await flushPromises()
+  expect(w.get('[role=alert]').text()).toContain('尚未发布')
+  expect(w.find('a[download]').exists()).toBe(false)
+  expect(fetch).toHaveBeenCalledTimes(5)
+})
+
+it('exports the selected curve with pre-fee capital, signed net profit and drawdowns from the running peak', () => {
+  const { dates, scenarios } = allocation().periods[1]
+  expect(curveCsv(dates, scenarios[0].curve).split('\r\n').slice(1)).toEqual([
+    '期初,300000.00,0.00,0.0000', '2019-01-07,299000.00,-1000.00,0.3333',
+    '2019-01-08,294000.00,-6000.00,2.0000', '2019-01-09,296000.00,-4000.00,1.3333', '',
+  ])
 })

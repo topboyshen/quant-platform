@@ -24,6 +24,7 @@ export interface Stage {
 }
 export interface Catalog {
   conclusion: string; assumptions: string; mechanics: string
+  allocation?: string
   version: number; stages: Stage[]; highlights: (Snapshot & { band: Band; cashDrop: number; fundNet: number; windows: number; covered: number })[]; combined: string
 }
 export interface Scenario extends Snapshot {
@@ -45,12 +46,12 @@ export const pct = (x: number) => (100 * x).toFixed(2) + '%'
 
 export class ReportCheckError extends Error {}
 
-function ensure(ok: boolean, field = '报告版本') {
+export function ensure(ok: boolean, field = '报告版本'): asserts ok {
   if (!ok) throw new ReportCheckError(field + '核对失败，请检查发布文件。')
 }
 
-function validDay(value: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+export function validDay(value: string) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
     && new Date(value).toISOString().slice(0, 10) === value
 }
 
@@ -76,16 +77,29 @@ function verifyScenario(s: Scenario, dates: string[]) {
     && s.start === dates[0] && s.end === dates[s.n - 1], '交易日或净值曲线')
   ensure(close(s.economic, s.wealth - s.time_cost) && close(s.economic - 300000, s.net)
     && close(s.economic, s.curve[s.n - 1]), '期末余额')
-  let peak = 300000, loss = 0, drop = 0
-  for (const value of s.curve) {
-    peak = Math.max(peak, value)
-    if (1 - value / peak > loss) {
-      loss = 1 - value / peak
-      drop = peak - value
-    }
-  }
+  const { dd: loss, drop } = drawdown(s.curve, dates)
   ensure([s.dd, s.drop, s.account_dd, s.account_drop].every(x => Number.isFinite(x) && x >= 0)
     && s.account_dd <= 1 && close(s.dd, loss, 1e-9) && close(s.drop, drop), '最大回撤')
+}
+
+// The account starts with 300,000 before any first-day expenses. The drop in
+// yuan is measured over the same peak and trough as the worst percentage.
+export function drawdown(curve: number[], dates: string[]) {
+  let peak = 300000, high = -1, from = -1, to = -1, dd = 0, drop = 0
+  curve.forEach((value, i) => {
+    if (value > peak) {
+      peak = value
+      high = i
+    }
+    if (1 - value / peak > dd) {
+      dd = 1 - value / peak
+      drop = peak - value
+      from = high
+      to = i
+    }
+  })
+  const recovered = to < 0 ? -1 : curve.findIndex((v, i) => i > to && v >= (curve[from] ?? 300000))
+  return { dd, drop, peak: dates[from] ?? '期初', trough: dates[to] ?? '', recovery: dates[recovered] ?? '' }
 }
 
 async function read(name: string, signal: AbortSignal, max: number) {
@@ -118,11 +132,17 @@ export async function study(stage: Stage, signal: AbortSignal) {
   return new File([bytes], stage.slug + '-' + stage.sha256 + '.json.gz')
 }
 
-export async function portfolio(data: Catalog, signal: AbortSignal): Promise<Portfolio> {
-  const bytes = await read('combined.json', signal, 4000000)
+export async function checkedPlan(name: 'combined' | 'allocation', digest: string, signal: AbortSignal) {
+  ensure((name === 'combined' || name === 'allocation')
+    && typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest), '组合摘要')
+  const bytes = await read(name + '.json', signal, 4000000)
   const sha = await crypto.subtle.digest('SHA-256', bytes)
-  ensure(Array.from(new Uint8Array(sha), n => n.toString(16).padStart(2, '0')).join('') === data.combined)
-  const plan: Portfolio = JSON.parse(new TextDecoder().decode(bytes))
+  ensure(Array.from(new Uint8Array(sha), n => n.toString(16).padStart(2, '0')).join('') === digest)
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as unknown
+}
+
+export async function portfolio(data: Catalog, signal: AbortSignal): Promise<Portfolio> {
+  const plan = await checkedPlan('combined', data.combined, signal) as Portfolio
   for (const h of data.highlights) {
     const { dates, scenarios, count, covered, gap } = plan[h.band]
     ensure(validWindows(count, covered) && Number.isFinite(gap) && gap >= 0 && gap <= 360000, '年度提款缺口')
