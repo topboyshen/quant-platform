@@ -23,6 +23,19 @@ Row = dict[str, Any]
 ROOT = Path("/var/lib/qp-decision/published")
 HEAD = "stock.head"
 GENESIS = b"0" * 64
+REVISION = re.compile(r"[0-9a-v]{32}")
+
+
+def generation_revision(value: Any, day: dt.date) -> bool:
+    """An incremental Dolt commit hash, or a release tag published from this day on."""
+    if not isinstance(value, str):
+        return False
+    if REVISION.fullmatch(value):
+        return True
+    try:
+        return dated(value) >= day
+    except ValueError:
+        return False
 
 
 def checked_panel(value: Row, day: dt.date, weight_ceiling: dt.date) -> Row:
@@ -32,7 +45,7 @@ def checked_panel(value: Row, day: dt.date, weight_ceiling: dt.date) -> Row:
             type(value["version"]) is not int
             or value["version"] != 1
             or value["day"] != str(day)
-            or not re.fullmatch("[0-9a-v]{32}", value["revision"])
+            or not generation_revision(value["revision"], day)
             or not isinstance(value["groups"], list)
             or len(value["groups"]) != len(BY_CODE)
         ):
@@ -148,7 +161,7 @@ def check_record(row: Row, now: dt.datetime, last: Row | None) -> None:
         or not ceiling < previous < day
         or row["prior"] != (checksum(last) if last else None)
         or (last and last["day"] > row["previous_day"])
-        or not re.fullmatch("[0-9a-v]{32}", row["revision"])
+        or not generation_revision(row["revision"], day)
     ):
         raise ValueError("invalid stock journal time or chain")
     panel = row["panel"]
