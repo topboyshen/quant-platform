@@ -240,6 +240,33 @@ class StockEvidenceTest(unittest.TestCase):
         self.assertEqual(first["revision"], release)
         self.assertEqual(first["panel"]["revision"], release)
 
+    def test_publication_tag_after_trade_date_covers_calendar_end(self):
+        self.receipt.unlink()
+        tag = (dt.date.fromisoformat(self.days[-1]) + dt.timedelta(days=2)).isoformat()
+        (self.qlib / ".qlib-release").write_text(tag)
+        (self.qlib.parent / ".tag").write_text(tag)
+        with patch.dict(publish.__globals__, {"values": self.values}):
+            publish(self.qlib, self.inputs, self.out)
+        payload = json.loads(self.out.read_bytes())
+        self.assertEqual(payload["day"], self.days[-1])
+        self.assertEqual(payload["revision"], tag)
+        tape.checked_panel(
+            payload,
+            dt.date.fromisoformat(self.days[-1]),
+            dt.date.fromisoformat(self.days[-6]),
+        )
+
+    def test_publication_tag_after_trade_date_is_valid_for_journal(self):
+        self.journal()
+        self.receipt.unlink()
+        tag = (dt.date.fromisoformat(self.days[-1]) + dt.timedelta(days=2)).isoformat()
+        (self.qlib / ".qlib-release").write_text(tag)
+        (self.qlib.parent / ".tag").write_text(tag)
+        (first,) = self.freeze()
+        self.assertEqual(first["day"], self.days[-1])
+        self.assertEqual(first["revision"], tag)
+        self.assertEqual(first["panel"]["revision"], tag)
+
     def test_delayed_generation_refreshes_display_without_journal(self):
         self.journal()
         self.now = self.now + dt.timedelta(days=1, hours=-7)

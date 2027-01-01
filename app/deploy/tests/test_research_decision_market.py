@@ -340,6 +340,11 @@ class MarketTest(unittest.TestCase):
         self.assertEqual(
             set(context.stock_panel(self.path, DAYS)["groups"]), set(SECTORS)
         )
+        accepted["revision"] = str(DAY + dt.timedelta(days=2))
+        self.path.write_text(json.dumps(accepted))
+        self.assertEqual(
+            set(context.stock_panel(self.path, DAYS)["groups"]), set(SECTORS)
+        )
 
     def test_bad_files_do_not_remove_valid_market_evidence(self):
         self.fixture()

@@ -102,8 +102,9 @@ def verified(before, root: Path) -> tuple[str, list[dt.date]]:
             raise ValueError("Qlib generation or target date not verified")
         return doc["sourceCommit"], dates
     # A complete release tree has no incremental manifest. Its real release
-    # tag is the generation identity and must cover the final calendar day.
-    if dates[-1] != dated(tag):
+    # tag is the generation identity and is published on or after the data
+    # day, including weekend or holiday releases for the prior trade date.
+    if dates[-1] > dated(tag):
         raise ValueError("Qlib generation or target date not verified")
     return tag, dates
 

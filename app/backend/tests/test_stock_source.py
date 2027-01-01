@@ -271,20 +271,21 @@ def test_short_calendar_keeps_funded_position_without_claiming_due_date(db, seri
     assert not ledger["account"]["complete"]
 
 
-def test_release_tag_revision_is_valid_only_for_its_own_day(db, series, tmp_path):
+@pytest.mark.parametrize("revision", [DAY, DAY + 2 * ONE])
+def test_release_tag_revision_is_valid_from_its_day(db, series, tmp_path, revision):
     def release_revision(day, page):
         if day == DAY:
-            page["revision"] = str(day)
-            page["panel"]["revision"] = str(day)
+            page["revision"] = str(revision)
+            page["panel"]["revision"] = str(revision)
 
     _tape(tmp_path, DAY, release_revision)
     plan = account_inputs(db, _at(ENTRY, 9))[0]
     assert plan["stock_feed"]["state"] == "ready"
     (row,) = plan["rows"]
-    assert (row["code"], row["attempt_id"]) == (CODE, f"stock:{DAY}:{CODE}")
+    assert (row["code"], row["attempt_id"]) == (CODE, f"stock:{revision}:{CODE}")
 
 
-def test_release_tag_revision_cannot_describe_another_day(db, series, tmp_path):
+def test_release_tag_revision_cannot_precede_its_day(db, series, tmp_path):
     def wrong_day(day, page):
         if day == DAY:
             revision = str(day - ONE)

@@ -27,13 +27,13 @@ REVISION = re.compile(r"[0-9a-v]{32}")
 
 
 def generation_revision(value: Any, day: dt.date) -> bool:
-    """An incremental Dolt commit hash, or the release tag covering this day."""
+    """An incremental Dolt commit hash, or a release tag published from this day on."""
     if not isinstance(value, str):
         return False
     if REVISION.fullmatch(value):
         return True
     try:
-        return dated(value) == day
+        return dated(value) >= day
     except ValueError:
         return False
 

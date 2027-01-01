@@ -22,21 +22,26 @@ manifest，在 release 模式下会因缺少该文件失败，导致 `qp-decisio
 - `deploy/reader/decision_stocks.py`
   - 读取代次时区分增量 manifest 与完整 release：增量路径保留原
     `qlib_incremental.valid_generation` 校验；release 路径要求仓库内
-    `.qlib-release` 与父目录 `.tag` 相同且为规范日期，且日历最后一日等于该 release
-    标签日。不再为 release 模式伪造 Dolt 提交，`revision` 使用真实 release 标签。
+    `.qlib-release` 与父目录 `.tag` 相同且为规范日期，且日历最后一日不晚于该
+    release 标签日。上游按发布日的 Asia/Shanghai 日期命名 release，周末/节假日
+    发布的包标签会晚于数据日（例如 `2027-01-02` 包承载 `2026-12-31` 行情），
+    因此不能要求二者相等。不再为 release 模式伪造 Dolt 提交，`revision` 使用真实
+    release 标签。
   - 两种代次都核对 `.qlib-release` 与父目录 `.tag` 一致。
   - `freeze` 对 `day < now.date()` 的延迟代次只构建并校验展示面板，写入
     `stocks.json` 刷新个股候选；不写 `stock-YYYY-MM-DD.json`、不推进
     `stock.head`。同日 15:00 后首次收盘代次仍独占写档案；重复读取同日沿用冻结榜单。
 - `backend/qp/signals/stock_journal.py`
   - `checked_panel` 与 `check_record` 的代次 `revision` 接受原来的 32 位增量 Dolt
-    提交，或等于记录日的 release 标签日（`YYYY-MM-DD`）；其他日期/格式仍拒绝。
+    提交，或发布于该记录日当天或之后的 release 标签日（`YYYY-MM-DD`）；早于记录日
+    的日期或其他格式仍拒绝。
   - 排名、覆盖、日期、账本链与价格证据校验不变。
 - 测试：`deploy/tests/test_research_decision_stocks.py` 增加 release 代次构建、
-  标签/日期不一致拒绝、release 代次当日档案、延迟代次只刷新展示；`deploy/tests/
-  test_research_decision_market.py` 增加 release 标签 revision 的接受/拒绝；
-  `backend/tests/test_stock_source.py` 增加 release 标签 revision 与其记录日一致
-  性的后端用例。
+  标签/日期不一致拒绝、release 代次当日档案、延迟代次只刷新展示，以及发布日标签
+  晚于数据日（`tag > calendar end`）的构建与档案用例；`deploy/tests/
+  test_research_decision_market.py` 增加 release 标签 revision 等于/晚于数据日的
+  接受与早于数据日的拒绝；`backend/tests/test_stock_source.py` 增加 release 标签
+  revision 不早于记录日的后端参数化用例。
 
 ## 3. 保留边界
 
@@ -54,4 +59,7 @@ manifest，在 release 模式下会因缺少该文件失败，导致 `qp-decisio
 - 在隔离的官方 2026-12-30 release 树上只读运行新版 reader：`build` 输出
   `day=2026-12-30`、`revision=2026-12-30`、9 个行业 27 个候选；延迟 journal 运行
   只写展示 `stocks.json`，`stock.head` 保持创世值且无 `stock-*.json`。
+- 发布日标签晚于数据日（如 `2027-01-02` 对应 `2026-12-31` 数据）的 release 代次：
+  `calendar[-1] <= release_tag` 校验通过，`revision` 记录真实 release 标签；该标签
+  不早于展示/档案日时被展示面板与档案校验接受。
 - 后端全量测试与生产部署结果另见交付回执。
