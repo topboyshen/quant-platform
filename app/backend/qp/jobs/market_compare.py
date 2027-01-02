@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
+import re
 from typing import Any
 
 from sqlalchemy import delete, func, select, tuple_
@@ -65,6 +68,94 @@ def _as_aware(value: dt.datetime | None) -> dt.datetime | None:
     if value is None:
         return None
     return value.replace(tzinfo=dt.UTC) if value.tzinfo is None else value
+
+
+# The first dated repair predates receipt digests. This digest was calculated
+# from the *pre-cutover* corrected snapshot, its sealed legacy counterpart and
+# original revision, independently of any replacement tree. See the market
+# revision runbook. A digest alone never constitutes a successful comparison.
+_PRE_DIGEST_RECEIPT = "6c6b90c160733b781ef7e368b62a73658ccca7d752e39569fbcd5017a0431764"
+
+
+def _revision_digest(legacy: MarketSummary, qp: MarketSummary, revision: dict) -> str:
+    # Across Qlib generations the eligible universe can change. Bind every
+    # comparable fact, including rank order AND values, and the complete seal.
+    facts = {
+        k: v
+        for k, v in qp.data.items()
+        if k not in ("source_revision", "generation", "invalid_symbols", "invalid_reasons", "coverage")
+    }
+    facts["valid"] = (qp.data.get("coverage") or {}).get("valid")
+
+    def digest(parts: list) -> str:
+        raw = json.dumps(parts, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    return digest([digest([legacy.data, legacy.payload_sha256, facts]), revision])
+
+
+def _retained_revision(
+    s: Session, legacy: MarketSummary, qp: MarketSummary, fields: dict, sealed: dt.datetime
+) -> tuple[dict | None, int | None]:
+    """Recover only an identical, already explained cross-generation difference."""
+    item = "snapshot.core_vs_qp"
+    valid = (qp.data.get("coverage") or {}).get("valid")
+    if (
+        not re.fullmatch("[0-9a-f]{64}", legacy.payload_sha256 or "")
+        or type(valid) is not int
+        or valid <= 0
+        or "coverage" in fields
+        or qp.data.get("ok") is not True
+        or qp.data.get("structure_errors") != 0
+        or qp.data.get("date") != legacy.trade_date.isoformat()
+        or legacy.data.get("date") != qp.data["date"]
+    ):
+        return None, None
+    prior = s.scalar(
+        select(CompareResult)
+        .where(CompareResult.item == item, CompareResult.status == "revised")
+        .order_by(CompareResult.run_at.desc(), CompareResult.id.desc())
+        .limit(1)
+    )
+    if not prior or not isinstance(prior.detail, dict):
+        return None, None
+    evidence = prior.detail
+    revision = evidence.get("source_revision")
+    generation = evidence.get("generation")
+    if (
+        not isinstance(revision, dict)
+        or not isinstance(generation, dict)
+        or evidence.get("date") != qp.data["date"]
+        or evidence.get("diff_fields") != fields
+        or any(evidence.get(k) != v for k, v in _cov(1, 1, 0, 0).items())
+        or generation.get("legacy") != legacy.data["generation"]["tag"]
+        or _parse_ts(revision.get("legacy_generated_at")) != sealed
+        or not isinstance(revision.get("source_commit"), str)
+        or not re.fullmatch("[0-9a-v]{32}", revision["source_commit"])
+    ):
+        return None, None
+    repaired = _parse_ts(revision.get("completed_at"))
+    if not repaired or not sealed < repaired <= prior.run_at <= _m().utcnow():
+        return None, None
+    recorded = evidence.get("revision_sha256", _PRE_DIGEST_RECEIPT)
+    if recorded != _revision_digest(legacy, qp, revision):
+        return None, None
+    jobs = s.scalars(
+        select(JobRun)
+        .where(
+            JobRun.job_name == "market.compare",
+            JobRun.started_at <= prior.run_at,
+            JobRun.finished_at >= prior.run_at,
+        )
+        .limit(2)
+    ).all()
+    if len(jobs) != 1 or jobs[0].trigger != "timer" or jobs[0].status != "succeeded":
+        return None, None
+    result = jobs[0].result
+    revised = result.get("revised") if isinstance(result, dict) else None
+    if not isinstance(revised, list) or item not in revised:
+        return None, None
+    return revision, prior.id
 
 
 def compare(s: Session) -> list[tuple[str, str, str, dict]]:
@@ -208,8 +299,11 @@ def compare(s: Session) -> list[tuple[str, str, str, dict]]:
         diffs_n = len(fields)
         st = _item_verdict(1, 0, diffs_n)
         revision = b.get("source_revision")
-        revision_at = _parse_ts(revision.get("completed_at")) if isinstance(revision, dict) else None
         sealed_at = _as_aware(legs[day].generated_at)
+        prior_id = None
+        if fields and cross_generation and sealed_at and "source_revision" not in b:
+            revision, prior_id = _retained_revision(s, legs[day], qps[day], fields, sealed_at)
+        revision_at = _parse_ts(revision.get("completed_at")) if isinstance(revision, dict) else None
         revised = bool(fields and revision_at is not None and sealed_at is not None and revision_at > sealed_at)
         if revised:
             st = "revised"
@@ -245,6 +339,10 @@ def compare(s: Session) -> list[tuple[str, str, str, dict]]:
                 "legacy_generated_at": sealed_at.isoformat(),
                 "source_commit": revision.get("source_commit"),
             }
+            detail["revision_sha256"] = _revision_digest(legs[day], qps[day], detail["source_revision"])
+            if prior_id is not None:
+                detail["prior_compare_id"] = prior_id
+                tail += f"，核对历史修订回执 {prior_id} 一致"
         out.append(
             (
                 "snapshot.core_vs_qp",

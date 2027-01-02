@@ -794,3 +794,111 @@ def test_health_retires_replaced_checks(engine):
         checks = {h.check for h in s.execute(select(HealthResult)).scalars()}
         assert "snapshot.qp_current" in checks and "collector.market_reader" in checks
         assert "legacy.data_health" not in checks and "snapshot.legacy_core_current" not in checks
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "same_evidence",
+        "manual",
+        "failed",
+        "missing_job",
+        "duplicate_job",
+        "incomplete_result",
+        "changed_top_value",
+        "changed_top_order",
+        "changed_legacy",
+        "changed_valid",
+        "structure_error",
+        "changed_seal",
+        "invalid_current_revision",
+        "different_day",
+        "altered_prior",
+        "altered_commit",
+        "missing_digest",
+        "same_generation",
+        "missing_payload",
+        "missing_source",
+        "prior_after_clock",
+    ],
+)
+def test_retain_only_identical_previously_explained_revision(engine, monkeypatch, case):
+    from qp.jobs import market
+
+    monkeypatch.setattr(market, "utcnow", lambda: NOW + dt.timedelta(days=2))
+    day = dt.date(2026, 11, 10)
+    item = "snapshot.core_vs_qp"
+    revision = {"completed_at": "2026-11-11T16:00:00+08:00", "source_commit": "o65cl8m810l7p8g05e7vb9gal2mqvcku"}
+    with Session(engine) as s:
+        _wipe(s)
+        _seed_revised_snapshot(s, legacy_at=NOW - dt.timedelta(hours=8), revision=revision)
+        legacy = s.get(MarketSummary, ("legacy", day))
+        qp = s.get(MarketSummary, ("qp", day))
+        legacy.data = {**legacy.data, "date": day.isoformat()}
+        legacy.payload_sha256 = "f" * 64
+        qp.data = {**qp.data, "date": day.isoformat(), "ok": True, "structure_errors": 0}
+        s.flush()
+        _, st, _, evidence = next(r for r in market.compare(s) if r[0] == item)
+        assert st == "revised" and "prior_compare_id" not in evidence
+        at = NOW + dt.timedelta(days=3 if case == "prior_after_clock" else 1)
+        if case == "different_day":
+            evidence["date"] = "2026-11-09"
+        if case == "altered_prior":
+            evidence["diff_fields"] = {}
+        if case == "altered_commit":
+            evidence["source_revision"]["source_commit"] = "a" * 32
+        if case == "missing_digest":
+            evidence.pop("revision_sha256")
+        if case == "missing_source":
+            evidence.pop("source_revision")
+        prior = CompareResult(run_at=at, item=item, status=st, summary="sealed", detail=evidence)
+        s.add(prior)
+        for _ in range(0 if case == "missing_job" else 2 if case == "duplicate_job" else 1):
+            s.add(
+                JobRun(
+                    job_name="market.compare",
+                    trigger="manual" if case == "manual" else "timer",
+                    status="failed" if case == "failed" else "succeeded",
+                    started_at=at - dt.timedelta(seconds=1),
+                    finished_at=at + dt.timedelta(seconds=1),
+                    result={"revised": [] if case == "incomplete_result" else [item]},
+                )
+            )
+        replacement = {k: v for k, v in qp.data.items() if k != "source_revision"}
+        if case != "same_generation":
+            replacement["generation"] = {"tag": "2026-12-02"}
+        replacement["coverage"] = {
+            "valid": 3 if case == "changed_valid" else 4,
+            "eligible": 5,
+            "invalid": 1,
+            "ratio": 0.8,
+        }
+        replacement["invalid_symbols"] = ["sh600000"]
+        if case == "changed_top_value":
+            replacement["topGainers"] = [{"sym": "sh600519", "chg": 2.01}]
+        if case == "changed_top_order":
+            replacement["topGainers"] = [{"sym": "sh600530", "chg": 2.00}]
+        if case == "changed_legacy":
+            legacy.payload_sha256 = "e" * 64
+        if case == "missing_payload":
+            legacy.payload_sha256 = None
+        if case == "changed_seal":
+            legacy.generated_at = NOW - dt.timedelta(hours=7)
+        if case == "structure_error":
+            replacement["structure_errors"] = 1
+        if case == "invalid_current_revision":
+            replacement["source_revision"] = {"completed_at": "unverified"}
+        qp.data = replacement
+        qp.generated_at = NOW + dt.timedelta(days=1, hours=6)
+        s.flush()
+        _, verdict, _, detail = next(r for r in market.compare(s) if r[0] == item)
+        if case == "same_evidence":
+            assert verdict == "revised"
+            assert detail["revision_sha256"] == evidence["revision_sha256"]
+            assert detail["prior_compare_id"] == prior.id
+            assert detail["diff_fields"] == evidence["diff_fields"]
+            assert detail["source_revision"] == evidence["source_revision"]
+            assert "source_revision" not in qp.data
+        else:
+            assert verdict == "mismatch" and detail["diffs"] > 0
+            assert "source_revision" not in detail and "prior_compare_id" not in detail
