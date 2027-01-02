@@ -8,7 +8,7 @@
 
 ## 30 万元组合与 ETF 研究
 
-登录后打开「研究 → 30 万元组合」。以下四个入口共用 `/next/research/combined`，参数决定打开哪份历史报告。当前持仓和待退出日期只在模拟账户核对。
+登录后打开「研究 → 30 万元组合」。以下入口共用 `/next/research/combined`，参数决定打开哪份历史报告。当前持仓和待退出日期只在模拟账户核对。
 
 | 想回答的问题 | 路径参数 | 核对方法 |
 |---|---|---|
@@ -16,11 +16,12 @@
 | ETF 上涨时持有多久，提前退出能否少回吐 | `?plan=etf` | [五种卖法](etf_capture/PROTOCOL.md) · [复算](etf_capture/README.md) |
 | 三个 ETF 席位满了，应该等待还是换仓 | `?plan=seats` | [七种处理](etf_seats/PROTOCOL.md) · [复算](etf_seats/README.md) |
 | 等突破、强者优先、保护利润和等待空位各自贡献多少 | `?plan=drivers` | [四项拆解](etf_drivers/PROTOCOL.md) · [复算](etf_drivers/README.md) |
+| 去掉贡献最大的月份和交易，等空位＋保护利润还能多赚、少回撤吗 | `?plan=durability` | [收益持续性](etf_durability/PROTOCOL.md) · [复算](etf_durability/README.md) |
 | 旧版分开管理资金时，提款后能剩多少 | `?plan=legacy` | [旧组合核账](../app/deploy/RESEARCH-LIBRARY.md#旧组合发布时自动核账) |
 
 **怎么比较。** 先选相同账户、样本期和费用情景。看等待本身的作用时，用 `?plan=seats&rule=wait&against=rank&view=costs` 对比「排序等空位」和「只排序」。再切到纯 ETF 对照，检查共用现金有没有改变个股成交。最大回撤率所对应的损失金额，可能与全期最大人民币回落发生在不同日期。
 
-**怎么查原件。** 先核对资金分配报告 `allocation.json`，再依次核对 `etf.json`、`seats.json` 和 `drivers.json`。后三份使用上一份**发布文件**的摘要。原件按私有配置中的输入摘要核对，发布文件按 `catalog.json` 核对。重新序列化可能改变末尾换行，不能互换两类摘要。私有行情、逐笔流水和复算包放在仓库外。
+**怎么查原件。** 先核对资金分配报告 `allocation.json`，再依次核对 `etf.json`、`seats.json`、`drivers.json` 和 `durability.json`。每份后续报告都使用上一份**发布文件**的摘要。原件按私有配置中的输入摘要核对，发布文件按 `catalog.json` 核对。重新序列化可能改变末尾换行，不能互换两类摘要。私有行情、逐笔流水和复算包放在仓库外。
 
 第 10 阶段研究主线组合的关键持有日，第 13 阶段研究行业间的资金选择。两者的交易对象和时点与上述 ETF 研究不同。`make study STAGE=competition` 只运行第 13 阶段。检查研究页面读取和核账逻辑可在仓库根目录执行 `make reports`，仅使用测试数据。
 

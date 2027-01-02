@@ -26,13 +26,19 @@ async function load() {
     } else if (props.name === 'combined') {
       if (route.query.plan === 'legacy') bindings.value = { data, plan: await portfolio(data, signal) }
       else if (route.query.plan === 'etf') bindings.value = { etf: await etfReport(data, signal), hasSeats: !!data.seats }
-      else if (route.query.plan === 'drivers') {
+      else if (route.query.plan === 'durability') {
+        const { durabilityReport } = await import('./durabilityReport')
+        bindings.value = { durability: await durabilityReport(data, signal) }
+      } else if (route.query.plan === 'drivers') {
         const { driverReport } = await import('./driverReport')
-        bindings.value = { drivers: await driverReport(data, signal) }
+        bindings.value = { drivers: await driverReport(data, signal), hasDurability: !!data.durability }
       } else if (route.query.plan === 'seats') {
         const { seatReport } = await import('./seatReport')
         bindings.value = { seats: await seatReport(data, signal) }
-      } else bindings.value = { allocation: await allocatedPortfolio(data, signal), hasEtf: !!data.etf, hasSeats: !!data.seats, hasDrivers: !!data.drivers }
+      } else bindings.value = {
+        allocation: await allocatedPortfolio(data, signal), hasEtf: !!data.etf, hasSeats: !!data.seats,
+        hasDrivers: !!data.drivers, hasDurability: !!data.durability,
+      }
     } else {
       bindings.value = { data }
     }
@@ -75,7 +81,7 @@ onBeforeUnmount(() => controller.abort())
     <div v-if="error" class="qp-publication pub-state" role="alert">
       {{ error }} <button @click="load">重新读取</button>
       <template v-if="name === 'combined'">
-        <router-link v-if="route.query.plan === 'legacy' || route.query.plan === 'etf' || route.query.plan === 'seats' || route.query.plan === 'drivers'" to="/research/combined">查看 21 万与 9 万测算</router-link>
+        <router-link v-if="['legacy', 'etf', 'seats', 'drivers', 'durability'].includes(String(route.query.plan))" to="/research/combined">查看 21 万与 9 万测算</router-link>
         <router-link v-else to="/research/combined?plan=legacy">查看旧版等额组合</router-link>
       </template>
       <router-link v-else-if="index < 0" to="/research/trend?local=1">读取本机报告</router-link>

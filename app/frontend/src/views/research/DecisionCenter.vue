@@ -129,6 +129,7 @@ onBeforeUnmount(() => request?.abort())
         <div class="pub-links">
           <router-link to="/research/results">查看全部 13 个阶段 →</router-link>
           <router-link v-if="research?.drivers" to="/research/combined?plan=drivers">ETF 收益拆解 →</router-link>
+          <router-link v-if="research?.durability" to="/research/combined?plan=durability">ETF 收益持续性 →</router-link>
           <router-link v-if="research?.etf" to="/research/combined?plan=etf">ETF 大行情与利润回吐 →</router-link>
           <router-link v-if="research?.seats" to="/research/combined?plan=seats">ETF 席位竞争与换仓 →</router-link>
         </div>

@@ -27,6 +27,7 @@
 | ETF 大行情、利润回吐与五种退出方法 | `/next/research/combined?plan=etf` |
 | ETF 满仓后，排序、等待和换仓各有什么代价 | `/next/research/combined?plan=seats` |
 | ETF 等突破、强者优先、保护利润和等空位各贡献多少 | `/next/research/combined?plan=drivers` |
+| 去掉贡献最大的月份和交易，ETF 等空位＋保护利润还能多赚、少回撤吗 | `/next/research/combined?plan=durability` |
 | ETF 研究评分的截止日和可评分数量。评分仅用于研究 | `/next/research/etf-score?horizon=20` · `/next/research/etf-score?horizon=5` |
 | 当天数据质量与投递回执、各任务运行记录 | 系统总览 `/next/overview` · 健康与任务运行 `/next/ops` |
 

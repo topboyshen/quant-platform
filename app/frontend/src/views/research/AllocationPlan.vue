@@ -5,7 +5,7 @@ import AllocationDetail from './AllocationDetail.vue'
 import type { AllocationReport } from './allocatedPortfolio'
 import { gain, money, pct } from './resultLibrary'
 
-const props = defineProps<{ report: AllocationReport; hasEtf?: boolean; hasSeats?: boolean; hasDrivers?: boolean }>()
+const props = defineProps<{ report: AllocationReport; hasEtf?: boolean; hasSeats?: boolean; hasDrivers?: boolean; hasDurability?: boolean }>()
 const selected = ref(0)
 const scenario = ref(0)
 const periods = computed(() => props.report.periods.map(({ label, dates, scenarios }) => ({
@@ -20,6 +20,7 @@ const period = computed(() => periods.value[selected.value])
       <h1>30 万元组合测算</h1>
       <div class="pub-links">
         <router-link v-if="hasDrivers" to="/research/combined?plan=drivers">拆开看 ETF 收益 →</router-link>
+        <router-link v-if="hasDurability" to="/research/combined?plan=durability">ETF 收益持续性 →</router-link>
         <router-link v-if="hasEtf" to="/research/combined?plan=etf">ETF 大行情与利润回吐 →</router-link>
         <router-link v-if="hasSeats" to="/research/combined?plan=seats">ETF 满仓等还是换？ →</router-link>
         <router-link to="/research/decision">交易决策</router-link>

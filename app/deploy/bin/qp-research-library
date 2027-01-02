@@ -1367,6 +1367,212 @@ def driver_report(config, dest, reference):
     return save(dest, "drivers.json", doc)
 
 
+DURABILITY_PATHS = {
+    "raw",
+    "month",
+    "trade",
+    "joint",
+    "winner",
+    "bothWinner",
+    "netMonth",
+    "netTrade",
+    "netJoint",
+    "skip",
+    "skipMonth",
+}
+
+
+def durability_fields(obj, keys):
+    require(type(obj) is dict and obj.keys() == keys, "durability fields")
+
+
+def fen(value):
+    # Keep integer cents representable even after JSON's binary64 conversion.
+    require(
+        type(value) in (int, float) and abs(value) < 2**44 and round(value, 2) == value,
+        "durability amount",
+    )
+    return round(value * 100)
+
+
+def durability_curve(row, days):
+    """Check the amount at the worst *relative* peak-to-trough loss in fen."""
+    durability_fields(row, {"net", "dd", "drop", "curve"})
+    require(
+        type(row["curve"]) is list and len(row["curve"]) == len(days),
+        "durability coverage",
+    )
+    peak = high = CAPITAL * 100
+    drop = 0
+    changes = []
+    previous = peak
+    for amount in row["curve"]:
+        value = fen(amount)
+        require(value > 0, "durability equity")
+        changes.append(value - previous)
+        previous = value
+        peak = max(peak, value)
+        if (peak - value) * high > drop * peak:
+            high, drop = peak, peak - value
+    require(
+        previous == CAPITAL * 100 + fen(row["net"])
+        and fen(row["drop"]) == drop
+        and type(row["dd"]) in (int, float)
+        and row["dd"] == round(drop / high, 10),
+        "durability endpoint or drawdown",
+    )
+    return changes
+
+
+def durability_event(event, last):
+    durability_fields(event, {"week", "code", "base", "plan"})
+    week, code = event["week"], event["code"]
+    require(
+        type(week) is str
+        and date.fromisoformat(week).isoformat() == week < last
+        and type(code) is str
+        and len(code) == 6
+        and code.isascii()
+        and code.isdigit(),
+        "durability event",
+    )
+    return fen(event["base"]), fen(event["plan"])
+
+
+def durability_masks(case, changes, side, days, eligible):
+    """On an overlap day the union must remove the day's P&L exactly once."""
+    trade, winner = case["trade"], case["winner"]
+    net = sum(changes["raw"])
+    require(net - sum(changes["netTrade"]) == fen(trade[side]), "durability net trade")
+    for kind in ("trade", "winner"):
+        gain = fen(case[kind][side])
+        fees = net - sum(changes[kind]) - gain
+        # Any filled ETF order incurred at least the opening commission.
+        require(
+            (gain == 0 and changes[kind] == changes["raw"]) or fees >= 500 - 2,
+            "durability event fees",
+        )
+    for i, day in enumerate(days):
+        delta = {key: values[i] for key, values in changes.items()}
+        inside = day[:7] == case["month"]
+        # Changes are differences of two independently rounded NAVs.
+        for joint, month, event in (
+            ("joint", "month", "trade"),
+            ("bothWinner", "month", "winner"),
+            ("netJoint", "netMonth", "netTrade"),
+        ):
+            require(
+                abs(delta[joint] - delta[month if inside else event]) <= 2,
+                "durability overlap",
+            )
+        if inside:
+            # The opening charge and each complete month's cash and time costs
+            # survive even when all trading income and fees have been removed.
+            end = i + 1 < len(days) and day[:7] != days[i + 1][:7]
+            expense = (60000 if i == 0 else 0) + (30000 if end else 0)
+            require(
+                delta["netMonth"] == -expense
+                and delta["month"] <= -expense
+                and delta["skipMonth"] <= -expense,
+                "durability retained costs",
+            )
+        else:
+            require(
+                abs(delta["month"] - delta["raw"]) <= 2
+                and delta["netMonth"] == delta["raw"]
+                and abs(delta["skipMonth"] - delta["skip"]) <= 2,
+                "durability month boundary",
+            )
+        require(
+            delta["trade"] <= delta["netTrade"] + 2
+            and delta["joint"] <= delta["netJoint"] + 2,
+            "durability trading fees",
+        )
+        if day < eligible or day <= trade["week"]:
+            require(
+                delta["raw"] == delta["trade"] == delta["netTrade"] == delta["skip"],
+                "durability early event",
+            )
+        if day < eligible or day <= winner["week"]:
+            require(delta["raw"] == delta["winner"], "durability early winner")
+
+
+def durability_trial(case, drivers, days, eligible):
+    durability_fields(case, {"month", "trade", "winner", "paths"})
+    paths = case["paths"]
+    durability_fields(paths, DURABILITY_PATHS)
+    for pair in paths.values():
+        durability_fields(pair, {"base", "plan"})
+    trade, winner = case["trade"], case["winner"]
+    base, plan = durability_event(trade, days[-1])
+    other, best = durability_event(winner, days[-1])
+    # An avoided loss may be the top relative event even if the plan never
+    # bought that ETF and all its actual fills lost money.
+    require(
+        plan - base + 2 >= best - other and (plan == 0 or best >= plan),
+        "durability ranking",
+    )
+    if (trade["week"], trade["code"]) == (winner["week"], winner["code"]):
+        require(
+            trade == winner
+            and paths["trade"] == paths["winner"]
+            and paths["joint"] == paths["bothWinner"],
+            "durability same event",
+        )
+    spread = defaultdict(int)
+    for side, mask, sign in (("base", 0, -1), ("plan", 12, 1)):
+        raw = paths["raw"][side]
+        original = drivers[mask]["result"]
+        changes = {k: durability_curve(v[side], days) for k, v in paths.items()}
+        require(
+            original["label"] == f"d{mask:02d}"
+            and all(raw[k] == original[k] for k in raw),
+            "durability driver baseline",
+        )
+        for day, gain in zip(days, changes["raw"], strict=True):
+            spread[day[:7]] += sign * gain
+        durability_masks(case, changes, side, days, eligible)
+    require(case["month"] == max(spread, key=spread.get), "durability top month")
+
+
+def durability_report(config, dest, reference):
+    def unique_fields(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), "duplicate durability field")
+        return obj
+
+    path = Path(config["durability"])
+    require(
+        path.is_absolute()
+        and path.is_file()
+        and not path.is_symlink()
+        and path.stat().st_size <= 4000000,
+        "durability path",
+    )
+    raw = path.read_bytes()
+    require(digest(raw) == config["durabilitySha256"], "durability checksum")
+    doc = json.loads(raw, object_pairs_hook=unique_fields)
+    source = (dest / "drivers.json").read_bytes()
+    anchor = json.loads(source)
+    durability_fields(doc, {"version", "reference", "dates", "eligible", "books"})
+    require(
+        type(doc["version"]) is int
+        and doc["version"] == 1
+        and doc["reference"] == reference == digest(source)
+        and doc["dates"] == anchor["dates"]
+        and doc["eligible"] == anchor["eligible"],
+        "durability source",
+    )
+    durability_fields(doc["books"], {"base", "etf21", "etf30"})
+    for book, groups in doc["books"].items():
+        durability_fields(groups, {"standard", "slip", "late", "both"})
+        for mode, case in groups.items():
+            durability_trial(
+                case, anchor["books"][book][mode], doc["dates"], doc["eligible"]
+            )
+    return save(dest, "durability.json", doc)
+
+
 def build(config, dest):
     stages = []
     for slug, item in zip(STAGES, config["stages"], strict=True):
@@ -1446,6 +1652,12 @@ def build(config, dest):
             "driver config",
         )
         extra["drivers"] = driver_report(config, dest, extra["seats"])
+    if "durability" in config or "durabilitySha256" in config:
+        require(
+            "drivers" in extra and {"durability", "durabilitySha256"} <= config.keys(),
+            "durability config",
+        )
+        extra["durability"] = durability_report(config, dest, extra["drivers"])
     save(
         dest,
         "catalog.json",
