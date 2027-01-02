@@ -12,7 +12,7 @@ import { wan } from './ledgerRules'
 import LedgerFunds from './LedgerFunds.vue'
 import TradeCosts from './TradeCosts.vue'
 import { allocation, decisionTitle, marketContext, pairedLedger, riskLabel, showPlan, stockAction, stockBatch } from './decision'
-import { catalog, gain, money, pct, periods, type Catalog } from './resultLibrary'
+import { catalog, money, type Catalog } from './resultLibrary'
 import { states } from './signalLedger'
 import { qualityLabels, useBrief } from './useBrief'
 import { useLedgerFeed } from './useLedgerFeed'
@@ -89,7 +89,7 @@ onBeforeUnmount(() => request?.abort())
     <DecisionAccount v-if="summary" :summary="summary" :warning="warning"
       :show-cash="!!warning || (!!ready && !matched)" />
     <p v-else class="pub-state" role="status">{{ accountError || '正在核对模拟账户与持仓…' }}</p>
-    <router-link to="/research/combined">ETF 21 万与个股 9 万 · 查看历史净盈亏与最大回撤 →</router-link>
+    <router-link to="/research/combined">ETF 21 万与个股 9 万 · 对比纯 ETF、退出受阻和最大回撤 →</router-link>
 
     <section v-if="ready && counts" class="pub-panel">
       <div class="pub-row">
@@ -124,21 +124,12 @@ onBeforeUnmount(() => request?.abort())
     <DecisionMarket v-if="ready" :brief="ready" :held="matched?.account.complete ? held : undefined" :candidates="stocks?.rows" />
 
     <details class="history" @toggle="toggleHistory">
-      <summary>历史研究 · 13 个阶段和 30 万元组合</summary>
+      <summary>历史研究 · 13 个阶段</summary>
       <section class="pub-panel">
         <div class="pub-links">
           <router-link to="/research/results">查看全部 13 个阶段 →</router-link>
-          <router-link to="/research/combined?plan=legacy">旧版等额组合与每月提款缺口 →</router-link>
         </div>
         <template v-if="research">
-          <p><b>旧版等额组合</b> · {{ research.conclusion }}</p>
-          <div class="periods">
-            <div v-for="period in research.highlights" :key="period.band">
-              <small>{{ periods[period.band] }} · {{ period.start }} 至 {{ period.end }}</small>
-              <b>净盈亏 {{ gain(period.net) }} 元 · 最大回撤 {{ pct(period.dd) }}</b>
-            </div>
-          </div>
-          <p>以上旧版结果各以 30 万元起算，已扣模拟交易费用、现金开支和时间折价。历史盈亏不计入当前模拟账户，各阶段差额不能相加。</p>
           <DecisionNotes :data="research" :ids="[1, 6, 7]" question="要不要择时、等待反弹或提前入场？" />
           <DecisionNotes :data="research" :ids="[4, 5, 9, 10, 11, 12]" question="持有、回调与退出，历史上哪些做法有效？" />
           <DecisionNotes :data="research" :ids="[2, 3, 8, 13]" question="怎么选行业和强股，要不要追新龙头？" />
@@ -162,8 +153,6 @@ onBeforeUnmount(() => request?.abort())
 .today .caution { color:#ffe4a9 }
 .center > details > summary { padding:11px 16px; background:#eef6f6; border-radius:9px }
 .history .notes { margin-top:0 }
-.signal,.periods { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px }
-.signal { grid-template-columns:1fr 1.25fr 1fr 1fr; padding-top:8px; border-top:1px solid var(--line); font-size:14px }
-.periods b { display:block }
-@media(max-width:820px) { .signal { grid-template-columns:1fr 1fr } .periods { grid-template-columns:1fr } }
+.signal { display:grid; gap:10px; grid-template-columns:1fr 1.25fr 1fr 1fr; padding-top:8px; border-top:1px solid var(--line); font-size:14px }
+@media(max-width:820px) { .signal { grid-template-columns:1fr 1fr } }
 </style>

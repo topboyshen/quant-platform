@@ -74,6 +74,71 @@ class AllocationTest(unittest.TestCase):
         self.case.update(curve=[320000, 280000, 300050], dd=0.125, drop=40000)
         self.assertNotEqual(pin, self.publish())
 
+    def with_comparison(self):
+        self.doc["version"] = 2
+        labels = ("全成本", "每月千元成本", "预留期末卖出费", "限制成长")
+        for period in self.doc["periods"]:
+            period["scenarios"] = [
+                dict(self.case, label=label) for label in (*labels, "除权核清假设")
+            ]
+            # Separately rounded turnover and fees would overstate the gain by a fen.
+            pure = dict(
+                self.case,
+                gross=120.007,
+                frictions=20.003,
+                stock_gain=0,
+                trades_stock=0,
+                etf_gain=100.004,
+            )
+            period["comparison"] = {
+                "etf21": [dict(pure, label=k) for k in labels],
+                "etf30": [dict(pure, label=k) for k in labels],
+                "retry": dict(self.case, label="仅跌停顺延"),
+                "both": dict(self.case, label="核清除权并顺延"),
+                "impact": {
+                    "actions": 1,
+                    "limits": 0,
+                    "marked": -100,
+                    "sold": -20,
+                    "added": 2,
+                    "added_net": -90,
+                    "displaced": 1,
+                    "displaced_net": -10,
+                },
+            }
+        return self.doc["periods"][0]["comparison"]
+
+    def test_publishes_only_balanced_like_for_like_comparisons(self):
+        self.with_comparison()
+        self.publish()
+        saved = json.loads((self.folder / "allocation.json").read_bytes())
+        self.assertEqual(saved, self.doc)
+
+    def test_rejects_crossed_budgets_unbalanced_exits_and_private_details(self):
+        c = self.with_comparison()
+        for obj, change in (
+            (c, {"trades": []}),
+            (c, {"etf21": c["etf21"][:-1]}),
+            (c, {"etf30": c["etf30"][::-1]}),
+            (c["etf21"][0], {"trades_stock": 1}),
+            (c["etf21"][0], {"gross": 120.008, "etf_gain": 100.005}),
+            (c["etf30"][1], {"trades_etf": 1}),
+            (c["etf30"][2], {"curve": [270000, 304000, 300050]}),
+            (c["both"], {"time_cost": 9, "overhead": 41}),
+            (c["retry"], {"label": "different"}),
+            (c["impact"], {"sold": -21}),
+            (c["impact"], {"limits": True}),
+            (c["impact"], {"added": 0}),
+            (c["impact"], {"private": "hidden"}),
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(obj, change),
+                self.assertRaises(ValueError),
+            ):
+                self.publish()
+        self.assertFalse((self.folder / "allocation.json").exists())
+
     def test_rejects_corruption_and_unreviewed_fields(self):
         with self.assertRaisesRegex(ValueError, "checksum"):
             self.publish("0" * 64)

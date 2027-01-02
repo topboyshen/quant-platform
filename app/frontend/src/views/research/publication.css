@@ -28,13 +28,7 @@
 .pub-banner { background:#143546; color:#f7fcff; border:none; gap:18px; padding:clamp(19px,2.5vw,30px) }
 .pub-banner .pub-action { color:#0e3c43; background:#b8f0de; border-radius:8px; padding:8px 14px }
 .pub-banner p { color:#d6e5ed; font-size:14px }
-.pub-snapshots,.pub-split,.pub-summary,.pub-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
-.pub-snapshots { gap:22px; padding:16px 0; border-block:1px solid #426070 }
-.pub-snapshot { color:#d6e5ed; display:grid; gap:5px }
-.pub-snapshot+.pub-snapshot { border-left:1px solid #426070; padding-left:clamp(20px,3vw,45px) }
-.pub-snapshot b { color:white; font-size:17px }
-.pub-main-figure span { font-size:14px; margin-left:8px }
-.pub-main-figure strong { font-size:clamp(28px,3.2vw,38px) }
+.pub-split,.pub-summary,.pub-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px }
 .pub-summary { grid-template-columns:1.2fr 1fr 1fr 1fr; font-size:14px; color:#d6e5ed }
 .pub-summary strong { display:block; margin-top:4px; color:white }
 .qp-publication .pub-plus { color:#8be9cc }
@@ -77,9 +71,7 @@
   .qp-publication { gap:14px; font-size:14px }
   .qp-publication .pub-links { gap:14px }
   .pub-tools .pub-links { order:3; width:100% }
-  .pub-snapshots,.pub-grid { grid-template-columns:minmax(0,1fr); gap:14px }
-  .pub-snapshot+.pub-snapshot { border:0; padding:12px 0 0; border-top:1px solid #426070 }
-  .pub-snapshot { font-size:13px }
+  .pub-grid { grid-template-columns:minmax(0,1fr); gap:14px }
   .pub-options button,.qp-publication select { padding:6px 9px; font-size:13px }
   .pub-summary { font-size:13px; gap:14px 8px }
   .pub-summary strong { font-size:clamp(18px,5vw,21px) }

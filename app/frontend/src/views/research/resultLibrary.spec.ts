@@ -227,3 +227,87 @@ it('exports the selected curve with pre-fee capital, signed net profit and drawd
     '2019-01-08,294000.00,-6000.00,2.0000', '2019-01-09,296000.00,-4000.00,1.3333', '',
   ])
 })
+
+function comparisonFixture() {
+  const report = allocation()
+  report.version = 2
+  for (const p of report.periods) {
+    const base = p.scenarios[0]
+    const labels = ['全成本', '每月千元成本', '预留期末卖出费', '限制成长']
+    const pure = () => labels.map(label => ({ ...base, label, etf_gain: base.etf_gain + base.stock_gain, stock_gain: 0, trades_stock: 0 }))
+    p.scenarios = [...labels, '除权核清假设'].map(label => ({ ...base, label }))
+    p.comparison = {
+      etf21: pure(), etf30: pure(),
+      retry: { ...base, label: '仅跌停顺延' }, both: { ...base, label: '核清除权并顺延' },
+      impact: { actions: 1, limits: 1, marked: -50, sold: 100, added: 1, added_net: -200, displaced: 1, displaced_net: -50 },
+    }
+  }
+  return report
+}
+
+it('rechecks ETF-only budgets, common costs, exit attribution and data versions before display', async () => {
+  vi.stubGlobal('crypto', { subtle: { digest: async () => new Uint8Array(32).buffer } })
+  const data = comparisonFixture()
+  const read = () => {
+    mockBody(data)
+    return allocatedPortfolio({ ...index(), allocation: digest }, signal)
+  }
+  await expect(read()).resolves.toEqual(data)
+  const c = data.periods[0].comparison!
+  c.etf21[0].trades_stock++
+  await expect(read()).rejects.toThrow('纯 ETF 个股归因')
+  c.etf21[0].trades_stock--
+  c.both.overhead++
+  c.both.time_cost--
+  await expect(read()).rejects.toThrow('对照开支')
+  c.both.overhead--
+  c.both.time_cost++
+  c.impact.displaced_net = 50
+  await expect(read()).rejects.toThrow('退出盈亏归因')
+  c.impact.displaced_net = -50
+  c.etf30.reverse()
+  await expect(read()).rejects.toThrow('纯 ETF 情景')
+  c.etf30.reverse()
+  data.version = 1
+  await expect(read()).rejects.toThrow('对照版本')
+  data.version = 2
+  delete data.periods[1].comparison
+  await expect(read()).rejects.toThrow('对照情景')
+})
+
+it('selects a comparison without mixing the cost controls, original account or prior period', async () => {
+  const data = comparisonFixture()
+  const c = data.periods[0].comparison!
+  c.etf21[1] = { ...c.etf21[1], curve: [310000, 300000, 313900], overhead: 700, net: 13900 }
+  const files: Record<string, unknown> = {
+    [base + 'catalog.json']: { ...index(), allocation: digest },
+    [base + 'allocation.json']: data,
+  }
+  data.periods[0].scenarios[1] = { ...data.periods[0].scenarios[1], curve: [310000, 300000, 313900], overhead: 700, net: 13900 }
+  c.etf30[1] = { ...c.etf21[1] }
+  const fetch = vi.fn(async (url: string) => new Response(JSON.stringify(files[url])))
+  vi.stubGlobal('fetch', fetch)
+  vi.stubGlobal('crypto', { subtle: { digest: async () => new Uint8Array(32).buffer } })
+  const navigation = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/research', component: ResearchLayout, children: researchRoutes },
+  ] })
+  await navigation.push('/research/combined')
+  const w = mount(RouterView, { global: { plugins: [navigation] } })
+  await flushPromises()
+  expect(w.findAll('.rows button')).toHaveLength(3)
+  await w.get('.comparison select').setValue('1')
+  await w.get('.rows button:nth-of-type(2)').trigger('click')
+  expect(w.get('#period-detail').text()).toContain('只买 ETF · 21 万 · 每月千元成本')
+  expect(w.get('.legend').text()).toContain('313,900.00')
+  await w.get('.tabs button:nth-child(2)').trigger('click')
+  expect(w.findAll('.rows button')).toHaveLength(4)
+  expect(w.get('.finding').text()).toContain('+150.00')
+  expect(w.get('.legend').text()).toContain('314,000.00')
+  await w.get('.rows button:last-child').trigger('click')
+  await w.get('.range button:last-child').trigger('click')
+  expect(w.get('#period-detail').text()).toContain('早期 · 两项都处理')
+  expect(w.get('.legend').text()).toContain('296,000.00')
+  await w.get('.tabs button:first-child').trigger('click')
+  expect(w.get('#period-detail').text()).toContain('现行组合 · 每月千元成本')
+  expect(fetch).toHaveBeenCalledTimes(2)
+})

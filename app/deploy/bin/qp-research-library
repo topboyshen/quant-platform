@@ -15,6 +15,7 @@ import statistics
 import tempfile
 from collections import defaultdict
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 from itertools import chain, groupby
 from pathlib import Path
 
@@ -619,7 +620,7 @@ def copy_docs(folder, slug, dest):
         (dest / f"{slug}.{suffix}").write_bytes(data)
 
 
-def allocation_case(row, days):
+def allocation_case(row, days, *, precise=False):
     """Check a shared-cash scenario from its after-cost daily equity."""
     amounts = {
         "gross",
@@ -655,9 +656,23 @@ def allocation_case(row, days):
     )
     earned = row["gross"] - row["frictions"]
     match(earned, row["etf_gain"] + row["stock_gain"], "trade gain", name)
-    match(
-        row["net"], earned - row["time_cost"] - row["overhead"], "economic gain", name
-    )
+    if precise:
+        # ETF turnover can involve fractions of a fen. Round only the final NAV.
+        gross, friction, time, cash = (
+            Decimal(str(row[k]))
+            for k in ("gross", "frictions", "time_cost", "overhead")
+        )
+        after = (CAPITAL + gross - friction - time - cash).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        require(Decimal(str(row["net"])) == after - CAPITAL, "economic gain")
+    else:
+        match(
+            row["net"],
+            earned - row["time_cost"] - row["overhead"],
+            "economic gain",
+            name,
+        )
     match(curve[-1], CAPITAL + row["net"], "final equity", name)
     peak = CAPITAL
     dd = drop = 0
@@ -669,6 +684,91 @@ def allocation_case(row, days):
     match(row["drop"], drop, "drawdown amount", name)
 
 
+def allocation_comparison(period):
+    """The earlier scenarios stay separate from the two ETF-only budgets."""
+    comparison = period["comparison"]
+    require(
+        type(comparison) is dict
+        and set(comparison) == {"etf21", "etf30", "retry", "both", "impact"},
+        "comparison fields",
+    )
+    mixed = {s["label"]: s for s in period["scenarios"]}
+    labels = ["全成本", "每月千元成本", "预留期末卖出费", "限制成长"]
+    require(
+        period["scenarios"][0]["label"] == "全成本"
+        and set(labels + ["除权核清假设"]) <= mixed.keys(),
+        "comparison anchors",
+    )
+    base = mixed["全成本"]
+
+    def same_cost(row, reference):
+        require(
+            all(row[k] == reference[k] for k in ("overhead", "time_cost")),
+            "comparison personal costs",
+        )
+
+    for group in ("etf21", "etf30"):
+        rows = comparison[group]
+        require(
+            type(rows) is list and [r["label"] for r in rows] == labels,
+            "ETF scenarios",
+        )
+        for row in rows:
+            allocation_case(row, period["dates"], precise=True)
+            same_cost(row, mixed[row["label"]])
+            require(
+                row["trades_stock"] == row["stock_gain"] == 0, "ETF-only attribution"
+            )
+        standard, expensive, reserve, _ = rows
+        require(
+            standard["trades_etf"] == expensive["trades_etf"] == reserve["trades_etf"]
+            and standard["gross"] == expensive["gross"]
+            and standard["frictions"] == expensive["frictions"]
+            and reserve["curve"][:-1] == standard["curve"][:-1]
+            and reserve["net"] <= standard["net"],
+            "ETF cost scenarios",
+        )
+
+    same_cost(mixed["除权核清假设"], base)
+    for key, title in (("retry", "仅跌停顺延"), ("both", "核清除权并顺延")):
+        alternative = comparison[key]
+        require(alternative["label"] == title, "exit scenario")
+        allocation_case(alternative, period["dates"], precise=True)
+        same_cost(alternative, base)
+
+    impact = comparison["impact"]
+    counts = {"actions", "limits", "added", "displaced"}
+    amounts = {"marked", "sold", "added_net", "displaced_net"}
+    require(
+        type(impact) is dict
+        and set(impact) == counts | amounts
+        and all(type(impact[k]) is int and impact[k] >= 0 for k in counts)
+        and all(
+            type(impact[k]) in (int, float) and math.isfinite(impact[k])
+            for k in amounts
+        ),
+        "exit attribution fields",
+    )
+    require(
+        (
+            impact["actions"] + impact["limits"]
+            or impact["marked"] == impact["sold"] == 0
+        )
+        and (impact["added"] or impact["added_net"] == 0)
+        and (impact["displaced"] or impact["displaced_net"] == 0),
+        "exit attribution counts",
+    )
+    match(
+        comparison["both"]["stock_gain"] - base["stock_gain"],
+        impact["sold"]
+        - impact["marked"]
+        + impact["added_net"]
+        - impact["displaced_net"],
+        "stock gain change",
+        period["label"],
+    )
+
+
 def allocation(config, dest):
     """Only the reviewed aggregate curves may leave the private replay directory."""
     path = Path(config["allocation"])
@@ -676,8 +776,10 @@ def allocation(config, dest):
     raw = path.read_bytes()
     require(digest(raw) == config["allocationSha256"], "allocation checksum")
     doc = json.loads(raw)
+    version = doc["version"]
+    require(type(version) is int and version in (1, 2), "allocation version")
     limits = {
-        "version": 1,
+        "version": version,
         "capital": CAPITAL,
         "etf_limit": 210000,
         "stock_limit": 90000,
@@ -691,10 +793,11 @@ def allocation(config, dest):
     periods = doc["periods"]
     require(isinstance(periods, list) and len(periods) == 2, "allocation periods")
     scenario_labels = None
+    fields = {"label", "dates", "scenarios"}
+    if version == 2:
+        fields.add("comparison")
     for period in periods:
-        require(
-            set(period) == {"label", "dates", "scenarios"}, "allocation period fields"
-        )
+        require(set(period) == fields, "allocation period fields")
         days = period["dates"]
         require(
             isinstance(days, list)
@@ -715,6 +818,8 @@ def allocation(config, dest):
         require(all(isinstance(x, str) and x.strip() for x in text), "allocation notes")
         for row in period["scenarios"]:
             allocation_case(row, days)
+        if version == 2:
+            allocation_comparison(period)
     recent, early = periods
     require(
         early["dates"][-1] < recent["dates"][0] and early["label"] != recent["label"],

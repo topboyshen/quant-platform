@@ -15,6 +15,7 @@
 | 个人月结 | 提款后还剩多少，能否对上交割单 | [月结与核账](PERSONAL-ACCOUNT.md) |
 | [收益来源](RETURN-SOURCES.md) | 同风险、同仓位下，相对等权多赚多少 | [对照与归因](RETURN-SOURCES-GUIDE.md) |
 | [全成本](FULL-COST.md) | 扣除交易成本、现金开支和时间折价后还剩多少 | [逐日核账](FULL-COST-GUIDE.md) |
+| 30 万元组合 | 同样 30 万元，留现金、增加个股或增加 ETF 预算会怎样，退出受阻影响了哪些交易 | [资金分配和退出核账](../app/deploy/RESEARCH-LIBRARY.md#资金分配和退出核账) |
 
 ## 趋势研究
 
