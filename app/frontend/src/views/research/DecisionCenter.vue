@@ -128,6 +128,7 @@ onBeforeUnmount(() => request?.abort())
       <section class="pub-panel">
         <div class="pub-links">
           <router-link to="/research/results">查看全部 13 个阶段 →</router-link>
+          <router-link v-if="research?.etf" to="/research/combined?plan=etf">ETF 大行情与利润回吐 →</router-link>
         </div>
         <template v-if="research">
           <DecisionNotes :data="research" :ids="[1, 6, 7]" question="要不要择时、等待反弹或提前入场？" />

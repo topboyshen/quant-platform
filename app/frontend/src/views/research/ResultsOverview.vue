@@ -25,6 +25,7 @@ const cards = computed(() => props.data.stages.map((s, i) => ({
         <router-link class="pub-action" to="/research/combined">比较全成本收益和最大回撤 →</router-link>
       </div>
       <p>对照 ETF 21 万＋个股 9 万、只买 21 万 ETF 和只买 30 万 ETF，查看除权或跌停影响了哪些收益。</p>
+      <router-link v-if="data.etf" class="etf-entry" to="/research/combined?plan=etf">ETF 大行情能抓到多少，转弱后要不要提前卖？ →</router-link>
     </section>
     <details class="legacy">
       <summary>旧版等额组合与每月提取 3 万元的缺口</summary>
@@ -67,5 +68,6 @@ const cards = computed(() => props.data.stages.map((s, i) => ({
   </main>
 </template>
 <style scoped>
+.qp-publication .etf-entry { color:#b8f0de; width:fit-content }
 .legacy section { margin-top:12px }
 </style>

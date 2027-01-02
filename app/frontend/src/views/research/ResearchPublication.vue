@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError } from '../../api/client'
 import { setAuthed } from '../../router'
+import { etfReport } from './etfReport'
 import { allocatedPortfolio } from './allocatedPortfolio'
 import { base, catalog, portfolio, ReportCheckError, stages, study, type Stage } from './resultLibrary'
 import './publication.css'
@@ -23,9 +24,9 @@ async function load() {
       entry.value = data.stages[index]
       bindings.value = { embedded: await study(entry.value, signal) }
     } else if (props.name === 'combined') {
-      bindings.value = route.query.plan === 'legacy'
-        ? { data, plan: await portfolio(data, signal) }
-        : { allocation: await allocatedPortfolio(data, signal) }
+      if (route.query.plan === 'legacy') bindings.value = { data, plan: await portfolio(data, signal) }
+      else if (route.query.plan === 'etf') bindings.value = { etf: await etfReport(data, signal) }
+      else bindings.value = { allocation: await allocatedPortfolio(data, signal), hasEtf: !!data.etf }
     } else {
       bindings.value = { data }
     }
@@ -68,7 +69,7 @@ onBeforeUnmount(() => controller.abort())
     <div v-if="error" class="qp-publication pub-state" role="alert">
       {{ error }} <button @click="load">重新读取</button>
       <template v-if="name === 'combined'">
-        <router-link v-if="route.query.plan === 'legacy'" to="/research/combined">查看 21 万与 9 万测算</router-link>
+        <router-link v-if="route.query.plan === 'legacy' || route.query.plan === 'etf'" to="/research/combined">查看 21 万与 9 万测算</router-link>
         <router-link v-else to="/research/combined?plan=legacy">查看旧版等额组合</router-link>
       </template>
       <router-link v-else-if="index < 0" to="/research/trend?local=1">读取本机报告</router-link>
