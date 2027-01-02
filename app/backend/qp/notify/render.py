@@ -313,10 +313,15 @@ def _weekly_briefing(payload: dict, briefing: dict) -> str:
         )
     if (payload.get("confirmed") or {}).get("status") == "unvalidated":
         lines.append("实际成交收益待核实。")
+    freshness = payload.get("freshness") or {}
+    if "latest_allowed_evaluation_date" in freshness:
+        from qp.signals.attribution import freshness_text
+
+        lines.append(freshness_text(freshness))
     if collection.get("latest_exit_date"):
-        lines.append(f"最近一条有效样本的退出日期为 {collection['latest_exit_date']}。")
-    elif older_date := (payload.get("freshness") or {}).get("data_through"):
-        lines.append(f"历史归因结果截至 {older_date}。")
+        lines.append(f"前瞻模拟最近一条有效样本的退出日期为 {collection['latest_exit_date']}。")
+    elif "latest_allowed_evaluation_date" not in freshness and freshness.get("data_through"):
+        lines.append(f"历史归因结果截至 {freshness['data_through']}。")
     lines.append(_weekly_risk_review(shadow))
     if shadow["missing"] or shadow["uncertain"] or shadow.get("unknown_calendar"):
         lines.append("核对风控复盘中缺失或待确认的影子样本。")

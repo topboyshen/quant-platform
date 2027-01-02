@@ -83,6 +83,7 @@ def decision_rows(
     snapshot_cutoff: dt.datetime | None = None,
     run_ids: list[int] | None = None,
     live_outcomes: bool = False,
+    evaluation_clock: bool = False,
 ) -> list[dict[str, Any]]:
     """Return the current chain, or only evidence known by the requested day.
 
@@ -110,6 +111,7 @@ def decision_rows(
         "snapshot": snapshot_cutoff is not None,
         "snapshot_cutoff": snapshot_cutoff or cutoff,
         "live_outcomes": live_outcomes,
+        "evaluation_clock": evaluation_clock,
         "restrict_runs": run_ids is not None,
         "run_ids": run_ids or [],
         "replay": as_of is not None,
@@ -146,7 +148,7 @@ def decision_rows(
                o.source_ref AS calendar_ref, cal.scheduled_entry, cal.scheduled_exit,
                o.entry_date, o.exit_date, o.created_at AS collected_at,
                o.net_return, o.excess_return, o.benchmark_return,
-               o.expected_maturity_date, o.evaluation_as_of,
+               o.expected_maturity_date, o.evaluation_as_of, o.last_evaluation, o.first_pending,
                COALESCE(um.sector, td.sector, 'unknown') AS sector,
                td.raw_signals, td.raw_trigger_count, td.validation_split, td.decision_state, td.data_status, td.id AS decision_id,
                c.run_id, c.attempt_id, c.run_status, c.failed_count, c.legacy_run_id, c.target_count, c.evaluated_count
@@ -230,14 +232,30 @@ def decision_rows(
               ))
             ORDER BY horizon_sessions, revision DESC
             )
-            SELECT v.*, (
+            -- Read the collection clock from the same visible revisions, not
+            -- from a second query that could see later corrections. An expiry
+            -- sweep and the registration of a pending slot are not evaluations.
+            SELECT v.*, clocks.last_evaluation, clocks.first_pending, (
                 SELECT jsonb_agg(jsonb_build_object(
                     'entry_date', entry_date, 'entry_price', entry_fill::text,
                     'execution_state', execution_state, 'fill_reason', coalesce(fill_reason, invalid_reason)
                 ))
                 FROM visible WHERE execution_state IN ('filled', 'unfilled')
             ) AS entry_evidence
-            FROM visible v WHERE v.horizon_sessions = :horizon
+            FROM (
+                SELECT max(evaluation_as_of) FILTER (WHERE result_state IN ('matured','invalid')) AS last_evaluation,
+                       min(expected_maturity_date) FILTER (
+                           WHERE result_state IN ('pending_maturity','expired_uncollected')
+                       ) AS first_pending
+                FROM visible
+                WHERE :evaluation_clock AND source_kind = 'native' AND source_attempt_id = c.attempt_id
+                  AND d.origin = 'native' AND b.source = 'timer' AND d.attribution_status = 'confirmed'
+                  AND c.run_status = 'success' AND c.failed_count = 0 AND c.legacy_run_id IS NULL
+                  AND COALESCE(c.declared_source, 'timer') = 'timer'
+                  AND NOT EXISTS (SELECT 1 FROM non_timer_jobs j WHERE j.run_id = c.run_id::text)
+            ) clocks
+            LEFT JOIN visible v ON v.horizon_sessions = :horizon
+            WHERE :evaluation_clock OR v.horizon_sessions IS NOT NULL
         ) o ON TRUE
         LEFT JOIN LATERAL (
             SELECT max(expected_maturity_date) FILTER (WHERE horizon_sessions = 1) AS scheduled_entry,
@@ -270,6 +288,9 @@ def decision_rows(
     """)
     rows = [dict(row) for row in session.execute(sql, params).mappings()]
     for row in rows:
+        if not evaluation_clock:
+            row.pop("last_evaluation")
+            row.pop("first_pending")
         row["entry_conflict"] = entry_conflict(row.pop("entry_evidence") or [])
         if row["origin"] == "native" and row["execution_state"] == "filled":
             row["session_window_verified"] = _verified_window(row, horizon)

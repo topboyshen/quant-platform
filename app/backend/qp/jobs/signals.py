@@ -601,7 +601,8 @@ def _attribution_text(data: dict, previous: dict | None = None) -> str:
 
     lines = [f"信号链绩效归因（{data['horizon']} 日） 截至 {data['as_of']}"]
     if data.get("freshness"):
-        lines.append(f"数据新鲜度：{attribution.freshness_text(data['freshness'])}")
+        dates = attribution.freshness_text(data["freshness"])
+        lines.append(dates if "latest_allowed_evaluation_date" in data["freshness"] else f"数据新鲜度：{dates}")
     lines.extend(
         [
             f"样本：成熟且成交 {sample['matured_filled']} 条，合格 {sample['eligible_matured']} 条",

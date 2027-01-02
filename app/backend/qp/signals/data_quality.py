@@ -13,9 +13,10 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Date, cast, func, select
 from sqlalchemy.orm import Session
 
+from qp.models.market import TradingDay
 from qp.models.ops import JobRun
 from qp.models.signals import EodRun, RiskSnapshot
 from qp.signals.acceptance import accepted_timer_run
@@ -204,10 +205,26 @@ def _event_summary(rows: list[dict[str, Any]], today: dt.date, complete: set[int
 
 def latest_run(session: Session, today: dt.date, cutoff: dt.datetime) -> EodRun | None:
     # Never let an untracked run silently fall back to an older healthy one.
+    closed_skip = (
+        select(TradingDay.date)
+        .where(
+            TradingDay.origin == "qp",
+            TradingDay.date == EodRun.decision_date,
+            TradingDay.is_open.is_(False),
+            cast(func.timezone("Asia/Shanghai", EodRun.started_at), Date) == EodRun.decision_date,
+            EodRun.status == "skipped",
+            EodRun.failed_count == 0,
+            EodRun.reason_codes == ["non_trading_day"],
+            EodRun.finished_at < cutoff,
+        )
+        .correlate(EodRun)
+        .exists()
+    )
     result = session.scalar(
         select(EodRun)
         .where(
             scheduled_run_filter(cutoff=cutoff),
+            ~closed_skip,
             EodRun.decision_date <= today,
             EodRun.started_at < cutoff,
         )
@@ -245,6 +262,56 @@ def missing_macro(snapshot: RiskSnapshot | None, cutoff: dt.datetime) -> list[st
     return sorted(missing)
 
 
+def _holiday_receipt(session: Session, job: JobRun, cutoff: dt.datetime) -> bool:
+    """Only a confirmed closure can defer to the prior trading day's acceptance."""
+    if not job.finished_at or job.finished_at >= cutoff or not isinstance(job.result, dict):
+        return False
+    day = job.started_at.astimezone(CST).date()
+    result = job.result
+    if result.get("date") != day.isoformat():
+        return False
+    calendar = session.get(TradingDay, ("qp", day))
+    if not calendar or calendar.is_open is not False:
+        return False
+    if job.status == "succeeded":
+        return (
+            result.get("ok") is True
+            and result.get("skipped") == "non_trading_day"
+            and result.get("calendar_source") == "qp_calendar"
+        )
+    # Older builds evaluated a skipped EOD as if a market session existed.
+    # Preserve any unrelated failure, malformed receipt or mismatched run.
+    checks = result.get("checks")
+    if (
+        job.status != "failed"
+        or result.get("formal_evaluation") is not True
+        or result.get("ok") is not False
+        or not isinstance(checks, list)
+        or not all(isinstance(c, dict) and c.get("status") in ("PASS", "WARN", "FAIL") for c in checks)
+    ):
+        return False
+    failures = [c for c in checks if c["status"] == "FAIL"]
+    if any(c.get("id") not in ("A1_run", "A2_universe", "A10_inputs") for c in failures):
+        return False
+    runs = [c.get("metrics") for c in failures if c.get("id") == "A1_run"]
+    if len(runs) != 1 or not isinstance(runs[0], dict) or runs[0].get("state") != "skipped":
+        return False
+    run_id = runs[0].get("run_id")
+    if type(run_id) is not int:
+        return False
+    skipped = session.scalar(
+        select(EodRun.run_id).where(
+            scheduled_run_filter(cutoff=cutoff),
+            EodRun.decision_date == day,
+            EodRun.status == "skipped",
+            EodRun.reason_codes == ["non_trading_day"],
+            EodRun.finished_at <= job.started_at,
+            EodRun.run_id == run_id,
+        )
+    )
+    return skipped is not None
+
+
 def review(session: Session, *, as_of: dt.date) -> dict[str, Any]:
     """Report EOD, timer, input and collection issues independently of performance."""
     cutoff = day_end(as_of)
@@ -256,7 +323,7 @@ def review(session: Session, *, as_of: dt.date) -> dict[str, Any]:
     if not verified or live_run is None or live_run.status != "success" or live_run.failed_count:
         issues.append("eod")
 
-    acceptance = session.scalars(
+    receipts = session.scalars(
         select(JobRun)
         .where(
             JobRun.job_name == "signals.acceptance",
@@ -265,8 +332,12 @@ def review(session: Session, *, as_of: dt.date) -> dict[str, Any]:
             JobRun.started_at < cutoff,
         )
         .order_by(JobRun.started_at.desc(), JobRun.id.desc())
-        .limit(1)
-    ).first()
+        .execution_options(yield_per=4)
+    )
+    try:
+        acceptance = next((job for job in receipts if not _holiday_receipt(session, job, cutoff)), None)
+    finally:
+        receipts.close()
     if acceptance and (acceptance.finished_at is None or acceptance.finished_at >= cutoff):
         acceptance = None
     if not verified or not accepted_timer_run(live_run, acceptance):
