@@ -1047,6 +1047,212 @@ def etf_report(config, dest, reference):
     return save(dest, "etf.json", doc)
 
 
+SEAT_RULES = ("fixed", "rank", "wait", "direct", "switch", "active", "combined")
+
+
+def seat_buys(info):
+    return info["first"] + info["swap_buys"] + info["wait_buys"]
+
+
+def seat_change(trial, reference, key):
+    m = trial[key]
+    etf_fields(m, "added displaced", "common added_net displaced_net")
+    require(
+        seat_buys(trial["info"]) - m["added"]
+        == seat_buys(reference["info"]) - m["displaced"]
+        >= 0
+        and (m["added"] or not m["added_net"])
+        and (m["displaced"] or not m["displaced_net"])
+        and (trial is not reference or not any(m.values())),
+        "seat attribution counts",
+    )
+    match(
+        trial["result"]["etf_gain"] - reference["result"]["etf_gain"],
+        m["common"] + m["added_net"] - m["displaced_net"],
+        key,
+        "seats",
+        0.016,
+    )
+
+
+def seat_trial(test, rule, book, days, reference, signals, slip):
+    require(set(test) == {"result", "info", "impact", "ranked"}, "seat fields")
+    r, i = test["result"], test["info"]
+    allocation_case(r, days, precise=True)
+    require(
+        r["label"] == rule
+        and r["overhead"] == reference["result"]["overhead"]
+        and r["time_cost"] == reference["result"]["time_cost"],
+        "seat rule or expenses",
+    )
+    etf_fields(
+        i,
+        "first prior same cash mature big_first big_prior big_same big_cash big_late "
+        "swaps waits swap_buys wait_buys failed pending stock_open stock_locked",
+        "reserve volume commission slippage stock_cost locked_gain",
+    )
+    require(
+        sum(i[k] for k in ("first", "prior", "same", "cash")) == signals["total"]
+        and i["mature"] == signals["mature"]
+        and sum(i["big_" + k] for k in ("first", "prior", "same", "cash"))
+        == signals["big"]
+        and all(i["big_" + k] <= i[k] for k in ("first", "prior", "same", "cash"))
+        and i["big_late"] <= min(i["big_prior"], i["swap_buys"] + i["wait_buys"]),
+        "seat signal coverage",
+    )
+    require(
+        i["waits"] + i["swaps"] <= i["prior"]
+        and i["waits"] >= i["wait_buys"]
+        and r["trades_etf"] >= i["swaps"] >= i["swap_buys"]
+        and i["waits"] + i["swaps"]
+        == i["pending"] + i["failed"] + i["wait_buys"] + i["swap_buys"]
+        and i["pending"] <= 1
+        and 0 <= seat_buys(i) - r["trades_etf"] <= 3
+        and (rule in ("wait", "combined") or i["waits"] == 0)
+        and (rule in ("direct", "switch", "active", "combined") or i["swaps"] == 0),
+        "seat orders",
+    )
+    require(
+        i["stock_locked"] <= i["stock_open"] <= 3
+        and (i["stock_locked"] or not i["locked_gain"])
+        and (
+            book == "base"
+            or r["stock_gain"]
+            == r["trades_stock"]
+            == i["stock_open"]
+            == i["stock_cost"]
+            == 0
+        )
+        and i["reserve"] <= r["net"]
+        and min(i[k] for k in ("volume", "commission", "slippage", "stock_cost")) >= 0,
+        "seat account",
+    )
+    match(i["slippage"], i["volume"] * slip, "ETF slippage", rule, 0.00501)
+    match(
+        r["frictions"],
+        i["commission"] + i["slippage"] + i["stock_cost"],
+        "total costs",
+        rule,
+        0.01501,
+    )
+    if rule == "fixed":
+        require(
+            r == reference["result"]
+            and i["reserve"] == reference["info"]["reserve"]
+            and i["first"] == reference["info"]["buys"],
+            "seat benchmark",
+        )
+
+
+def seat_single(doc):
+    agg = doc["single"]
+    cases = agg["cases"]
+    stats = {k: v for k, v in agg.items() if k != "cases"}
+    etf_fields(stats, "count filled better lower both", "median best worst")
+    ref = doc["books"]["base"]["standard"][1]["result"]
+    require(isinstance(cases, list) and len(cases) == agg["count"] > 0, "single trials")
+    delta = []
+    wins = risks = both = fills = 0
+    last = ""
+    for row in cases:
+        require(
+            set(row) == {"day", "delta", "filled", "dd", "drop"}
+            and row["day"] in doc["dates"]
+            and row["day"] > last
+            and type(row["filled"]) is bool,
+            "single date",
+        )
+        etf_fields(
+            {k: row[k] for k in ("delta", "dd", "drop")}, amounts="delta dd drop"
+        )
+        require(0 <= row["dd"] < 1 and row["drop"] >= 0, "single drawdown")
+        last = row["day"]
+        delta.append(row["delta"])
+        win = row["delta"] > 0
+        lower = row["dd"] < ref["dd"]
+        wins += win
+        risks += lower
+        both += win and lower
+        fills += row["filled"]
+    require(
+        stats
+        == {
+            "count": len(delta),
+            "filled": fills,
+            "better": wins,
+            "lower": risks,
+            "both": both,
+            "median": statistics.median(delta),
+            "best": max(delta),
+            "worst": min(delta),
+        },
+        "single outcomes",
+    )
+
+
+def seat_report(config, dest, reference):
+    path = Path(config["seats"])
+    require(
+        path.is_absolute()
+        and path.is_file()
+        and not path.is_symlink()
+        and path.stat().st_size <= 4000000,
+        "seat path",
+    )
+    raw = path.read_bytes()
+    require(digest(raw) == config["seatsSha256"], "seat checksum")
+    doc = json.loads(raw)
+    original = (dest / "etf.json").read_bytes()
+    anchor = json.loads(original)
+    require(
+        set(doc) == {"version", "reference", "dates", "eligible", "books", "single"}
+        and type(doc["version"]) is int
+        and doc["version"] == 1
+        and doc["reference"] == reference == digest(original)
+        and doc["dates"] == anchor["dates"]
+        and doc["eligible"] == anchor["eligible"]
+        and set(doc["books"]) == set(anchor["books"]),
+        "seat source",
+    )
+    for name, groups in doc["books"].items():
+        require(set(groups) == {"standard", "slip", "lag", "both"}, "seat costs")
+        source_book = anchor["books"][name]
+        signals = source_book["waves"][1]["signals"]
+        for key, group in groups.items():
+            high = key in ("slip", "both")
+            ref = source_book["trials"]["slip" if high else "standard"][0]
+            require(
+                isinstance(group, list) and len(group) == len(SEAT_RULES),
+                "seat policies",
+            )
+            for test, rule in zip(group, SEAT_RULES, strict=True):
+                seat_trial(
+                    test,
+                    rule,
+                    name,
+                    doc["dates"],
+                    ref,
+                    signals,
+                    0.001 if high else 0.0005,
+                )
+                seat_change(test, group[0], "impact")
+                seat_change(test, group[1], "ranked")
+        i = groups["standard"][0]["info"]
+        require(
+            i["big_first"] == signals["bought"]
+            and i["big_prior"] + i["big_same"] == signals["slots"]
+            and i["big_cash"] == signals["cash"],
+            "seat original attempts",
+        )
+        require(
+            groups["standard"][:2] == groups["lag"][:2]
+            and groups["slip"][:2] == groups["both"][:2],
+            "delay applied to original orders",
+        )
+    seat_single(doc)
+    return save(dest, "seats.json", doc)
+
+
 def build(config, dest):
     stages = []
     for slug, item in zip(STAGES, config["stages"], strict=True):
@@ -1115,6 +1321,11 @@ def build(config, dest):
             "ETF config",
         )
         extra["etf"] = etf_report(config, dest, extra["allocation"])
+    if "seats" in config or "seatsSha256" in config:
+        require(
+            "etf" in extra and {"seats", "seatsSha256"} <= config.keys(), "seat config"
+        )
+        extra["seats"] = seat_report(config, dest, extra["etf"])
     save(
         dest,
         "catalog.json",

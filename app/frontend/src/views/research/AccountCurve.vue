@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { money, pct, type Scenario } from './resultLibrary'
 
 type Curve = Pick<Scenario, 'start' | 'end' | 'curve' | 'peak' | 'trough' | 'recovery' | 'drop'>
-const props = defineProps<{ dates: string[]; account: Curve; baseline?: number[] }>()
+const props = defineProps<{ dates: string[]; account: Curve; baseline?: number[]; baselineLabel?: string }>()
 const last = computed(() => props.dates.length - 1)
 const index = ref(last.value)
 watch(() => props.account, () => { index.value = last.value })
@@ -38,7 +38,7 @@ function inspect(e: PointerEvent) {
     <div class="legend">
       <b>{{ dates[index] }}</b>
       <span>净值 <b>{{ money(account.curve[index]) }} 元</b></span>
-      <span v-if="baseline">固定 20 日 <b>{{ money(baseline[index]) }} 元</b></span>
+      <span v-if="baseline">{{ baselineLabel ?? '固定 20 日' }} <b>{{ money(baseline[index]) }} 元</b></span>
       <span>距前高 <b>{{ pct(active.dd) }}</b></span>
     </div>
     <div class="chart">
@@ -54,7 +54,7 @@ function inspect(e: PointerEvent) {
       <div class="scale"><span>{{ (points.hi / 10000).toFixed(1) }} 万</span><span>{{ (points.lo / 10000).toFixed(1) }} 万</span></div>
     </div>
     <input :key="last" v-model.number="index" aria-label="逐日核对净值" type="range" min="0" :max="last" :aria-valuetext="dates[index] + ' ' + money(account.curve[index]) + ' 元'">
-    <div class="pub-row pub-caption"><span>{{ account.start }}</span><span v-if="baseline">绿实线为所选方案，紫虚线为固定 20 日</span><span v-else>虚线为初始 30 万元</span><span>{{ account.end }}</span></div>
+    <div class="pub-row pub-caption"><span>{{ account.start }}</span><span v-if="baseline">绿实线为所选方案，紫虚线为{{ baselineLabel ?? '固定 20 日' }}</span><span v-else>虚线为初始 30 万元</span><span>{{ account.end }}</span></div>
     <p v-if="account.drop > 0">最大回撤从 {{ account.peak }} 到 {{ account.trough }}，峰谷减少 <b>{{ money(account.drop) }} 元</b>。{{ account.recovery ? account.recovery + ' 回到前高。' : '期末尚未回到前高。' }}</p>
     <p v-else>此段历史的每日净值均未低于前高。</p>
   </section>

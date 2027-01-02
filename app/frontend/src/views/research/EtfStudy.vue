@@ -7,7 +7,7 @@ import EtfCoverage from './EtfCoverage.vue'
 import EtfGiveback from './EtfGiveback.vue'
 import EtfExits from './EtfExits.vue'
 
-const props = defineProps<{ report: EtfReport }>()
+const props = defineProps<{ report: EtfReport; hasSeats?: boolean }>()
 const route = useRoute()
 const pages = { capture: '行情抓到了多少', profit: '利润回吐在哪', exit: '换个卖法会怎样' }
 const tab = ref<keyof typeof pages>(route.query.view === 'exit' || route.query.view === 'profit' ? route.query.view : 'capture')
@@ -27,6 +27,7 @@ const grade = (n: number) => n < 0 ? 'pub-minus' : 'pub-plus'
         <h1>ETF 大行情与利润回吐</h1>
         <div class="pub-links">
           <router-link to="/research/combined">组合测算</router-link>
+          <router-link v-if="hasSeats" to="/research/combined?plan=seats">满仓等还是换？</router-link>
           <router-link to="/research/decision">交易决策 →</router-link>
         </div>
       </div>
