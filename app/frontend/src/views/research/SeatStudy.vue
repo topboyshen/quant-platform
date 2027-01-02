@@ -2,8 +2,8 @@
 import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { books, type Book } from './etfReport'
-import { gain, money, pct } from './resultLibrary'
-import { bookKeys, compare, conditions, conditionKeys, methodKeys, methods, outcomes, type Condition, type Method, type SeatReport } from './seatReport'
+import { drawdown, gain, money, pct } from './resultLibrary'
+import { bookKeys, cashFall, compare, conditions, conditionKeys, methodKeys, methods, outcomes, type Condition, type Method, type SeatReport } from './seatReport'
 import SeatEvidence from './SeatEvidence.vue'
 import SeatLedger from './SeatLedger.vue'
 
@@ -21,6 +21,9 @@ const baseline = computed(() => rows.value[methodKeys.indexOf(against.value)])
 const selected = computed(() => rows.value[methodKeys.indexOf(method.value)])
 const result = computed(() => selected.value.result)
 const change = computed(() => compare(result.value, baseline.value.result))
+const rate = computed(() => drawdown(result.value.curve, props.report.dates))
+const cash = computed(() => cashFall(result.value.curve))
+const refCash = computed(() => cashFall(baseline.value.result.curve))
 const comparison = computed(() => rows.value.map(x => ({ ...x.result, diff: compare(x.result, baseline.value.result) })))
 const tested = computed(() => outcomes(props.report, method.value, against.value))
 const count = computed(() => tested.value.filter(x => x.both).length)
@@ -67,7 +70,11 @@ const verdict = computed(() => {
         <div>净盈亏差额（元）<strong :class="change.net < 0 ? 'pub-minus' : 'pub-plus'">{{ gain(change.net) }}</strong></div>
         <div>回撤变化（百分点）<strong :class="change.dd > 0 ? 'pub-minus' : 'pub-plus'">{{ points(change.dd) }}</strong></div>
       </div>
-      <p>最大回撤区间内从高点回落 <b>{{ money(result.drop) }} 元</b>。对照净盈亏 {{ gain(baseline.result.net) }} 元，最大回撤 {{ pct(baseline.result.dd) }}，对应 {{ money(baseline.result.drop) }} 元。</p>
+      <div class="seat-risk">
+        <p v-if="rate.trough">最大跌幅发生在 {{ rate.peak }} 至 {{ rate.trough }}，从高点回落 <b>{{ money(result.drop) }} 元</b>。</p>
+        <p v-if="cash.amount > result.drop">按金额看，{{ report.dates[cash.peak] ?? '期初' }} 至 {{ report.dates[cash.low] }} 回落最多，达 <b>{{ money(cash.amount) }} 元</b>。</p>
+        <p>对照净盈亏 {{ gain(baseline.result.net) }} 元，最大回撤 {{ pct(baseline.result.dd) }}，对应 {{ money(baseline.result.drop) }} 元。<template v-if="refCash.amount > baseline.result.drop">按金额最多回落 {{ money(refCash.amount) }} 元。</template></p>
+      </div>
     </section>
     <div class="pub-row controls">
       <label>查看方案<select v-model="method" aria-label="查看方案"><option v-for="id in methodKeys" :key="id" :value="id">{{ methods[id] }}</option></select></label>
@@ -105,7 +112,7 @@ const verdict = computed(() => {
         </section>
         <section class="pub-panel">
           <h2>{{ methods[method] }}对比{{ methods[against] }} · {{ count }} / {{ tested.length }} 组同时改善</h2>
-          <p>其中 {{ cashCount }} 组的回撤金额也变小。收入和回撤的差额均使用同一行的资金与成本。12 组共享同一段行情，有些基准不受延迟影响，不能当作独立胜率。</p>
+          <p>其中 {{ cashCount }} 组按人民币计算的最大回落也变小。盈亏和回撤的差额均使用同一行的资金与成本。12 组共享同一段行情，有些基准不受延迟影响，不能当作独立胜率。</p>
           <div class="stress-grid">
             <div v-for="key in bookKeys" :key="key">
               <h3>{{ books[key] }}</h3>

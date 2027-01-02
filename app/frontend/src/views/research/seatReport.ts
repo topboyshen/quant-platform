@@ -118,11 +118,29 @@ export async function seatReport(catalog: Catalog, signal: AbortSignal) {
   return validateSeats(doc as SeatReport, catalog.etf, anchor)
 }
 
+// The largest loss in yuan may come from a later, higher equity peak.
+export function cashFall(curve: number[]) {
+  let high = 30000000, highIndex = -1, peak = -1, low = -1, worst = 0
+  curve.forEach((value, i) => {
+    const fen = Math.round(value * 100)
+    if (fen > high) {
+      high = fen
+      highIndex = i
+    }
+    if (high - fen > worst) {
+      worst = high - fen
+      peak = highIndex
+      low = i
+    }
+  })
+  return { amount: worst / 100, peak, low }
+}
+
 export function compare(x: CostCase, y: CostCase) {
   const net = Math.round(x.net * 100 - y.net * 100) / 100
   const dd = (x.dd - y.dd) * 100
   const drop = Math.round(x.drop * 100 - y.drop * 100) / 100
-  return { net, dd, drop, both: net > 0 && dd < 0, lessCashLoss: drop < 0 }
+  return { net, dd, drop, both: net > 0 && dd < 0, lessCashLoss: cashFall(x.curve).amount < cashFall(y.curve).amount }
 }
 
 export function outcomes(report: SeatReport, rule: Method, ref: 'fixed' | 'rank') {
@@ -134,15 +152,15 @@ export function outcomes(report: SeatReport, rule: Method, ref: 'fixed' | 'rank'
 
 export function seatCsv(dates: string[], x: SeatTrial['result'], ref: SeatTrial['result']) {
   const header = ['日期', methods[x.label] + '净值（元）', '对照·' + methods[ref.label] + '净值（元）', '累计差额（元）',
-    '所选回撤（%）', '对照回撤（%）'].join(',')
-  const rows = [header, '期初,300000.00,300000.00,0.00,0.0000,0.0000']
+    '所选回撤（%）', '对照回撤（%）', '所选距前高（元）', '对照距前高（元）'].join(',')
+  const rows = [header, '期初,300000.00,300000.00,0.00,0.0000,0.0000,0.00,0.00']
   let peak = 300000, high = peak
   dates.forEach((day, i) => {
     const a = x.curve[i], b = ref.curve[i]
     peak = Math.max(peak, a)
     high = Math.max(high, b)
     rows.push([day, a.toFixed(2), b.toFixed(2), (a-b).toFixed(2),
-      (100*(1-a/peak)).toFixed(4), (100*(1-b/high)).toFixed(4)].join(','))
+      (100*(1-a/peak)).toFixed(4), (100*(1-b/high)).toFixed(4), (peak-a).toFixed(2), (high-b).toFixed(2)].join(','))
   })
   return '\uFEFF' + rows.join('\r\n') + '\r\n'
 }

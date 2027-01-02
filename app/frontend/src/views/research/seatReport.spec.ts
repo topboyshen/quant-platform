@@ -1,6 +1,6 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
-import { compare, methodKeys, outcomes, seatCsv, seatReport, validateSeats, type SeatReport, type SeatTrial } from './seatReport'
+import { cashFall, compare, methodKeys, outcomes, seatCsv, seatReport, validateSeats, type SeatReport, type SeatTrial } from './seatReport'
 import type { EtfReport } from './etfReport'
 import type { Catalog } from './resultLibrary'
 import SeatStudy from './SeatStudy.vue'
@@ -61,12 +61,19 @@ it('rejects inconsistent costs, orders, labels, attributions, drawdowns and anch
   expect(() => validateSeats(doc, hash, anchor)).toThrow()
 })
 
+it('separates the largest yuan loss from the loss during the worst percentage decline', () => {
+  expect(cashFall([270000, 500000, 460000.01])).toEqual({ amount: 39999.99, peak: 1, low: 2 })
+  expect(cashFall([270000, 300100])).toEqual({ amount: 30000, peak: -1, low: 0 })
+  const ref = group()[1].result
+  const higherPeak = { ...ref, curve: [285000, 500000, 460000], dd: .08, drop: 40000, net: 160000 }
+  expect(compare(higherPeak, ref)).toMatchObject({ both: true, lessCashLoss: false })
+})
+
 it('requires both strict improvements and compares each trial to its own cost and capital case', () => {
   const report = fixture()
   const ref = report.books.base.standard[1].result
   expect(compare({ ...ref, net: 101 }, ref).both).toBe(false)
   expect(compare({ ...ref, dd: .09 }, ref).both).toBe(false)
-  expect(compare({ ...ref, dd: .09, net: 101, drop: 30001 }, ref)).toMatchObject({ both: true, lessCashLoss: false })
   const r = report.books.etf21.slip[2].result
   Object.assign(r, { dd: .05, net: 120, drop: 15000, curve: [285000, 300120] })
   const tests = outcomes(report, 'wait', 'rank')
@@ -74,7 +81,7 @@ it('requires both strict improvements and compares each trial to its own cost an
   expect(tests.filter(x => x.both)).toEqual([{ book: 'etf21', cost: 'slip', net: 20, dd: -5, drop: -15000, both: true, lessCashLoss: true }])
   const csv = seatCsv(dates, r, ref)
   expect(csv).toContain('对照·只排序')
-  expect(csv).toContain('2025-12-31,285000.00,270000.00,15000.00,5.0000,10.0000')
+  expect(csv).toContain('2025-12-31,285000.00,270000.00,15000.00,5.0000,10.0000,15000.00,30000.00')
   expect(csv).toContain('2026-01-05,300120.00,300100.00,20.00,0.0000,0.0000')
 })
 
