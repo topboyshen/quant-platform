@@ -17,6 +17,7 @@
 | [全成本](FULL-COST.md) | 扣除交易成本、现金开支和时间折价后还剩多少 | [逐日核账](FULL-COST-GUIDE.md) |
 | 30 万元组合 | 同样 30 万元，留现金、增加个股或增加 ETF 预算会怎样，退出受阻影响了哪些交易 | [资金分配和退出核账](../app/deploy/RESEARCH-LIBRARY.md#资金分配和退出核账) |
 | [ETF 大行情与利润回吐](etf_capture/PROTOCOL.md) | 同样的持仓上限下，哪些行情没抓住，转弱后卖出能否多留下利润 | [逐日复算](etf_capture/README.md) |
+| [ETF 席位竞争与换仓](etf_seats/PROTOCOL.md) | 先按强度排序、等自然到期或提前卖出，哪种能同时增加净收益并降低回撤 | [逐日复算](etf_seats/README.md) |
 
 ## 趋势研究
 
