@@ -74,8 +74,9 @@ The [Makefile](../Makefile) uses `.venv/bin/python` when available. Set `PYTHON`
 | `make verify` | Reproduce the [development review cases](deploy/DEVELOPMENT-REVIEW-2026-12-25.md) with synthetic inputs. Redirect stdout to retain the JSON report. |
 | `make backend` | Run the regular backend tests. |
 | `make assets` | Run repository checks for documentation, locks, deployment, recovery and frontend contracts. |
+| `make reports` | Run the synthetic reader, account ledger and [report publisher](deploy/RESEARCH-LIBRARY.md) tests. No private reports are needed. |
 | `make frontend` | Run lint, Vitest, acceptance helper tests and a Vite build. |
-| `make check` | Run backend, assets and frontend. |
+| `make check` | Run backend, assets, reports and frontend. |
 
 The [local runner](../tools/test_backend.py) clears inherited `QP_*`, `PG*` and `PYTEST_*` variables. It creates a fresh local cluster for each suite and stops it when pytest exits. Without Make, run `python tools/test_backend.py backend` or `python tools/test_backend.py assets` in the activated environment. To run individual files or cases, supply pytest selectors relative to `app/backend`.
 

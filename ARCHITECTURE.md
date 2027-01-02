@@ -12,7 +12,7 @@ The [legacy freeze](app/deploy/FREEZE-BASELINE-2026-11-24.md) began on 2026-11-2
 |---|---|
 | [Backend](app/backend/) and [frontend](app/frontend/) | FastAPI, SQLAlchemy, Alembic, Vue 3 and TypeScript. Active service development belongs here. |
 | [Deployment](app/deploy/README.md) | Service definitions, release scripts, runbooks and dated records. |
-| [Research](research/README.md) | Phase 2–5 scripts loaded by the application, historical results, source systems and examples. Preserve the dated paths used by the validation code. |
+| [Research](research/README.md) | Offline account and ETF comparisons, thirteen trend studies, historical results and imported sources. Only the four dated phase 2–5 script directories ship with the service. |
 | [market-data](market-data/), [ops](ops/) and [web](web/) | Imported data collectors, operational tooling and historical web applications. |
 | [signals](signals/), [execution](execution/) and [reports](reports/) | Imported applications and snapshots. The active signal code is [app/backend/qp/signals](app/backend/qp/signals/). |
 | [Import inventory](docs/imports.md) and [archive](archive/README.md) | Original paths, source revisions, import methods and [retirement criteria](app/deploy/DECOMMISSION-ROADMAP.md). |
@@ -154,13 +154,41 @@ ETF 20d/5d shadow + C13 rotation
 
 The [freeze job](app/backend/qp/research/natural/) records scheduled inputs and their provenance. The [dual-engine reader](app/backend/qp/research/dualengine/) can reconcile C3 and C13 against a frozen dataset on request. There is no observation-day counter, scheduled review or release wait. The [rule shadow](app/backend/qp/signals/rule_shadow.py) still collects signal events and measures outcomes at their actual maturities.
 
+### 3.5 Qlib and stock candidates
+
+An upstream check records the source date. A separate host updater maintains the local Qlib tree. Check the last trading day in that tree independently of the release tag, which can be a later publication date.
+
+```
+local Qlib tree → qp-market-read.service
+  ├─ on success → market.ingest_legacy → Qlib catalog and market summary → market.health
+  └─ on success → qp-decision-stocks.service → stock rankings and same-day archive
+```
+
+The [market reader](app/deploy/systemd/qp-market-read.service) and its [stock drop-in](app/deploy/systemd/qp-market-read-decision.conf) start two independent consumers. Health runs on its own timer. Compare the dates and receipts for both consumers. A delayed generation can refresh rankings, but only a valid same-day close can create a [daily record](app/deploy/RESEARCH-LIBRARY.md#启用和核验私有日线档案). See the [full-release and incremental reader](app/deploy/QLIB-RELEASE-DECISION-2027-01-01.md).
+
+### 3.6 Simulated account and historical reports
+
+The [daily decision and ledger readers](app/deploy/RESEARCH-LIBRARY.md#30-万元共用账户) share one simulated cash balance. The [historical comparisons](research/README.md#30-万元组合与-etf-研究) use frozen inputs and independent balances. The [publisher](app/deploy/bin/qp-research-library) checks the allocation, ETF exit and seat reports in that order. The [portfolio view](app/frontend/src/views/research/PortfolioReport.vue) selects a report from a private catalog. Switching comparisons writes nothing to the account.
+
 ## 4. Production daily timeline (scheduled, CST)
+
+Times are Shanghai time. Each unit defines its own days of the week. The signal acceptance check runs Monday through Friday and skips confirmed market holidays. A holiday skip is separate from a successful trading-day evaluation.
 
 | Time | Unit | Effect |
 |---|---|---|
 | 03:50 | `qp-backup.timer` | pg_dump, 14-day retention |
+| 04:10 | `qp-release-prune.timer` | release retention |
 | 04:15 | `qp-unraid-publish.timer` (host-managed) | publish the daily dump and verification files locally for Unraid to pull |
 | 04:30 | [`qp-restore-drill.timer`](app/deploy/systemd/qp-restore-drill.timer) | quarter start only, local recovery drill on an isolated cluster |
+| 04:45 | `qp-research-weekly-publish.timer` (host-managed) | Sunday only, prepare the local research export for a separate pull |
+| 06:30 | `qp-market-calendar.timer` | trading calendar |
+| 06:40 / 23:20 | `qp-market-qlib_check.timer` | compare upstream Qlib dates |
+| 06:45 / 17:00 / 23:25 | `qp-market-read.timer` | read the local tree and start the [two consumers](#35-qlib-and-stock-candidates) on success |
+| 06:55 / 09:05 / 13:05 / 19:05 | `qp-market-sources.timer` | source availability |
+| 07:00 / 17:15 / 23:45 | `qp-market-compare.timer` | compare market sources |
+| 07:05 / 17:20 / 23:50 | `qp-market-health.timer` | check freshness and reconcile alerts |
+| 08:30 | `qp-market-cninfo.timer` | CNINFO announcement count |
+| 08:30 | `qp-signals-attribution.timer` | Monday only, weekly attribution |
 | 09:40 / 16:40 | `qp-research-ledger.timer` | research ledger import |
 | 15:30 | `qp-signals-eod.timer` | EOD decisions |
 | 15:36 | `qp-signals-shadow-record.timer` | shadow record |
@@ -178,12 +206,16 @@ The [freeze job](app/backend/qp/research/natural/) records scheduled inputs and 
 | 16:45 | `qp-research-phase2.timer` | phase 2 import |
 | 16:45 / 17:15 | `qp-etf-score-daily.timer` | [Host-managed 20d/5d score producer](app/deploy/README.md#etf-评分更新) under `/opt/qp-score/` |
 | 16:55 / 17:25 | [`qp-research-etf-score.timer`](app/deploy/systemd/qp-research-etf-score.timer) | score import |
-| 17:30–17:50 | research backtests/AI/projects | read-only imports |
+| 17:10 | `qp-market-instruments.timer` | weekday instrument names |
+| 17:30 | `qp-research-backtests.timer` | import historical backtests |
+| 17:40 | `qp-research-ai.timer` | import existing AI records |
 | 17:40 | `qp-research-etf-shadow.timer` | ETF research report |
+| 17:50 | `qp-research-projects.timer` | import research projects |
 | 17:50 | `qp-signals-acceptance.timer` | independent data quality and delivery checks |
 | 18:10 | `qp-research-compare.timer` | business and R10 notification checks, daily |
 | 18:15 | `qp-research-freeze-daily.timer` | freeze inputs with scheduler evidence on open weekdays |
 
+Recurring services have separate schedules for [collection](app/deploy/systemd/qp-collect.timer), [notifications](app/deploy/systemd/qp-notify.timer), [health checks](app/deploy/systemd/qp-healthcheck.timer) and [Telegram route checks](app/deploy/systemd/qp-telegram-egress.timer).
 Retries use the slots configured for each timer. Check `ops.job_run` for
 application jobs and the systemd journal for the external scorer.
 

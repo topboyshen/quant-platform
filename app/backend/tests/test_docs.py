@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -41,6 +42,8 @@ def test_architecture_keeps_the_daily_chain():
             documented.setdefault(match[1], []).extend(times)
 
     # Protect the key handoffs even if a row or an entire timer disappears.
+    assert documented["qp-market-read.timer"] == ["06:45", "17:00", "23:25"]
+    assert documented["qp-market-health.timer"] == ["07:05", "17:20", "23:50"]
     assert documented["qp-signals-eod.timer"] == ["15:30"]
     assert documented["qp-signals-chain-snapshot.timer"] == ["15:55"]
     assert documented["qp-etf-score-daily.timer"] == ["16:45", "17:15"]
@@ -48,10 +51,17 @@ def test_architecture_keeps_the_daily_chain():
     assert documented["qp-research-etf-shadow.timer"] == ["17:40"]
     assert documented["qp-signals-acceptance.timer"] == ["17:50"]
 
+    units = root() / "app/deploy/systemd"
+    host = {"qp-unraid-publish.timer", "qp-research-weekly-publish.timer", "qp-etf-score-daily.timer"}
+    # Recurring schedules use ranges and intervals. Link their definitions directly.
+    linked = {path.name for path, _ in _local_links(root() / "ARCHITECTURE.md") if path.parent == units}
+    packaged = {path.name for path in units.glob("*.timer")}
+    assert host <= documented.keys()
+    assert not (packaged - documented.keys() - linked)
     for timer, times in documented.items():
-        if timer in {"qp-unraid-publish.timer", "qp-etf-score-daily.timer"}:
-            continue  # Host-managed, outside the application release.
-        definition = (root() / "app/deploy/systemd" / timer).read_text(encoding="utf-8")
+        if timer in host:
+            continue
+        definition = (units / timer).read_text(encoding="utf-8")
         slots = re.findall(r"^OnCalendar=.*? (\d\d:\d\d):00 Asia/Shanghai$", definition, re.M)
         assert sorted(times) == sorted(slots), timer
 
@@ -81,6 +91,22 @@ def test_m9_archive_does_not_hide_failures():
 
 # Limit link checks to maintained project guides. Imported READMEs and dated
 # receipts may refer to their original checkouts or host-only evidence.
+STAGES = (
+    "trend",
+    "industry",
+    "leaders",
+    "persistence",
+    "rotation",
+    "restart",
+    "precursor",
+    "relay",
+    "horizon",
+    "capture",
+    "rebound",
+    "patience",
+    "competition",
+)
+
 GUIDES = (
     "README.md",
     "README.zh-CN.md",
@@ -88,6 +114,8 @@ GUIDES = (
     "app/README.md",
     "app/deploy/README.md",
     "app/deploy/RELEASE-SCOPE.md",
+    "app/deploy/RESEARCH-LIBRARY.md",
+    "app/deploy/QLIB-RELEASE-DECISION-2027-01-01.md",
     "app/deploy/M7-FRONTEND-RUNBOOK.md",
     "app/deploy/ETF-510050-RECOVERY-2026-12-03.md",
     "app/deploy/ETF-CORPORATE-ACTION-REHEARSAL-2026-12-06.md",
@@ -97,35 +125,17 @@ GUIDES = (
     "research/RETURN-SOURCES-GUIDE.md",
     "research/FULL-COST.md",
     "research/FULL-COST-GUIDE.md",
-    "research/TREND.md",
-    "research/TREND-GUIDE.md",
-    "research/INDUSTRY.md",
-    "research/INDUSTRY-GUIDE.md",
-    "research/LEADERS.md",
-    "research/LEADERS-GUIDE.md",
-    "research/PERSISTENCE.md",
-    "research/PERSISTENCE-GUIDE.md",
-    "research/ROTATION.md",
-    "research/ROTATION-GUIDE.md",
-    "research/RESTART.md",
-    "research/RESTART-GUIDE.md",
-    "research/PRECURSOR.md",
-    "research/PRECURSOR-GUIDE.md",
-    "research/RELAY.md",
-    "research/RELAY-GUIDE.md",
-    "research/HORIZON.md",
-    "research/HORIZON-GUIDE.md",
-    "research/CAPTURE.md",
-    "research/CAPTURE-GUIDE.md",
-    "research/REBOUND.md",
-    "research/REBOUND-GUIDE.md",
-    "research/PATIENCE.md",
-    "research/PATIENCE-GUIDE.md",
-    "research/COMPETITION.md",
-    "research/COMPETITION-GUIDE.md",
+    "research/ATTRIBUTION.md",
+    *(f"research/{stage.upper()}{suffix}.md" for stage in STAGES for suffix in ("", "-GUIDE")),
+    "research/etf_capture/README.md",
+    "research/etf_capture/PROTOCOL.md",
+    "research/etf_capture/NOTES.md",
+    "research/etf_seats/README.md",
+    "research/etf_seats/PROTOCOL.md",
     "docs/imports.md",
     "docs/history/releases-2026-11-24-to-12-25.md",
     "docs/history/changes-2026-12-25-to-12-31.md",
+    "docs/history/changes-2027-01-01-to-01-02.md",
 )
 
 
@@ -165,6 +175,27 @@ def test_research_index_covers_documented_projects():
     assert not (projects - linked)
 
 
+def test_research_stage_links_follow_the_web_directory():
+    pages = root() / "app/frontend/src/views/research/reportPages.json"
+    studies = json.loads(pages.read_text(encoding="utf-8"))["studies"]
+    assert tuple(studies) == STAGES
+    index = (root() / "research/README.md").read_text(encoding="utf-8")
+    rows = [line for line in index.splitlines() if re.match(r"^\| \d{2} \|", line)]
+    assert len(rows) == len(studies)
+    for number, (stage, row) in enumerate(zip(studies, rows, strict=True), start=1):
+        assert row.startswith(f"| {number:02d} |")
+        assert f"[{studies[stage]['label']}]({stage.upper()}.md)" in row
+        assert f"({stage.upper()}-GUIDE.md)" in row
+
+
+def test_project_history_is_linked_and_checked():
+    directory = root() / "docs/history"
+    linked = {path for path, _ in _local_links(root() / "README.zh-CN.md")}
+    for path in directory.glob("*.md"):
+        assert path in linked
+        assert path.relative_to(root()).as_posix() in GUIDES
+
+
 def test_imported_documentation_uses_shared_images():
     directory = root() / "execution/quantdinger"
     shared = root() / "signals/trading-radar/QuantDinger/docs/screenshots"
@@ -181,7 +212,10 @@ def test_imported_documentation_uses_shared_images():
 def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
     # Check only the repository rules, without requiring a Git checkout or
     # inheriting a developer's global ignore file.
-    (tmp_path / ".gitignore").write_bytes((root() / ".gitignore").read_bytes())
+    for relative in (".gitignore", "signals/signal-bus/.gitignore"):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((root() / relative).read_bytes())
     env = {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
     ignored = {
@@ -207,28 +241,43 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
         "full-cost-actions.json",
         "full-cost-report.html",
         "observer-example.json",
+        "project-20270102-1354/checks/account.json",
+        "Quant-Platform-研究资料-20270102.zip",
+        "项目总览.html",
+        "项目总览.pdf",
+        "signals/signal-bus/docs/private-note.md",
+        "signals/signal-bus/docs/receipts.json",
+        "recovery-and-exits-20270102/study/allocation.json",
+        "etf-capture-20270102/inputs/recent.base.ledger.csv",
+        "etf-seats-20270102/replay/base.standard.wait.tickets.csv",
+        "preview-reports/competition.pdf",
+        "inputs/recent.etf30.daily.csv",
+        "inputs/allocation.json",
+        "replay/base.standard.fixed.legs.csv",
+        "library.json",
+        "allocation.json",
+        "etf.json",
+        "seats.json",
+        "ETF席位竞争与换仓复算包.zip",
+        "ETF大行情与利润回吐复算包.zip.sha256",
+        "30万元组合结果.html",
+        "30万元组合对照与退出试算.xlsx",
+        "ETF大行情与利润回吐.html",
+        "ETF席位竞争与换仓.html",
     }
     tracked = {
         "app/deploy/qp.env.example",
+        "signals/signal-bus/docs/RUN_TESTS.md",
         "web/workbench/index.html",
         "app/frontend/src/main.ts",
         "app/frontend/src/views/research/reportPages.json",
+        "app/frontend/src/views/research/SeatStudy.vue",
+        "app/deploy/tests/fixtures/seats.json",
+        "app/deploy/tests/fixtures/replay/ledger.csv",
+        "research/etf_capture/engine.py",
+        "research/etf_seats/PROTOCOL.md",
     }
-    for name in (
-        "trend",
-        "industry",
-        "leaders",
-        "persistence",
-        "rotation",
-        "restart",
-        "precursor",
-        "relay",
-        "horizon",
-        "capture",
-        "rebound",
-        "patience",
-        "competition",
-    ):
+    for name in STAGES:
         ignored.update(
             {
                 f".ashare-{name}/private-input/day.csv",
@@ -248,12 +297,12 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
             }
         )
     result = subprocess.run(
-        ["git", "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "--stdin"],
+        ["git", "-c", "core.excludesFile=/dev/null", "check-ignore", "--no-index", "--stdin", "-z"],
         cwd=tmp_path,
         env=env,
-        input="\n".join(sorted(ignored | tracked)) + "\n",
+        input="\0".join(sorted(ignored | tracked)) + "\0",
         text=True,
         capture_output=True,
         check=True,
     )
-    assert set(result.stdout.splitlines()) == ignored
+    assert set(result.stdout.removesuffix("\0").split("\0")) == ignored

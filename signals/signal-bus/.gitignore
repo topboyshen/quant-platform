@@ -45,6 +45,7 @@ systemd/astock-research-seal.service.d/*
 !systemd/research-chain-alert-post.service
 !systemd/research-chain-alert-post.timer
 !docs/
+!docs/RUN_TESTS.md
 !docs/RESEARCH_CHAIN_ALERT_WIRING.md
 !docs/RESEARCH_PROTOCOL_V2.md
 !tests/test_research_relay_digest.py

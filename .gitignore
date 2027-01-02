@@ -44,6 +44,29 @@ ashare-*.html
 trend-expenses*.csv
 trend-roster*.json
 
+# Local shared-account and ETF deliveries (keep the source under research/)
+/project-20??????-????/
+/Quant-Platform-研究资料-20??????.zip
+/项目总览.html
+/项目总览.pdf
+/recovery-and-exits-20??????/
+/etf-capture-20??????/
+/etf-seats-20??????/
+/preview-reports/
+/inputs/recent.*.csv
+/inputs/allocation.json
+/replay/
+/library.json
+/allocation.json
+/etf.json
+/seats.json
+*复算包.zip
+*复算包.zip.sha256
+30万元组合结果.html
+30万元组合对照与退出试算.xlsx
+ETF大行情与利润回吐.html
+ETF席位竞争与换仓.html
+
 # Python environments, builds and test caches
 .venv/
 venv/
