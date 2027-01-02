@@ -3,13 +3,14 @@ import { computed, ref, watch } from 'vue'
 import { money, pct, type Scenario } from './resultLibrary'
 
 type Curve = Pick<Scenario, 'start' | 'end' | 'curve' | 'peak' | 'trough' | 'recovery' | 'drop'>
-const props = defineProps<{ dates: string[]; account: Curve }>()
+const props = defineProps<{ dates: string[]; account: Curve; baseline?: number[] }>()
 const last = computed(() => props.dates.length - 1)
 const index = ref(last.value)
 watch(() => props.account, () => { index.value = last.value })
 const points = computed(() => {
   const values = props.account.curve
-  const lo = Math.min(300000, ...values), hi = Math.max(300000, ...values)
+  const base = props.baseline ?? []
+  const lo = Math.min(300000, ...values, ...base), hi = Math.max(300000, ...values, ...base)
   const pad = Math.max(1000, (hi - lo) * .06)
   const y = (v: number) => 200 * (hi + pad - v) / (hi - lo + 2 * pad)
   let high = 300000
@@ -18,8 +19,9 @@ const points = computed(() => {
     return { x: (i + 1) / values.length * 1000, y: y(v), dd: 1 - v / high }
   })
   const path = 'M0,' + y(300000) + line.map(p => 'L' + p.x.toFixed(2) + ',' + p.y.toFixed(2)).join('')
+  const fixed = 'M0,' + y(300000) + base.map((v,i) => 'L' + line[i].x.toFixed(2) + ',' + y(v).toFixed(2)).join('')
   const at = (day: string) => (props.dates.indexOf(day) + 1) / values.length * 1000
-  return { line, path, origin: y(300000), peak: at(props.account.peak), trough: at(props.account.trough), hi, lo }
+  return { line, path, fixed, origin: y(300000), peak: at(props.account.peak), trough: at(props.account.trough), hi, lo }
 })
 const active = computed(() => points.value.line[index.value])
 function inspect(e: PointerEvent) {
@@ -36,6 +38,7 @@ function inspect(e: PointerEvent) {
     <div class="legend">
       <b>{{ dates[index] }}</b>
       <span>净值 <b>{{ money(account.curve[index]) }} 元</b></span>
+      <span v-if="baseline">固定 20 日 <b>{{ money(baseline[index]) }} 元</b></span>
       <span>距前高 <b>{{ pct(active.dd) }}</b></span>
     </div>
     <div class="chart">
@@ -44,13 +47,14 @@ function inspect(e: PointerEvent) {
            @pointerdown="inspect" @pointermove="inspect">
         <rect :x="points.peak" y="0" :width="points.trough - points.peak" height="200" fill="#f9e5c9" />
         <path :d="'M0,' + points.origin + 'H1000'" stroke="#8298ad" stroke-dasharray="5 4" vector-effect="non-scaling-stroke" />
+        <path v-if="baseline" :d="points.fixed" fill="none" stroke="#615386" stroke-dasharray="6 4" stroke-width="1.8" vector-effect="non-scaling-stroke" />
         <path :d="points.path" fill="none" stroke="#067169" stroke-width="2" vector-effect="non-scaling-stroke" />
         <line :x1="active.x" :x2="active.x" y1="0" y2="200" stroke="#284a64" vector-effect="non-scaling-stroke" />
       </svg>
       <div class="scale"><span>{{ (points.hi / 10000).toFixed(1) }} 万</span><span>{{ (points.lo / 10000).toFixed(1) }} 万</span></div>
     </div>
     <input :key="last" v-model.number="index" aria-label="逐日核对净值" type="range" min="0" :max="last" :aria-valuetext="dates[index] + ' ' + money(account.curve[index]) + ' 元'">
-    <div class="pub-row pub-caption"><span>{{ account.start }}</span><span>虚线为初始 30 万元</span><span>{{ account.end }}</span></div>
+    <div class="pub-row pub-caption"><span>{{ account.start }}</span><span v-if="baseline">绿实线为所选方案，紫虚线为固定 20 日</span><span v-else>虚线为初始 30 万元</span><span>{{ account.end }}</span></div>
     <p v-if="account.drop > 0">最大回撤从 {{ account.peak }} 到 {{ account.trough }}，峰谷减少 <b>{{ money(account.drop) }} 元</b>。{{ account.recovery ? account.recovery + ' 回到前高。' : '期末尚未回到前高。' }}</p>
     <p v-else>此段历史的每日净值均未低于前高。</p>
   </section>

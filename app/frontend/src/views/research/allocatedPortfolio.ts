@@ -50,7 +50,7 @@ export interface AllocationReport {
 const titled = (s: string) => typeof s === 'string' && !!s.trim()
 const sameAmount = (x: number, y: number) => Math.abs(x - y) < .005
 
-function checkCase(s: CostCase, dates: string[]) {
+export function checkCase(s: CostCase, dates: string[]) {
   ensure([s.trades_etf, s.trades_stock].every(n => Number.isSafeInteger(n) && n >= 0), '交易笔数')
   ensure([s.gross, s.stock_gain, s.etf_gain, s.net].every(Number.isFinite)
     && [s.frictions, s.overhead, s.time_cost, s.dd, s.drop].every(v => Number.isFinite(v) && v >= 0), '盈亏和费用')

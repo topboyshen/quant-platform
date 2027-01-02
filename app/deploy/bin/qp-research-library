@@ -828,6 +828,225 @@ def allocation(config, dest):
     return save(dest, "allocation.json", doc)
 
 
+def etf_fields(row, counts="", amounts=""):
+    require(
+        type(row) is dict and set(row) == set((counts + " " + amounts).split()),
+        "ETF field list",
+    )
+    require(
+        all(type(row[k]) is int and row[k] >= 0 for k in counts.split()), "ETF counts"
+    )
+    require(
+        all(
+            type(row[k]) in (int, float) and math.isfinite(row[k])
+            for k in amounts.split()
+        ),
+        "ETF amounts",
+    )
+
+
+def etf_waves(waves, sessions):
+    require(type(waves) is list and len(waves) == 3, "ETF threshold list")
+    prior = None
+    for item, threshold in zip(waves, (8, 10, 15), strict=True):
+        require(
+            set(item) == {"threshold", "windows", "signals"}
+            and item["threshold"] == threshold,
+            "ETF threshold",
+        )
+        windows = item["windows"]
+        require(type(windows) is list and len(windows) == 20, "ETF alignments")
+        for i, r in enumerate(windows):
+            counts = "total big full partial denied silent"
+            if r["big"]:
+                etf_fields(r, counts, "capture neutral")
+            else:
+                require(r["capture"] is r["neutral"] is None, "ETF empty denominator")
+                etf_fields(
+                    {k: v for k, v in r.items() if k not in ("capture", "neutral")},
+                    counts,
+                )
+            require(
+                r["total"] == (sessions - i) // 20 * 40
+                and r["total"]
+                >= r["big"]
+                == r["full"] + r["partial"] + r["denied"] + r["silent"],
+                "ETF window counts",
+            )
+            if prior:
+                require(prior["windows"][i]["big"] >= r["big"], "ETF threshold order")
+        s = item["signals"]
+        etf_fields(s, "total mature big bought slots cash", "net")
+        require(
+            s["total"]
+            >= s["mature"]
+            >= s["big"]
+            == s["bought"] + s["slots"] + s["cash"]
+            and (s["bought"] or s["net"] == 0),
+            "ETF signal counts",
+        )
+        if prior:
+            last = prior["signals"]
+            require(
+                all(last[k] == s[k] for k in ("total", "mature"))
+                and all(last[k] >= s[k] for k in ("bought", "slots", "cash")),
+                "ETF signal threshold",
+            )
+        prior = item
+
+
+def etf_profits(p, signals, base):
+    require(
+        set(p) == {"all", "turn", "groups", "open", "marked"}
+        and set(p["groups"]) == {"big", "faded", "other"},
+        "ETF profit fields",
+    )
+    etf_fields({k: p[k] for k in ("open", "marked")}, "open", "marked")
+    counts = "n positive reversed"
+    amounts = "peak kept back loss net"
+    groups = p["groups"]
+    totals = p["all"]
+    for r in (totals, *groups.values()):
+        etf_fields(r, counts, amounts)
+        require(
+            r["n"] >= r["positive"] >= r["reversed"]
+            and min(r["kept"], r["back"]) >= 0 >= r["loss"],
+            "ETF profit counts",
+        )
+        match(r["peak"], r["kept"] + r["back"], "retention", "ETF", 0.011)
+        match(r["net"], r["kept"] + r["loss"], "closed", "ETF", 0.011)
+    for key in totals:
+        match(
+            totals[key], sum(r[key] for r in groups.values()), key, "ETF split", 0.021
+        )
+    turn = p["turn"]
+    etf_fields(turn, "n better worse", "peak signal next final difference")
+    require(
+        totals["positive"] >= turn["n"] >= turn["better"] + turn["worse"]
+        and turn["peak"] >= max(0, turn["signal"]),
+        "ETF confirmation",
+    )
+    match(turn["next"] - turn["final"], turn["difference"], "turn", "ETF", 0.011)
+    require(
+        totals["n"] == base["result"]["trades_etf"]
+        and p["open"] + totals["n"] == base["info"]["buys"]
+        and groups["big"]["n"] == signals["bought"]
+        and groups["big"]["net"] == signals["net"],
+        "ETF reconciliation",
+    )
+    match(
+        totals["net"] + p["marked"], base["result"]["etf_gain"], "marked", "ETF", 0.011
+    )
+
+
+def etf_trials(trials, dates, book, anchor):
+    require(set(trials) == {"standard", "slip", "delay"}, "ETF costs")
+    for group in trials.values():
+        rules = ("fixed", "weak", "trail", "extend", "combined")
+        require(type(group) is list and len(group) == len(rules), "ETF trial set")
+        for test, key in zip(group, rules, strict=True):
+            require(set(test) == {"result", "info", "impact"}, "ETF trial fields")
+            row, info, m = test["result"], test["info"], test["impact"]
+            require(row["label"] == key, "ETF rule")
+            allocation_case(row, dates, precise=True)
+            require(
+                row["overhead"] == anchor["overhead"]
+                and row["time_cost"] == anchor["time_cost"]
+                and (book == "base" or row["stock_gain"] == row["trades_stock"] == 0),
+                "ETF account",
+            )
+            etf_fields(info, "buys extended signals", "reserve top")
+            require(
+                info["buys"] >= row["trades_etf"] >= info["signals"]
+                and info["buys"] >= info["extended"]
+                and info["reserve"] <= row["net"]
+                and info["buys"] - row["trades_etf"] <= 3,
+                "ETF exits",
+            )
+            if key in ("fixed", "weak", "trail"):
+                require(not info["extended"], "ETF unexpected extension")
+            etf_fields(m, "added displaced", "common added_net displaced_net")
+            require(
+                info["buys"] - m["added"]
+                == group[0]["info"]["buys"] - m["displaced"]
+                >= 0
+                and (m["added"] or not m["added_net"])
+                and (m["displaced"] or not m["displaced_net"]),
+                "ETF replacement counts",
+            )
+            match(
+                row["etf_gain"] - group[0]["result"]["etf_gain"],
+                m["common"] + m["added_net"] - m["displaced_net"],
+                "replacement",
+                "ETF",
+                0.016,
+            )
+            if key == "fixed":
+                require(not info["signals"] and not any(m.values()), "ETF fixed exits")
+    baseline = trials["standard"][0]["result"]
+    require(
+        trials["delay"][0] == trials["standard"][0]
+        and baseline["curve"] == anchor["curve"]
+        and all(
+            baseline[k] == anchor[k] for k in ("trades_stock", "trades_etf", "net")
+        ),
+        "ETF allocation baseline",
+    )
+    for k in ("gross", "frictions", "etf_gain", "stock_gain"):
+        match(baseline[k], anchor[k], k, "ETF baseline", 0.005001)
+
+
+def etf_report(config, dest, reference):
+    """Never publish source signals, positions, trades or inputs with the study."""
+    path = Path(config["etf"])
+    require(
+        path.is_absolute()
+        and path.is_file()
+        and not path.is_symlink()
+        and path.stat().st_size <= 4000000,
+        "ETF path",
+    )
+    raw = path.read_bytes()
+    require(digest(raw) == config["etfSha256"], "ETF checksum")
+    doc = json.loads(raw)
+    original = (dest / "allocation.json").read_bytes()
+    require(
+        set(doc) == {"version", "reference", "dates", "eligible", "books"}
+        and type(doc["version"]) is int
+        and doc["version"] == 1
+        and doc["reference"] == reference == digest(original),
+        "ETF source",
+    )
+    reference_doc = json.loads(original)
+    recent = reference_doc["periods"][0]
+    require(
+        reference_doc["version"] == 2
+        and doc["dates"] == recent["dates"]
+        and doc["eligible"] in doc["dates"],
+        "ETF period",
+    )
+    n = len(doc["dates"]) - doc["dates"].index(doc["eligible"])
+    require(n >= 39 and set(doc["books"]) == {"base", "etf21", "etf30"}, "ETF sample")
+    for name, b in doc["books"].items():
+        require(set(b) == {"waves", "profits", "trials"}, "ETF fields")
+        anchor = (
+            recent["scenarios"][0] if name == "base" else recent["comparison"][name][0]
+        )
+        etf_waves(b["waves"], n)
+        etf_trials(b["trials"], doc["dates"], name, anchor)
+        etf_profits(b["profits"], b["waves"][1]["signals"], b["trials"]["standard"][0])
+        for a, w in zip(doc["books"]["base"]["waves"], b["waves"], strict=True):
+            require(
+                [r["big"] for r in a["windows"]] == [r["big"] for r in w["windows"]]
+                and all(
+                    a["signals"][k] == w["signals"][k]
+                    for k in ("total", "mature", "big")
+                ),
+                "ETF common opportunities",
+            )
+    return save(dest, "etf.json", doc)
+
+
 def build(config, dest):
     stages = []
     for slug, item in zip(STAGES, config["stages"], strict=True):
@@ -890,6 +1109,12 @@ def build(config, dest):
     extra = {}
     if "allocation" in config or "allocationSha256" in config:
         extra["allocation"] = allocation(config, dest)
+    if "etf" in config or "etfSha256" in config:
+        require(
+            "allocation" in extra and {"etf", "etfSha256"} <= config.keys(),
+            "ETF config",
+        )
+        extra["etf"] = etf_report(config, dest, extra["allocation"])
     save(
         dest,
         "catalog.json",
