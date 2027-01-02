@@ -29,7 +29,7 @@ defineProps<{ summary: AccountSummary; warning: string; showCash?: boolean }>()
       <span v-else-if="!summary.holdings.length">暂无持仓</span>
       <router-link class="expense-link" to="/research/ledger#expenses">扣除个人开支后还剩多少？ →</router-link>
     </div>
-    <small>{{ summary.quoteType }} {{ summary.marks?.basis_day }} · 账本时间 {{ summary.ledger.as_of.slice(0, 19).replace('T', ' ') }}（北京）<span v-if="summary.holdings.some(h => h.r.reference_basis === 'qfq')"> · 含前复权参考价</span></small>
+    <small>前瞻模拟 · 仅统计定时信号，不含历史回测。{{ summary.quoteType }} {{ summary.marks?.basis_day }} · 账本时间 {{ summary.ledger.as_of.slice(0, 19).replace('T', ' ') }}（北京）<span v-if="summary.holdings.some(h => h.r.reference_basis === 'qfq')"> · 含前复权参考价</span></small>
   </section>
 </template>
 

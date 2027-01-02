@@ -148,3 +148,21 @@ def test_briefing_names_verified_block_reasons_and_cautions_about_one_simulation
     assert "成长类标的" not in message
     assert "模拟盈利 0 条，模拟亏损 1 条" in message
     assert "目前只有 1 条可用样本，暂时无法评价整体风控效果" in message
+
+
+def test_weekly_shows_three_clocks_without_mixing_historical_and_forward_returns(payload):
+    payload["freshness"] = {
+        "latest_allowed_evaluation_date": "2026-12-31",
+        "latest_matured_exit_date": "2026-11-13",
+        "data_through": "2026-12-31",
+        "baseline_collection": "stopped",
+        "horizon": 20,
+        "status": "fresh",
+    }
+    message = _render(payload)
+    assert "最新评估日 2026-12-31" in message
+    assert "T+20 成熟样本截止日 2026-11-13" in message
+    assert "基线不再采集" in message
+    assert "滞后" not in message and "历史归因结果截至 2026-12-31" not in message
+    payload["freshness"]["status"] = "stale"
+    assert "采集滞后" in _render(payload)

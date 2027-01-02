@@ -625,3 +625,64 @@ def test_attribution_api_is_read_only_view(conn, client, monkeypatch):
         headers={"authorization": f"Bearer {token}"},
     )
     assert bad.status_code == 400
+
+
+def test_live_evaluation_and_closed_baseline_have_independent_clocks():
+    today = DAY + dt.timedelta(days=50)
+    historical = _row(origin="migrated_v1", signal_state="not_triggered", reason_code="no_trigger", exit_date=DAY)
+    pending = _row(
+        trade_date=today - dt.timedelta(days=3),
+        result_state="pending_maturity",
+        execution_state="pending",
+        net_return=None,
+    ) | {"last_evaluation": today, "first_pending": today + dt.timedelta(days=1)}
+    data = attribution.build_report([historical, pending], as_of=today)
+    clock = data["freshness"]
+    assert clock["latest_allowed_evaluation_date"] == today.isoformat()
+    assert clock["latest_matured_exit_date"] == DAY.isoformat()
+    assert clock["latest_evaluation_date"] is None
+    assert clock["baseline_collection"] == "stopped"
+    assert clock["stale_days"] == 0 and clock["status"] == "fresh"
+    assert data["sample"]["native_matured"] == 0 and data["baseline"]["n"] == 1
+    assert "outcome_stale" not in {w["code"] for w in data["warnings"]}
+    text = attribution.markdown(data)
+    assert f"最新评估日 {today}" in text and f"T+20 成熟样本截止日 {DAY}" in text and "基线不再采集" in text
+
+
+@pytest.mark.parametrize(
+    "mask",
+    [
+        {"origin": "migrated_v1"},
+        {"batch_source": "manual"},
+        {"risk_state": "blocked"},
+        {"signal_state": "not_triggered"},
+        {"decision_state": "no_trigger"},
+        {"verdict": "excluded"},
+        {"last_evaluation": DAY + dt.timedelta(days=40)},
+    ],
+)
+def test_false_freshness_cannot_hide_overdue_allowed_decisions(mask):
+    today = DAY + dt.timedelta(days=30)
+    overdue = _row(result_state="pending_maturity", execution_state="pending", net_return=None) | {
+        "last_evaluation": DAY,
+        "first_pending": DAY + dt.timedelta(days=5),
+    }
+    other = _row(exit_date=today) | {"last_evaluation": today} | mask
+    data = attribution.build_report([overdue, other], as_of=today)
+    assert data["freshness"]["status"] == "stale"
+    assert data["freshness"]["latest_allowed_evaluation_date"] == DAY.isoformat()
+    assert "outcome_stale" in {w["code"] for w in data["warnings"]}
+
+
+def test_no_new_work_does_not_make_closed_or_unexpired_samples_stale():
+    today = DAY + dt.timedelta(days=40)
+    legacy = _row(origin="migrated_v1", exit_date=DAY)
+    waiting = _row(result_state="pending_maturity", execution_state="pending", net_return=None) | {
+        "last_evaluation": DAY,
+        "first_pending": today + dt.timedelta(days=1),
+    }
+    for rows, status in [([legacy], "empty"), ([legacy, waiting], "idle")]:
+        result = attribution.build_report(rows, as_of=today, horizon=5)
+        assert result["freshness"]["status"] == status
+        assert "outcome_stale" not in {w["code"] for w in result["warnings"]}
+        assert f"T+5 成熟样本截止日 {DAY}" in attribution.freshness_text(result["freshness"])

@@ -584,3 +584,92 @@ def test_eod_refresh_completed_before_risk_decision_counts_as_available(db, monk
     assert snapshot.level == "ok" and set(snapshot.available_at.values()) == {start + 1.25}
     assert data_quality.missing_macro(snapshot, _at(DAY + ONE, 0)) == []
     assert snapshot.decision_at.timestamp() == start + 1.25
+
+
+def test_attribution_cross_horizon_assessment_requires_visible_bound_revision(db):
+    run = _batch(db)
+    attempt = db.scalar(select(ChainAttempt).where(ChainAttempt.run_id == run.run_id))
+    for revision, day, bound in [(2, ENTRY, True), (3, ENTRY + ONE, False)]:
+        db.add(
+            ChainOutcome(
+                outcome_uid=f"oc_short_{revision}",
+                decision_uid=attempt.decision_uid,
+                source_attempt_id=attempt.attempt_id if bound else None,
+                horizon_sessions=1,
+                revision=revision,
+                expected_maturity_date=ENTRY,
+                evaluation_as_of=day,
+                created_at=_at(day),
+                execution_state="unfilled",
+                result_state="invalid",
+                invalid_reason="not_filled",
+                source_kind="native",
+                revision_reason="correction",
+            )
+        )
+    db.flush()
+    for cutoff, expected in [(DAY, None), (ENTRY, ENTRY.isoformat()), (ENTRY + ONE, None)]:
+        data = attribution.report(db, horizon=20, end=cutoff, as_of=cutoff)
+        assert data["freshness"]["latest_allowed_evaluation_date"] == expected
+        assert data["freshness"]["latest_matured_exit_date"] is None
+        assert data["sample"]["native_matured"] == 0
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["holiday", "legacy", "open", "missing", "mismatch", "prior_failure", "other_fault", "wrong_run", "wrong_source"],
+)
+def test_weekly_uses_prior_trading_receipts_only_for_confirmed_closures(db, mode):
+    prior = _batch(db)
+    _acceptance(db, run=prior, status="failed" if mode == "prior_failure" else "succeeded")
+    day = ENTRY
+    calendar = db.get(TradingDay, ("qp", day))
+    if mode == "missing":
+        db.delete(calendar)
+    elif mode != "open":
+        calendar.is_open = False
+    skipped = EodRun(
+        decision_date=day,
+        attempt_no=1,
+        status="skipped",
+        reason_codes=["non_trading_day"],
+        started_at=_at(day),
+        finished_at=_at(day, 17),
+    )
+    db.add(skipped)
+    db.flush()
+    payload = {
+        "ok": True,
+        "skipped": "non_trading_day",
+        "date": str(DAY if mode == "mismatch" else day),
+        "calendar_source": "unknown" if mode == "wrong_source" else "qp_calendar",
+    }
+    legacy = mode in ("legacy", "other_fault", "wrong_run")
+    if legacy:
+        checks = [
+            {
+                "id": "A1_run",
+                "status": "FAIL",
+                "metrics": {"run_id": prior.run_id if mode == "wrong_run" else skipped.run_id, "state": "skipped"},
+            }
+        ]
+        if mode == "other_fault":
+            checks.append({"id": "A7_outcomes", "status": "FAIL"})
+        payload = {"formal_evaluation": True, "ok": False, "date": str(day), "checks": checks}
+    db.add(
+        JobRun(
+            job_name="signals.acceptance",
+            trigger="timer",
+            status="failed" if legacy else "succeeded",
+            result=payload,
+            started_at=_at(day, 17) + dt.timedelta(minutes=50),
+            finished_at=_at(day, 18),
+        )
+    )
+    issues = _review(db, day)["issues"]
+    if mode in ("holiday", "legacy"):
+        assert issues == []
+    elif mode in ("prior_failure", "mismatch", "other_fault", "wrong_run", "wrong_source"):
+        assert issues == ["acceptance"]
+    else:
+        assert set(issues) == {"eod", "acceptance", "macro"}
