@@ -26,7 +26,7 @@ const period = computed(() => periods.value[selected.value])
       </div>
     </div>
     <template v-if="report.version === 2">
-      <p class="pub-caption">历史模拟 · 含浮动盈亏，个人开支为假设。点选方案查看净值与费用。</p>
+      <p class="pub-caption">历史模拟 · 含浮动盈亏，个人开支为假设。各时段独立起算，不计入前瞻模拟账户。点选方案查看净值与费用。</p>
       <AllocationComparison v-slot="{ interval, data, title, filename }" :periods="report.periods">
         <AllocationDetail :report="report" :period="interval" :result="data" :title="title" :filename="filename" />
       </AllocationComparison>

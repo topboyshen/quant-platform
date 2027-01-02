@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import ForwardEtf from './ForwardEtf.vue'
+import WithdrawalGap from './WithdrawalGap.vue'
 import LedgerExpenses from './LedgerExpenses.vue'
 import LedgerAssets from './LedgerAssets.vue'
 import LedgerRules from './LedgerRules.vue'
@@ -60,7 +62,7 @@ onMounted(() => {
 <template>
   <main class="qp-publication ledger">
     <header class="pub-row">
-      <div><h1>模拟账户</h1><small>信号账本 · 只读，不连接券商</small></div>
+      <div><h1>模拟账户</h1><small>自有资金增值与风险管理 · 前瞻模拟，未连接券商</small></div>
       <button v-if="!offline" type="button" :disabled="busy" @click="load">刷新账本</button>
     </header>
     <p v-if="busy && !result" class="pub-state" role="status">正在核对信号与模拟账户…</p>
@@ -68,8 +70,13 @@ onMounted(() => {
       {{ error }} <router-link v-if="!offline" to="/research/decision">查看每日决策 →</router-link>
     </p>
     <template v-else-if="result && account && rules && summary">
+      <div class="pub-row">
+        <small>只统计定时信号产生后的模拟记录，历史回测不入账。</small>
+        <router-link v-if="!offline" to="/research/combined">单独查看历史回测与最大回撤 →</router-link>
+      </div>
       <LedgerFunds v-if="rules.etf_limit && !warning" :summary="summary" />
       <LedgerValuation :summary="summary" :warning="warning" :busy="busy" :offline="offline" @trace="trace" />
+      <ForwardEtf v-if="!warning" :ledger="result" />
       <section class="pub-panel settlement" data-testid="simulation">
         <div class="pub-row">
           <h2>资金与盈亏<span v-if="!summary.marks"> · 本金 {{ money(rules.capital) }} 元</span></h2>
@@ -104,6 +111,7 @@ onMounted(() => {
       </section>
 
       <section class="pub-panel tools" aria-label="核算工具">
+        <WithdrawalGap :capital="rules.capital" />
         <details>
           <summary>交易规则和数据覆盖<span v-if="result.coverage.incomplete_runs || result.coverage.invalid_sources" class="pub-loss"> · {{ result.coverage.incomplete_runs }} 次不完整，{{ result.coverage.invalid_sources }} 条来源异常</span></summary>
           <LedgerRules :rules="rules" detailed />

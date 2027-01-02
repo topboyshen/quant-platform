@@ -17,7 +17,7 @@ const cards = computed(() => props.data.stages.map((s, i) => ({
     <div class="pub-row">
       <h1>研究成果</h1>
       <router-link to="/research/decision">查看交易决策 →</router-link>
-      <span class="pub-status">历史模拟 · 未接入实盘</span>
+      <span class="pub-status">历史模拟 · 与前瞻账户分开统计</span>
     </div>
     <section class="pub-banner">
       <div class="pub-row">
