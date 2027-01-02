@@ -212,7 +212,10 @@ def test_imported_documentation_uses_shared_images():
 def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
     # Check only the repository rules, without requiring a Git checkout or
     # inheriting a developer's global ignore file.
-    (tmp_path / ".gitignore").write_bytes((root() / ".gitignore").read_bytes())
+    for relative in (".gitignore", "signals/signal-bus/.gitignore"):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((root() / relative).read_bytes())
     env = {"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
     ignored = {
@@ -238,6 +241,12 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
         "full-cost-actions.json",
         "full-cost-report.html",
         "observer-example.json",
+        "project-20270102-1354/checks/account.json",
+        "Quant-Platform-研究资料-20270102.zip",
+        "项目总览.html",
+        "项目总览.pdf",
+        "signals/signal-bus/docs/private-note.md",
+        "signals/signal-bus/docs/receipts.json",
         "recovery-and-exits-20270102/study/allocation.json",
         "etf-capture-20270102/inputs/recent.base.ledger.csv",
         "etf-seats-20270102/replay/base.standard.wait.tickets.csv",
@@ -258,6 +267,7 @@ def test_root_ignore_rules_cover_generated_files_and_allow_sources(tmp_path):
     }
     tracked = {
         "app/deploy/qp.env.example",
+        "signals/signal-bus/docs/RUN_TESTS.md",
         "web/workbench/index.html",
         "app/frontend/src/main.ts",
         "app/frontend/src/views/research/reportPages.json",
