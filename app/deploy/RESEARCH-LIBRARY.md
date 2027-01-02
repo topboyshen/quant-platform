@@ -76,6 +76,13 @@ app/deploy/bin/qp-research-library "$PRIVATE_CONFIG" "$NEW_RELEASE/reports"
 2. 发布时在已有 ETF 研究配置上增加 `seats` 及 `seatsSha256`，分别指向私有汇总 seats.json 的绝对路径和该文件摘要。两项同时省略时旧目录继续工作。新目录共有 46 个受保护文件，原有报告不变，只增加席位汇总和更新索引。逐笔申请、成交、候选标识和原始数据留在私有复算包。
 3. 发布工具与网页校验上轮研究摘要、日期、原有基准、成本、回撤、订单分类、两组交易归因和单次换仓统计。检查未登录读取为 401 且禁止缓存。CSV 在浏览器内生成。更改查看条件不会改变模拟规则、触发业务任务或补录历史。
 
+## ETF 收益拆解
+
+入口为 `/next/research/combined?plan=drivers`。账户参数 `book` 支持 `base`、`etf21`、`etf30`。执行情景 `cost` 支持 `standard`、`slip`、`late`、`both`。这里的延迟只作用于 ETF 首次申请。`mask` 是 0 至 15 的整数，按[研究口径](../../research/etf_drivers/PROTOCOL.md)相加。原定首要比较是 `mask=15` 对 `mask=0`。默认展示事后选择的 `mask=12`，并同时给出四项全开相对原规则的差额。`view` 可取 `time`、`rules`、`tests`、`parts`、`costs`。
+
+1. 在仓库外按[复算说明](../../research/etf_drivers/README.md)生成全部 192 条历史路径。在已有席位配置上加 `drivers` 和 `driversSha256`，分别为汇总绝对路径和原件摘要。两个字段均省略时可以继续发布旧目录。
+2. 受保护目录增至 47 个文件。只增加 drivers.json 和更新 catalog.json。按已发布的席位研究摘要绑定同一来源，核对交易日、订单数、原有基准、成本、净值和回撤。新旧目录均要求登录，逐笔资料留在站外。CSV 由浏览器生成。研究页面不写模拟持仓、交易规则或日档。
+
 ## 旧组合发布时自动核账
 
 发布工具在临时目录内核对封存的明细，全部通过后才生成正式输出。账目冲突会返回非零退出码，

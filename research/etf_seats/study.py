@@ -112,7 +112,7 @@ def charges(rows, acct):
         frictions += p.cost - p.raw
         if p.end is not None:
             gross = (
-                rows[p.end]["etfs"][p.item.code][0 if p.reason == "swap" else 3]
+                rows[p.end]["etfs"][p.item.code][0 if p.pending == p.end else 3]
                 * p.units
             )
             volume += gross
