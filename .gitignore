@@ -52,6 +52,7 @@ trend-roster*.json
 /recovery-and-exits-20??????/
 /etf-capture-20??????/
 /etf-seats-20??????/
+/etf-profit-20??????-????/
 /preview-reports/
 /inputs/recent.*.csv
 /inputs/allocation.json
@@ -60,12 +61,15 @@ trend-roster*.json
 /allocation.json
 /etf.json
 /seats.json
+/drivers.json
 *复算包.zip
 *复算包.zip.sha256
 30万元组合结果.html
 30万元组合对照与退出试算.xlsx
 ETF大行情与利润回吐.html
 ETF席位竞争与换仓.html
+ETF收益拆解.html
+ETF收益拆解-*.csv
 
 # Python environments, builds and test caches
 .venv/

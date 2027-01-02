@@ -226,9 +226,21 @@ class Account:
         return [p for p in self.trades.values() if not p.item.stock]
 
 
-def replay(rows, queue, above, ends, book, rule, stress="standard", *, orders=None):
+def replay(
+    rows,
+    queue,
+    above,
+    ends,
+    book,
+    rule,
+    stress="standard",
+    *,
+    orders=None,
+    prioritize=None,
+):
     """A study may order the prior close's requests before the opening auction."""
     check(orders is None or rule == "fixed", "competing exit policies")
+    check(orders is None or prioritize is None, "competing order policies")
     check(book in BOOKS and rule in RULES and stress in STRESS, "unknown scenario")
     check(len(rows) == len(queue) == len(above) and len(rows) > 1, "incomplete tape")
     account = Account(book, rule, stress)
@@ -249,6 +261,13 @@ def replay(rows, queue, above, ends, book, rule, stress="standard", *, orders=No
             if orders is None
             else orders(t, tuple(queue[t]), tuple(live.values()))
         )
+        if prioritize is not None:
+            # Unlike the swap policy, an entry policy cannot mutate existing
+            # trades or schedule exits. It sees only already occupied seats.
+            seats = tuple(
+                (p.item.code, p.start) for p in live.values() if not p.item.stock
+            )
+            requests = prioritize(t, tuple(requests), seats)
         for item in requests:
             if item.stock and book != "base":
                 continue

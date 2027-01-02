@@ -1253,6 +1253,120 @@ def seat_report(config, dest, reference):
     return save(dest, "seats.json", doc)
 
 
+def driver_trial(case, mask, book, days, sessions, signals, slip):
+    require(set(case) == {"result", "info"}, "driver fields")
+    r, i = case["result"], case["info"]
+    allocation_case(r, days, precise=True)
+    require(
+        r["label"] == f"d{mask:02d}"
+        and r["overhead"] == 5400
+        and r["time_cost"] == 4800,
+        "driver scenario",
+    )
+    etf_fields(
+        i,
+        "attempts expired pending deferred buys retries retry_buys retry_pending "
+        "protected stock_open stock_locked",
+        "capital_days volume commission slippage stock_cost locked_gain reserve",
+    )
+    require(
+        i["attempts"] + i["expired"] + i["pending"] == signals
+        and i["deferred"] <= i["attempts"]
+        and (mask & 1 or i["expired"] == i["deferred"] == 0)
+        and r["trades_etf"] <= i["buys"] <= min(i["attempts"], r["trades_etf"] + 3)
+        and i["protected"] <= r["trades_etf"]
+        and (mask & 4 or i["protected"] == 0)
+        and (mask & 8 or i["retries"] == 0)
+        and i["retry_pending"] <= 1
+        and i["retry_buys"] + i["retry_pending"] <= i["retries"]
+        and i["retry_buys"] <= i["buys"]
+        and i["retries"] <= i["attempts"] - i["buys"] + i["retry_buys"],
+        "driver orders",
+    )
+    limit = 300000 if book == "etf30" else 210000
+    require(
+        0 <= i["capital_days"] <= limit * sessions
+        and (i["buys"] > 0) == (i["capital_days"] > 0)
+        and i["stock_locked"] <= i["stock_open"] <= 3
+        and (i["stock_locked"] or i["locked_gain"] == 0)
+        and (
+            book == "base"
+            or r["stock_gain"]
+            == r["trades_stock"]
+            == i["stock_open"]
+            == i["stock_cost"]
+            == 0
+        )
+        and i["reserve"] <= r["net"]
+        and min(i[k] for k in ("volume", "commission", "slippage", "stock_cost")) >= 0,
+        "driver exposure",
+    )
+    match(i["slippage"], i["volume"] * slip, "ETF slippage", r["label"], 0.00501)
+    match(
+        r["frictions"],
+        i["commission"] + i["slippage"] + i["stock_cost"],
+        "driver costs",
+        r["label"],
+        0.01501,
+    )
+
+
+def driver_report(config, dest, reference):
+    """Only the aggregated curves are published. Link them to the original seats."""
+    path = Path(config["drivers"])
+    require(
+        path.is_absolute()
+        and path.is_file()
+        and not path.is_symlink()
+        and path.stat().st_size <= 4000000,
+        "driver path",
+    )
+    raw = path.read_bytes()
+    require(digest(raw) == config["driversSha256"], "driver checksum")
+    doc = json.loads(raw)
+    source = (dest / "seats.json").read_bytes()
+    anchor = json.loads(source)
+    require(
+        set(doc) == {"version", "reference", "dates", "eligible", "signals", "books"}
+        and type(doc["version"]) is int
+        and doc["version"] == 1
+        and doc["reference"] == reference == digest(source)
+        and doc["dates"] == anchor["dates"]
+        and doc["eligible"] == anchor["eligible"]
+        and set(doc["books"]) == set(anchor["books"]) == {"base", "etf21", "etf30"}
+        and type(doc["signals"]) is int
+        and doc["signals"] == 135,
+        "driver source",
+    )
+    days = doc["dates"]
+    sessions = len(days) - days.index(doc["eligible"])
+    # Opening-order counts depend on the confirmation and delay, never on
+    # position size, costs, the allocation order or past exit decisions.
+    clocks = {}
+    for book, groups in doc["books"].items():
+        require(set(groups) == {"standard", "slip", "late", "both"}, "driver stress")
+        for mode, cases in groups.items():
+            require(type(cases) is list and len(cases) == 16, "driver combinations")
+            slip = 0.001 if mode in ("slip", "both") else 0.0005
+            late = mode in ("late", "both")
+            for mask, c in enumerate(cases):
+                driver_trial(c, mask, book, days, sessions, doc["signals"], slip)
+                key = late, mask & 1
+                clock = tuple(
+                    c["info"][k] for k in ("attempts", "expired", "pending", "deferred")
+                )
+                require(clock == clocks.setdefault(key, clock), "driver schedule")
+                if not late and mask in (0, 2, 10):
+                    i = {0: 0, 2: 1, 10: 2}[mask]
+                    ref = anchor["books"][book][mode][i]
+                    require(
+                        c["result"] == dict(ref["result"], label=c["result"]["label"])
+                        and c["info"]["reserve"] == ref["info"]["reserve"],
+                        "driver baseline",
+                    )
+    return save(dest, "drivers.json", doc)
+
+
 def build(config, dest):
     stages = []
     for slug, item in zip(STAGES, config["stages"], strict=True):
@@ -1326,6 +1440,12 @@ def build(config, dest):
             "etf" in extra and {"seats", "seatsSha256"} <= config.keys(), "seat config"
         )
         extra["seats"] = seat_report(config, dest, extra["etf"])
+    if "drivers" in config or "driversSha256" in config:
+        require(
+            "seats" in extra and {"drivers", "driversSha256"} <= config.keys(),
+            "driver config",
+        )
+        extra["drivers"] = driver_report(config, dest, extra["seats"])
     save(
         dest,
         "catalog.json",
