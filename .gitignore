@@ -53,15 +53,20 @@ trend-roster*.json
 /etf-capture-20??????/
 /etf-seats-20??????/
 /etf-profit-20??????-????/
+/etf-durability-20??????-????/
 /preview-reports/
 /inputs/recent.*.csv
 /inputs/allocation.json
+/prior/drivers.json
+/prior/*.d00.*.csv
+/prior/*.d12.*.csv
 /replay/
 /library.json
 /allocation.json
 /etf.json
 /seats.json
 /drivers.json
+/durability.json
 *复算包.zip
 *复算包.zip.sha256
 30万元组合结果.html
@@ -70,6 +75,8 @@ ETF大行情与利润回吐.html
 ETF席位竞争与换仓.html
 ETF收益拆解.html
 ETF收益拆解-*.csv
+ETF收益持续性.html
+ETF收益持续性-*.csv
 
 # Python environments, builds and test caches
 .venv/

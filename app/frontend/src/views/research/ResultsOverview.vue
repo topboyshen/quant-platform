@@ -27,6 +27,7 @@ const cards = computed(() => props.data.stages.map((s, i) => ({
       <p>对照 ETF 21 万＋个股 9 万、只买 21 万 ETF 和只买 30 万 ETF，查看除权或跌停影响了哪些收益。</p>
       <router-link v-if="data.etf" class="etf-entry" to="/research/combined?plan=etf">ETF 大行情能抓到多少，转弱后要不要提前卖？ →</router-link>
       <router-link v-if="data.drivers" class="etf-entry" to="/research/combined?plan=drivers">ETF 收益拆解 · 等突破、选强者、保护利润、等空位，哪一步有用？ →</router-link>
+      <router-link v-if="data.durability" class="etf-entry" to="/research/combined?plan=durability">ETF 收益持续性 · 去掉贡献最大的月和交易后，还能多赚、少回撤吗？ →</router-link>
       <router-link v-if="data.seats" class="etf-entry" to="/research/combined?plan=seats">ETF 满仓时，等空位和换仓谁赚得多、回撤小？ →</router-link>
     </section>
     <details class="legacy">

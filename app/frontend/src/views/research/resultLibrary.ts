@@ -28,6 +28,7 @@ export interface Catalog {
   etf?: string
   seats?: string
   drivers?: string
+  durability?: string
   version: number; stages: Stage[]; highlights: (Snapshot & { band: Band; cashDrop: number; fundNet: number; windows: number; covered: number })[]; combined: string
 }
 export interface Scenario extends Snapshot {
@@ -135,8 +136,8 @@ export async function study(stage: Stage, signal: AbortSignal) {
   return new File([bytes], stage.slug + '-' + stage.sha256 + '.json.gz')
 }
 
-export async function checkedPlan(name: 'combined' | 'allocation' | 'etf' | 'seats' | 'drivers', digest: string, signal: AbortSignal) {
-  ensure((name === 'combined' || name === 'allocation' || name === 'etf' || name === 'seats' || name === 'drivers')
+export async function checkedPlan(name: 'combined' | 'allocation' | 'etf' | 'seats' | 'drivers' | 'durability', digest: string, signal: AbortSignal) {
+  ensure((name === 'combined' || name === 'allocation' || name === 'etf' || name === 'seats' || name === 'drivers' || name === 'durability')
     && typeof digest === 'string' && /^[0-9a-f]{64}$/.test(digest), '组合摘要')
   const bytes = await read(name + '.json', signal, 4000000)
   const sha = await crypto.subtle.digest('SHA-256', bytes)

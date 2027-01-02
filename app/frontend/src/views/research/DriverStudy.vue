@@ -10,7 +10,7 @@ import {
 } from './driverReport'
 import DriverEvidence from './DriverEvidence.vue'
 
-const props = defineProps<{ report: DriverReport }>()
+const props = defineProps<{ report: DriverReport; hasDurability?: boolean }>()
 const { query } = useRoute()
 const book = ref<Book>(bookKeys.find(k => query.book === k) ?? 'base')
 const mode = ref<Environment>(modes.find(k => query.cost === k) ?? 'standard')
@@ -52,6 +52,7 @@ function download() {
       <div class="pub-row">
         <h1>ETF 收益拆解<span>哪一步多赚了钱？</span></h1>
         <div class="pub-links">
+          <router-link v-if="hasDurability" to="/research/combined?plan=durability">ETF 收益持续性 →</router-link>
           <router-link to="/research/combined">30 万组合</router-link>
           <router-link to="/research/combined?plan=seats">席位与换仓</router-link>
           <router-link to="/research/decision">交易决策 →</router-link>

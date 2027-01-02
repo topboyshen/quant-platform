@@ -83,6 +83,22 @@ app/deploy/bin/qp-research-library "$PRIVATE_CONFIG" "$NEW_RELEASE/reports"
 1. 在仓库外按[复算说明](../../research/etf_drivers/README.md)生成全部 192 条历史路径。在已有席位配置上加 `drivers` 和 `driversSha256`，分别为汇总绝对路径和原件摘要。两个字段均省略时可以继续发布旧目录。
 2. 受保护目录增至 47 个文件。只增加 drivers.json 和更新 catalog.json。按已发布的席位研究摘要绑定同一来源，核对交易日、订单数、原有基准、成本、净值和回撤。新旧目录均要求登录，逐笔资料留在站外。CSV 由浏览器生成。研究页面不写模拟持仓、交易规则或日档。
 
+## ETF 收益持续性
+
+入口为 `/next/research/combined?plan=durability`。账户 `book`、执行情景 `cost` 沿用[收益拆解](#etf-收益拆解)，默认 `book=base&cost=standard&case=joint`。此处只比较编号 12 和编号 0。按[研究口径](../../research/etf_durability/PROTOCOL.md)，每组先从未剔除的净值和交易选出贡献最大的月份和 ETF 交易。
+
+| 参数 `case` | 如何处理 |
+|---|---|
+| `raw` | 原始结果 |
+| `month`、`trade`、`joint` | 分别去贡献月、贡献交易、两者并集，保留全部成本 |
+| `winner`、`bothWinner` | 改用方案自身最赚钱的一笔，单独去掉或与贡献月一起去掉 |
+| `netMonth`、`netTrade`、`netJoint` | 连同对应交易费用一起剔除，保留个人成本 |
+| `skip`、`skipMonth` | 双方跳过同一来源信号后重排资金，后者再去掉原贡献月的毛盈亏 |
+
+1. 按[复算说明](../../research/etf_durability/README.md)核对历史净值和费用。在已有收益拆解的私有配置中同时增加 `durability`（汇总原件 `durability.json` 的绝对路径）与 `durabilitySha256`（该原件的 SHA-256）。两项都省略时可继续发布旧目录。
+2. 发布工具对照已发布的 `drivers.json` 摘要和原始曲线，核对最大贡献月、重叠日期、成本、期末净盈亏与回撤。完整目录增至 48 个受保护文件，新增 `durability.json` 并更新 `catalog.json`。原始行情、逐笔资料、复算包与离线报告留在站外。
+3. 确认匿名访问汇总被拒绝，登录后切换资金分配、执行情景和剔除口径，核对所选两条路径的结果。浏览器导出的 CSV 包含全部历史情景。网页不改模拟持仓、信号、交易规则或定时任务。
+
 ## 旧组合发布时自动核账
 
 发布工具在临时目录内核对封存的明细，全部通过后才生成正式输出。账目冲突会返回非零退出码，
